@@ -5,7 +5,7 @@ import { readSecret, resolveRpcUrl, scrub, storedSettings } from "./settings";
 import type { Vault } from "./signer";
 import { ChainConfigError, createChain, type Chain } from "./chain";
 import type { Endpoint } from "./chain/rpc";
-import { JITO_MIN_TIP_LAMPORTS, tipFor, type JitoConfig } from "./chain/jito";
+import { JITO_MIN_TIP_LAMPORTS, bundleTipFor, tipFor, type JitoConfig } from "./chain/jito";
 import type { PreparedTx } from "./chain/types";
 import { solToLamports } from "./chain/types";
 
@@ -61,12 +61,18 @@ export class ChainManager {
       tipLamports,
       endpoint: s.jitoEndpoint || JITO_DEFAULT_ENDPOINT,
       simulated: this.opts.profile === "test" || this.opts.mode === "mock",
+      bundleTipLamports: solToLamports(s.jitoBundleTipSol ?? 0),
     };
   }
 
   /** Propina de Jito de una operación (0 si no lleva): la misma que pone el sender. */
   tipFor(kind: PreparedTx["kind"]) {
     return tipFor(kind, this.jito());
+  }
+
+  /** Propina del bundle de lanzamiento (0 si Jito está apagado): la misma que pone `sender.sendBundle`. */
+  bundleTip() {
+    return bundleTipFor(this.jito());
   }
 
   /** (Re)conecta. Si la configuración no es válida para el perfil, la cadena queda desactivada con el motivo. */

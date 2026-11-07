@@ -10,7 +10,7 @@ import type { RpcPool } from "./rpc";
 import { isNetworkError, isRateLimited } from "./rpc";
 import type { BundleSendResult, MessageSigner, PreparedTx, SendErrorCode, SendResult, TxSender } from "./types";
 import type { PumpPayload } from "./pumpfun";
-import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTransport, tipFor, tipInstruction, type JitoConfig } from "./jito";
+import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTipFor, bundleTransport, tipFor, tipInstruction, type JitoConfig } from "./jito";
 
 /**
  * `rebroadcastMs`: cada cuánto se reenvía la MISMA transacción firmada mientras se espera la confirmación (0 = nunca).
@@ -30,7 +30,10 @@ export type SenderOpts = {
 
 /** Por defecto, un reenvío cada 2 s: con Helius Free (1 envío/s) deja cupo a los envíos nuevos. */
 export const REBROADCAST_MS = 2000;
-/** El blockhash vive ~150 bloques (~60–90 s): se espera algo más para ver el resultado en la cadena. */
+/**
+ * El blockhash vive 150 bloques. Medido en mainnet el 2026-11-07 (~215 ms por bloque): ~30–35 s. El tope de 100 s
+ * deja margen; en la práctica manda la caducidad, que es lo que decide el resultado.
+ */
 export const BUNDLE_POLL_MS = 2000;
 export const BUNDLE_WAIT_MS = 100_000;
 
@@ -295,7 +298,8 @@ export class SolanaSender implements TxSender {
 
     const client = this.jito();
     if (!client) return { status: "failed", code: "SIMULATION_FAILED", message: "No hay cliente del Block Engine. No se ha enviado el bundle." };
-    const tip = tipFor(items[items.length - 1].tx.kind, this.jitoConfig());
+    // La propina del bundle de lanzamiento (Ajustes) va solo en su última tx; compras y ventas sueltas usan la general
+    const tip = bundleTipFor(this.jitoConfig());
     let block: { blockhash: string; lastValidBlockHeight: number };
     try {
       block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));
@@ -313,11 +317,23 @@ export class SolanaSender implements TxSender {
       if (e instanceof VaultError) throw e;
       return { status: "failed", code: "SIMULATION_FAILED", message: String((e as Error).message ?? e) };
     }
-    // Solo se simula la creación: las compras aún no tienen curva y una simulación suelta daría un fallo falso.
-    const sim = await this.pool.run((c) => c.simulateTransaction(built[0].vtx, { sigVerify: true, commitment: "confirmed" })).catch((e) => ({ value: { err: e, logs: [] as string[] } }));
-    if (sim.value.err) {
-      const c = classify(sim.value.logs, sim.value.err);
-      return { status: "failed", code: c.code, message: c.message };
+    // El bundle entero y en orden con `simulateBundle` (Helius lo ofrece; es lo que comprueba Jito). Si falla, no se
+    // envía nada y se dice qué transacción y por qué. Si el RPC no lo ofrece, solo se simula la creación: las compras
+    // aún no tienen curva y una simulación suelta daría un fallo falso.
+    const whole = await this.simulateBundle(built.map((b) => b.vtx));
+    if (whole.kind === "failed") {
+      const i = whole.signature ? built.findIndex((b) => b.signature === whole.signature) : -1;
+      const which = i === 0 ? "la creación" : i > 0 ? `la compra ${i} del bundle` : "una transacción del bundle";
+      const c = classify(whole.logs, whole.error);
+      const detail = c.code === "SIMULATION_FAILED" ? `${JSON.stringify(whole.error)}${whole.logs.length ? ` · ${whole.logs.filter((l) => /error|failed|insufficient/i.test(l)).slice(-2).join(" · ")}` : ""}` : c.message;
+      return { status: "failed", code: c.code, message: `La simulación del bundle completo falló en ${which}: ${detail}. No se ha enviado nada.` };
+    }
+    if (whole.kind === "unsupported") {
+      const sim = await this.pool.run((c) => c.simulateTransaction(built[0].vtx, { sigVerify: true, commitment: "confirmed" })).catch((e) => ({ value: { err: e, logs: [] as string[] } }));
+      if (sim.value.err) {
+        const c = classify(sim.value.logs, sim.value.err);
+        return { status: "failed", code: c.code, message: c.message };
+      }
     }
     const now = Date.now();
     const insert = this.db().prepare(
@@ -327,7 +343,7 @@ export class SolanaSender implements TxSender {
     built.forEach((b, i) => insert.run(b.key, items[i].tx.kind, b.signature, block.lastValidBlockHeight, items[i].tx.payer, items[i].tx.mint ?? null, Number(b.tip), now, now));
     const raws = built.map((b) => b.vtx.serialize());
     const signatures = built.map((b) => b.signature);
-    const stored = { bundleId: null as string | null, signatures, keys: built.map((b) => b.key), lastValidBlockHeight: block.lastValidBlockHeight, tipLamports: tip.toString(), raws: raws.map((r) => Buffer.from(r).toString("base64")) };
+    const stored = { bundleId: null as string | null, signatures, keys: built.map((b) => b.key), lastValidBlockHeight: block.lastValidBlockHeight, tipLamports: tip.toString(), raws: raws.map((r) => Buffer.from(r).toString("base64")), sim: whole.kind === "ok" ? "La simulación del bundle completo (simulateBundle) fue correcta." : `simulateBundle no disponible en el RPC (${whole.kind === "unsupported" ? whole.reason : "?"}); solo se simuló la creación.` };
     this.writeBundle(bundleKey, stored);
     const sent = await client.sendBundle(raws);
     if (!sent.ok) {
@@ -340,12 +356,40 @@ export class SolanaSender implements TxSender {
     return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false);
   }
 
+  /**
+   * `simulateBundle` (método de Jito-Solana; Helius lo documenta en mainnet.helius-rpc.com). Simula las transacciones
+   * en orden, con las firmas y el blockhash reales. `unsupported` si el RPC no lo ofrece o no contesta algo legible.
+   */
+  private async simulateBundle(vtxs: VersionedTransaction[]): Promise<{ kind: "ok" } | { kind: "unsupported"; reason: string } | { kind: "failed"; error: unknown; signature: string | null; logs: string[] }> {
+    type Res = { error?: { message?: string }; result?: { value?: { summary?: "succeeded" | { failed?: { error?: unknown; tx_signature?: string | null } }; transactionResults?: { err?: unknown; logs?: string[] | null }[] } } };
+    let res: Res;
+    try {
+      res = await this.pool.run((c) => {
+        const rpc = (c as unknown as { _rpcRequest?: (m: string, a: unknown[]) => Promise<Res> })._rpcRequest;
+        if (typeof rpc !== "function") throw new Error("sin _rpcRequest");
+        return rpc.call(c, "simulateBundle", [
+          { encodedTransactions: vtxs.map((v) => Buffer.from(v.serialize()).toString("base64")) },
+          { transactionEncoding: "base64", skipSigVerify: false, replaceRecentBlockhash: false, preExecutionAccountsConfigs: vtxs.map(() => null), postExecutionAccountsConfigs: vtxs.map(() => null) },
+        ]);
+      });
+    } catch (e) {
+      return { kind: "unsupported", reason: String((e as Error)?.message ?? e).slice(0, 200) };
+    }
+    const summary = res?.result?.value?.summary;
+    if (res?.error || summary === undefined) return { kind: "unsupported", reason: res?.error?.message ?? "respuesta sin summary" };
+    if (summary === "succeeded") return { kind: "ok" };
+    const failed = summary.failed ?? {};
+    const results = res.result?.value?.transactionResults ?? [];
+    const bad = results.find((r) => r.err) ?? results[results.length - 1];
+    return { kind: "failed", error: failed.error ?? bad?.err ?? summary, signature: failed.tx_signature ?? null, logs: bad?.logs ?? [] };
+  }
+
   private readBundle(key: string) {
     const raw = kvGet(this.db(), `jito-bundle:${key}`);
     if (!raw) return null;
-    return JSON.parse(raw) as { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; raws: string[] };
+    return JSON.parse(raw) as { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; raws: string[]; sim?: string };
   }
-  private writeBundle(key: string, value: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; raws: string[] }) {
+  private writeBundle(key: string, value: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; raws: string[]; sim?: string }) {
     kvSet(this.db(), `jito-bundle:${key}`, JSON.stringify(value));
   }
 
@@ -355,7 +399,7 @@ export class SolanaSender implements TxSender {
    * bundle_id no está en nuestro sistema» (docs.jito.wtf), algo normal justo después de enviarlo o si contesta otra
    * región, así que nunca da el bundle por perdido mientras su blockhash siga vivo.
    */
-  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string }, reused: boolean): Promise<BundleSendResult> {
+  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean): Promise<BundleSendResult> {
     const every = this.opts.bundlePollMs ?? BUNDLE_POLL_MS;
     const until = Date.now() + (this.opts.bundleWaitMs ?? BUNDLE_WAIT_MS);
     for (;;) {
@@ -366,7 +410,7 @@ export class SolanaSender implements TxSender {
   }
 
   /** Una mirada a la cadena (y a Jito). No convierte un bundle_id ni un estado de Jito en éxito o en fracaso. */
-  private async settleBundleOnce(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string }, reused: boolean): Promise<BundleSendResult> {
+  private async settleBundleOnce(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean): Promise<BundleSendResult> {
     const states = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
     const tip = BigInt(stored.tipLamports);
     const rows = stored.keys.map((k) => this.row(k));
@@ -405,7 +449,7 @@ export class SolanaSender implements TxSender {
       if (last.some((s) => s !== "unknown")) return this.settleBundleOnce(stored, reused);
       stored.keys.forEach((key) => this.db().prepare("UPDATE tx SET status = 'EXPIRED', updated_at = ? WHERE idempotency_key = ? AND status = 'SENT'").run(Date.now(), key));
       const jitoSaid = stored.bundleId && inflight !== "unknown" ? ` Jito decía: ${inflight}.` : "";
-      return { status: "failed", code: "BLOCKHASH_EXPIRED", message: `El bundle no aterrizó: su blockhash caducó y ninguna firma está en la cadena. No se cobró nada (ni la propina).${jitoSaid}`, signatures: stored.signatures };
+      return { status: "failed", code: "BLOCKHASH_EXPIRED", message: `El bundle no aterrizó: su blockhash caducó y ninguna firma está en la cadena. No se cobró nada (ni la propina).${jitoSaid}${stored.sim ? ` ${stored.sim}` : ""}`, signatures: stored.signatures };
     }
     const why = stored.bundleId ? `El Block Engine recibió el bundle ${stored.bundleId} (${inflight}${inflightError ? `: ${inflightError}` : ""}). Aún no ha aterrizado y su blockhash sigue vivo.` : "El bundle se firmó pero no hay bundle_id. No se reenvía mientras el blockhash siga vivo.";
     return { status: "pending", signatures: stored.signatures, bundleId: stored.bundleId, message: why };

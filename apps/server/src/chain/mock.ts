@@ -7,7 +7,7 @@ import type { DB } from "../db";
 import type { ChainEnv, ChainEvent, ChainReader, CurveQuote, LaunchQuote, LaunchpadAdapter, MessageSigner, PreparedTx, RawTx, SendErrorCode, SendResult, TokenInfo, TransferBuilder, TxSender } from "./types";
 import { RENT_EXEMPT_MIN_DEFAULT, transferCuLimit, txFee } from "./fees";
 import { chunkTransfers } from "./transfers";
-import { JITO_OFF, tipAccountFor, tipFor, type JitoConfig } from "./jito";
+import { JITO_OFF, bundleTipFor, tipAccountFor, tipFor, type JitoConfig } from "./jito";
 
 const INIT = { vSol: 30_000_000_000n, vTok: 1_073_000_000_000_000n, realTok: 793_100_000_000_000n, supply: 1_000_000_000_000_000n };
 const FEE_BPS = 100n; // total; de ello CREATOR_BPS va a la bóveda del creador
@@ -499,7 +499,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       }
       const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned });
       const before = snap();
-      const tip = tipFor(items[items.length - 1].tx.kind, cfg);
+      const tip = bundleTipFor(cfg);
       const signatures: string[] = [];
       const staged: { signature: string; payer: string; fee: bigint; pre: Map<string, bigint>; tip: bigint; key: string; kind: PreparedTx["kind"]; mint: string | undefined; held: ReturnType<MockLedger["detachEvents"]> }[] = [];
       const restore = () => {

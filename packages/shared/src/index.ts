@@ -79,6 +79,8 @@ export const FolderBody = z.object({ name: z.string().trim().min(1).max(40) });
 export const FolderMembersBody = z.object({ walletIds: z.array(z.string()).min(1).max(1000), op: z.enum(["add", "remove"]) });
 
 // ── Ajustes (REQ-SET-001/002) ─────────────────────
+/** Tope de la propina del bundle de lanzamiento (SOL). */
+export const JITO_MAX_BUNDLE_TIP_SOL = 0.1;
 export const SettingsDto = z.object({
   rpcPrimaryHttp: z.string(),
   rpcPrimaryWs: z.string(),
@@ -91,6 +93,11 @@ export const SettingsDto = z.object({
   jitoEnabled: z.boolean(),
   jitoEndpoint: z.string(),
   jitoTipSol: z.number().min(0).max(1),
+  /**
+   * Propina SOLO del bundle de lanzamiento (va en su última transacción). 0 = la misma que `jitoTipSol`.
+   * Aparte porque un bundle de creación compite con otros lanzamientos de Pump.fun; subirla no encarece compras ni ventas.
+   */
+  jitoBundleTipSol: z.number().min(0).max(JITO_MAX_BUNDLE_TIP_SOL),
   slippageBuyPct: z.number().min(0.1).max(50),
   slippageSellPct: z.number().min(0.1).max(50),
   priorityFeeSol: z.number().min(0).max(0.1),

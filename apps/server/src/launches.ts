@@ -92,7 +92,10 @@ const ATA_BUFFER = 3_000_000n; // cuenta de token (Token-2022) + margen
  * Huella del dry-run: configuración + mint + la propina de Jito vigente. Si Nicol activa Jito o cambia la propina tras
  * un dry-run en verde, el lanzamiento exige volver a simular (nunca se envían costes que no se vieron).
  */
-const fp = (c: LaunchConfig, mint: string, tipLamports: bigint) => createHash("sha256").update(JSON.stringify({ ...c, draftId: undefined }) + mint + (tipLamports > 0n ? `|jito:${tipLamports}` : "")).digest("hex");
+const fp = (c: LaunchConfig, mint: string, tipLamports: bigint, bundleTip = 0n) =>
+  createHash("sha256")
+    .update(JSON.stringify({ ...c, draftId: undefined }) + mint + (tipLamports > 0n ? `|jito:${tipLamports}` : "") + ((c.bundle?.length ?? 0) > 0 && bundleTip > 0n ? `|bundle:${bundleTip}` : ""))
+    .digest("hex");
 
 export class Launches {
   private running = new Set<string>();
@@ -307,7 +310,7 @@ export class Launches {
         ok: !blocked,
         ...(blocked
           ? { reason: this.chain.jito().enabled ? "Este perfil no llama al Block Engine. Un envío por el RPC no sería un bundle atómico, así que no se envía nada." : "El bundle necesita Jito activado en Ajustes, con propina de al menos 1.000 lamports. Sin Block Engine no hay envío atómico y no se lanza por el RPC como si lo fuera." }
-          : { note: transport === "mock" ? "Se aplica atómico en el simulador local. No se llama a sendBundle y no hay bundle_id." : "sendBundle al Block Engine. El bundle_id solo significa que lo recibió; el aterrizaje se comprueba en la cadena." }),
+          : { note: `${transport === "mock" ? "Se aplica atómico en el simulador local. No se llama a sendBundle y no hay bundle_id." : "sendBundle al Block Engine. El bundle_id solo significa que lo recibió; el aterrizaje se comprueba en la cadena."} Propina del bundle: ${(Number(this.chain.bundleTip()) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (la paga la última compra del bundle, solo si aterriza).` }),
       });
     }
     const spenders = [
@@ -318,9 +321,12 @@ export class Launches {
       const bal = await chain.reader.balances(spenders.map((h) => h.w.address));
       const fee = txFee(1, 400_000, this.priority());
       const tip = this.chain.tipFor("buy");
+      const bTip = this.chain.bundleTip();
       for (const h of spenders) {
-        const paysTip = h.tip && tip > 0n && (h.role === "snipe" || bundle.length > 0);
-        const need = BigInt(h.lamports) + fee + (paysTip ? tip : 0n) + ATA_BUFFER;
+        // la última del bundle paga la propina del bundle; cada snipe, la general
+        const hisTip = h.role === "bundle" ? bTip : tip;
+        const paysTip = h.tip && hisTip > 0n;
+        const need = BigInt(h.lamports) + fee + (paysTip ? hisTip : 0n) + ATA_BUFFER;
         const have = bal.get(h.w.address) ?? 0n;
         const name = h.role === "bundle" ? "Bundle" : "Snipe";
         checks.push(have >= need ? { label: `${name} · ${h.w.label}`, kind: "checked", ok: true } : { label: `${name} · ${h.w.label}`, kind: "checked", ok: false, reason: `Saldo insuficiente: tiene ${(Number(have) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (compra + fees${paysTip ? " + propina Jito" : ""} + cuenta de token)` });
@@ -337,7 +343,7 @@ export class Launches {
            scheduled_at = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.scheduled_at ELSE NULL END,
            schedule_state = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.schedule_state ELSE NULL END`,
       )
-      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create")) : null, mint, now, now);
+      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create"), this.chain.bundleTip()) : null, mint, now, now);
     return this.view(cfg.draftId);
   }
 
@@ -348,7 +354,7 @@ export class Launches {
     if (!r) throw Object.assign(new Error("Primero haz el dry-run."), { statusCode: 400 });
     if (r.status !== "PREPARED") return this.view(id);
     const cfg = JSON.parse(r.config) as Stored;
-    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
+    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     assertUriForProfile(this.profile, cfg.uri);
     const db = this.db();
     const bundle = cfg.bundle ?? [];
@@ -411,7 +417,7 @@ export class Launches {
     if (!r) throw Object.assign(new Error("Primero haz el dry-run."), { statusCode: 400 });
     if (r.status !== "PREPARED") throw Object.assign(new Error("Este lanzamiento ya no se puede programar."), { statusCode: 409 });
     const cfg = JSON.parse(r.config) as Stored;
-    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
+    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     const now = this.clock();
     if (at < now + SCHEDULE_MIN_LEAD_MS) throw Object.assign(new Error("Programa con al menos 20 s de margen (se puede cancelar hasta 10 s antes)."), { statusCode: 400 });
     if (at > now + SCHEDULE_MAX_LEAD_MS) throw Object.assign(new Error("Como mucho, 30 días vista."), { statusCode: 400 });

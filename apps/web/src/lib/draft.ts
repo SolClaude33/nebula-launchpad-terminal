@@ -221,7 +221,7 @@ export function issues(d: Draft, ctx: FundingCtx): Issue[] {
 }
 
 /** `tipLamports`: propina de Jito por transacción (0 sin Jito): la creación y cada compra llevan una. */
-export type FundingCtx = { balances: Record<string, bigint>; addressOf: (id: string) => string | undefined; tipLamports?: bigint; bundleTransport?: "block-engine" | "mock" | "unavailable" };
+export type FundingCtx = { balances: Record<string, bigint>; addressOf: (id: string) => string | undefined; tipLamports?: bigint; /** propina del bundle de lanzamiento (sin valor: `tipLamports`) */ bundleTipLamports?: bigint; bundleTransport?: "block-engine" | "mock" | "unavailable" };
 
 export function fundingNeeds(d: Draft, ctx: FundingCtx) {
   const tip = ctx.tipLamports ?? 0n;
@@ -234,7 +234,8 @@ export function fundingNeeds(d: Draft, ctx: FundingCtx) {
     out.push({ walletId, need, have, short: need > have ? need - have : 0n, dev });
   };
   if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + (bundle.length ? 0n : tip), true);
-  bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? tip : 0n), false));
+  const bTip = ctx.bundleTipLamports ?? tip;
+  bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? bTip : 0n), false));
   planAmounts(d).forEach((l, i) => push(d.plan[i], l + HOLDER_BUFFER + tip, false));
   return out;
 }

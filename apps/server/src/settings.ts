@@ -17,6 +17,8 @@ export const SETTINGS_DEFAULTS: Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "
   jitoEnabled: false,
   jitoEndpoint: "",
   jitoTipSol: 0.001,
+  // 0 = el bundle de lanzamiento usa la misma propina que el resto
+  jitoBundleTipSol: 0,
   slippageBuyPct: 15,
   slippageSellPct: 5,
   priorityFeeSol: 0.0001,

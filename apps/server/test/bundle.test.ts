@@ -143,6 +143,38 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     db.close();
   });
 
+  it("simulateBundle que falla: no se envía nada y se dice qué transacción y por qué", async () => {
+    const db = openDb(tmpDir());
+    const { pool: p, conn } = pool([]);
+    const asked: unknown[][] = [];
+    (conn as unknown as { _rpcRequest: unknown })._rpcRequest = async (m: string, a: unknown[]) => {
+      asked.push([m, a]);
+      return { result: { value: { summary: { failed: { error: { InstructionError: [3, { Custom: 6002 }] }, tx_signature: null } }, transactionResults: [{ err: null, logs: [] }, { err: { InstructionError: [3, { Custom: 6002 }] }, logs: ["Program log: Error: insufficient tokens"] }] } } };
+    };
+    const { f, calls } = stubFetch(() => ({ json: { jsonrpc: "2.0", result: "nunca" } }));
+    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "sb:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "sb:buy" }], { bundleKey: "bundle-simfail" });
+    expect(r.status).toBe("failed");
+    if (r.status === "failed") expect(r.message).toMatch(/simulación del bundle completo falló.*6002.*No se ha enviado nada/);
+    expect(asked[0][0]).toBe("simulateBundle");
+    expect(((asked[0][1] as [{ encodedTransactions: string[] }])[0].encodedTransactions)).toHaveLength(2);
+    expect(calls).toHaveLength(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM tx").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
+  it("simulateBundle correcto: se envía el bundle", async () => {
+    const db = openDb(tmpDir());
+    const { pool: p, conn } = pool([]);
+    (conn as unknown as { _rpcRequest: unknown })._rpcRequest = async () => ({ result: { value: { summary: "succeeded", transactionResults: [] } } });
+    const { f, calls } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-ok" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Pending" }] } } }));
+    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "ok:create" }], { bundleKey: "bundle-simok" });
+    expect(r.status).toBe("pending");
+    expect(calls.some((c) => c.body.method === "sendBundle")).toBe(true);
+    db.close();
+  });
+
   it("un rechazo del Block Engine queda en failed y no toca el RPC", async () => {
     const db = openDb(tmpDir());
     const { pool: p, sent } = pool([]);
@@ -253,6 +285,33 @@ describe("Lanzamiento · bundle y snipe", () => {
     const tipped = [...tips.values()].reduce((a, b) => a + b, 0n);
     expect(tipped).toBe(TIP * 2n);
     expect(tips.get(tipAccountFor(`launch:${okId}:bundle`).toBase58())!).toBeGreaterThanOrEqual(TIP);
+
+    // Propina propia del bundle: solo en su última tx; el snipe sigue con la general. Cambiarla pide otro dry-run.
+    const BTIP = 5_000_000n;
+    const tId = `d-${randomUUID()}`;
+    const tCfg = { ...cfg, draftId: tId, symbol: "BND3" };
+    expect((await call("POST", "/api/launches/preflight", tCfg)).json.preflight.ok).toBe(true);
+    expect((await call("PUT", "/api/settings", { jitoBundleTipSol: 0.0000001 })).status).toBe(400);
+    expect((await call("PUT", "/api/settings", { jitoBundleTipSol: 0.005 })).status).toBe(200);
+    expect((await call("GET", "/api/chain/status")).json.jito).toMatchObject({ tipLamports: TIP.toString(), bundleTipLamports: BTIP.toString() });
+    expect((await call("POST", `/api/launches/${tId}/execute`)).status).toBe(409);
+    const pf3 = (await call("POST", "/api/launches/preflight", tCfg)).json;
+    expect(pf3.preflight.ok).toBe(true);
+    expect(pf3.preflight.checks.find((c: { label: string }) => c.label.startsWith("Bundle")).note).toMatch(/Propina del bundle: 0,005 SOL/);
+    const before = [...(await ctx.chain.get().reader.balances([...JITO_TIP_ACCOUNTS])).values()].reduce((a, b) => a + b, 0n);
+    const bundleAcc = tipAccountFor(`launch:${tId}:bundle`).toBase58();
+    const bundleAccBefore = (await ctx.chain.get().reader.balances([bundleAcc])).get(bundleAcc)!;
+    await call("POST", `/api/launches/${tId}/execute`);
+    let t3;
+    for (let i = 0; i < 50; i++) {
+      t3 = (await call("GET", `/api/launches/${tId}`)).json;
+      if (t3.status === "DONE" || t3.status === "FAILED") break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(t3.status, JSON.stringify(t3)).toBe("DONE");
+    const after = [...(await ctx.chain.get().reader.balances([...JITO_TIP_ACCOUNTS])).values()].reduce((a, b) => a + b, 0n);
+    expect(after - before).toBe(BTIP + TIP);
+    expect((await ctx.chain.get().reader.balances([bundleAcc])).get(bundleAcc)! - bundleAccBefore).toBeGreaterThanOrEqual(BTIP);
     await app.close();
   });
 });

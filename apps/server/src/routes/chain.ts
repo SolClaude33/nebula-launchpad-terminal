@@ -17,7 +17,7 @@ export const chainRoutes =
     app.get("/chain/status", async () => {
       const j = ctx.chain.jito();
       const mode = ctx.chain.state().mode;
-      return { profile: ctx.profile, ...ctx.chain.state(), sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
+      return { profile: ctx.profile, ...ctx.chain.state(), sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip().toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
     });
 
     // Saldos de todas las wallets activas (lecturas en lotes de 100)

@@ -52,11 +52,24 @@ export const TIP_KINDS: ReadonlySet<PreparedTx["kind"]> = new Set(["create", "bu
  * `simulated`: perfil `test` (Surfpool) o mock. La propina va en la transacción (así se miden tamaño, coste y P&L de
  * verdad), pero nunca se llama al Block Engine: Jito no existe en un fork local.
  */
-export type JitoConfig = { enabled: boolean; tipLamports: bigint; endpoint: string; simulated: boolean };
+export type JitoConfig = {
+  enabled: boolean;
+  tipLamports: bigint;
+  endpoint: string;
+  simulated: boolean;
+  /** Propina del bundle de lanzamiento (su última tx). Sin valor = `tipLamports`. */
+  bundleTipLamports?: bigint;
+};
 export const JITO_OFF: JitoConfig = { enabled: false, tipLamports: 0n, endpoint: "", simulated: true };
 
 /** Propina de una operación con la configuración dada: la MISMA para la vista previa, el dry-run y el envío. */
 export const tipFor = (kind: PreparedTx["kind"], cfg: JitoConfig) => (cfg.enabled && cfg.tipLamports >= JITO_MIN_TIP_LAMPORTS && TIP_KINDS.has(kind) ? cfg.tipLamports : 0n);
+
+/** Propina del bundle de lanzamiento: la suya si está puesta; si no, la general. 0 si Jito está apagado. */
+export function bundleTipFor(cfg: JitoConfig) {
+  const t = cfg.bundleTipLamports && cfg.bundleTipLamports > 0n ? cfg.bundleTipLamports : cfg.tipLamports;
+  return cfg.enabled && t >= JITO_MIN_TIP_LAMPORTS ? t : 0n;
+}
 
 /** Cuenta de propina determinista para una idempotency key (reparte la contención sin aleatoriedad). */
 export function tipAccountFor(key: string) {

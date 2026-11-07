@@ -57,6 +57,7 @@ export const settingsRoutes =
       // F2 · bloque 5: con Jito activo, la propina tiene que llegar al mínimo que acepta Jito (1.000 lamports)
       const next = { ...stored, ...plain };
       if (next.jitoEnabled && !(solToLamports(next.jitoTipSol) >= JITO_MIN_TIP_LAMPORTS)) throw Object.assign(new Error(`La propina de Jito tiene que ser al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (1.000 lamports).`), { statusCode: 400 });
+      if (next.jitoBundleTipSol > 0 && solToLamports(next.jitoBundleTipSol) < JITO_MIN_TIP_LAMPORTS) throw Object.assign(new Error(`La propina del bundle de lanzamiento tiene que ser 0 (la misma que el resto) o al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL.`), { statusCode: 400 });
       kvSet(db, "settings", JSON.stringify(next));
       if (autoLockMin !== undefined) kvSet(db, "autoLockMin", String(autoLockMin));
       const changedSecrets: string[] = [];
