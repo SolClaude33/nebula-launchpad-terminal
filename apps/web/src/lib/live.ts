@@ -126,11 +126,12 @@ export const useLive = create<LiveState>((set, get) => ({
   },
 }));
 
-/** Arranca el sondeo del mint mientras el workspace está montado. */
-export function useLiveFeed(mint: string) {
+/** Arranca el sondeo del mint mientras el workspace está montado (`enabled`: falso mientras el token aún no existe). */
+export function useLiveFeed(mint: string, enabled = true) {
   useEffect(() => {
     const st = useLive.getState();
     st.reset(mint);
+    if (!enabled) return;
     void st.loadWallets();
     let alive = true;
     let t: ReturnType<typeof setTimeout>;
@@ -146,7 +147,7 @@ export function useLiveFeed(mint: string) {
       clearTimeout(t);
       clearInterval(side);
     };
-  }, [mint]);
+  }, [mint, enabled]);
 }
 
 /** Tras una orden propia: refresca ya todo (sin esperar al siguiente ciclo). */

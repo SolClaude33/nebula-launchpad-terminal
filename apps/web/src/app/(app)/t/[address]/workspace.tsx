@@ -25,14 +25,17 @@ const SPLIT_KEY = "nebula.live.split";
 
 export function Workspace() {
   const { address } = useParams<{ address: string }>();
-  useLiveFeed(address);
-  const ready = useLive((s) => !!s.info && s.mint === address);
-  const error = useLive((s) => s.error);
-  const venue = useLive((s) => s.info?.venue);
   // Lanzamiento recién aprobado desde el asistente (?launch=<id>): solo se muestra, nunca se ejecuta desde aquí
   const launchId = useSearchParams().get("launch");
   const { view: launchView, refresh: refreshLaunch } = useLaunchWatch(launchId);
   const launchHere = !!launchId && (!launchView || launchView.mint === address);
+  // Mientras la creación no esté confirmada el mint no existe: sondear el Live solo daría 404 cada segundo
+  // (solo con la vista ya cargada: si /launches/<id> no responde, el Live carga como siempre)
+  const awaitingCreate = launchHere && !!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status);
+  useLiveFeed(address, !awaitingCreate);
+  const ready = useLive((s) => !!s.info && s.mint === address);
+  const error = useLive((s) => s.error);
+  const venue = useLive((s) => s.info?.venue);
   const [launchClosed, setLaunchClosed] = useState(false);
   const [split, setSplit] = useState(0.56);
   const [showInstant, setShowInstant] = useState(true);

@@ -95,7 +95,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     const db = openDb(tmpDir());
     const { pool: p, sent } = pool([]);
     const { f, calls } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-1" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Landed" }] } } }));
-    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
+    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
     const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "b:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "b:buy" }], { bundleKey: "bundle-1" });
     expect(r.status).toBe("pending");
     if (r.status === "pending") expect(r.message).toMatch(/Landed/);
@@ -110,6 +110,36 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     };
     expect(tipOf(raws[0])).toBe(false);
     expect(tipOf(raws[1])).toBe(true);
+    db.close();
+  });
+
+  // Caso real (mainnet, 2026-11-07): Jito contestó «Invalid» ~1 s después de sendBundle y Nébula dio el
+  // lanzamiento por fallido. «Invalid» = «bundle_id que aún no está en nuestro sistema»: no es un rechazo.
+  it("«Invalid» justo después de enviar no es un fallo: sigue mirando y da por bueno lo que confirma la cadena", async () => {
+    const db = openDb(tmpDir());
+    const { pool: p, conn } = pool([]);
+    let polls = 0;
+    conn.getSignatureStatuses = async (xs: string[]) => ({ value: xs.map(() => (polls >= 3 ? { err: null, confirmationStatus: "confirmed" } : null)) });
+    const { f } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-inv" } } : (polls++, { json: { jsonrpc: "2.0", result: { value: [{ status: "Invalid" }] } } })));
+    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 5, bundleWaitMs: 5_000, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "i:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "i:buy" }], { bundleKey: "bundle-inv" });
+    expect(r.status).toBe("confirmed");
+    expect(polls).toBeGreaterThanOrEqual(3);
+    expect((db.prepare("SELECT status FROM tx WHERE idempotency_key IN ('i:create','i:buy')").all() as { status: string }[]).map((x) => x.status)).toEqual(["CONFIRMED", "CONFIRMED"]);
+    db.close();
+  });
+
+  it("«Invalid» hasta que caduca el blockhash: falla por caducidad, sin marcar FAILED antes de tiempo", async () => {
+    const db = openDb(tmpDir());
+    const { pool: p, conn } = pool([]);
+    let height = 990;
+    conn.getBlockHeight = async () => (height += 5);
+    const { f } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-exp" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Invalid" }] } } }));
+    const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 5, bundleWaitMs: 5_000, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "e:create" }], { bundleKey: "bundle-exp" });
+    expect(r).toMatchObject({ status: "failed", code: "BLOCKHASH_EXPIRED" });
+    if (r.status === "failed") expect(r.message).toMatch(/No se cobró nada.*Invalid/);
+    expect((db.prepare("SELECT status FROM tx WHERE idempotency_key = 'e:create'").get() as { status: string }).status).toBe("EXPIRED");
     db.close();
   });
 

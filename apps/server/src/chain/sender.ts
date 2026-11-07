@@ -16,10 +16,23 @@ import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTranspor
  * `rebroadcastMs`: cada cuánto se reenvía la MISMA transacción firmada mientras se espera la confirmación (0 = nunca).
  * `jito`: configuración de Jito, leída en cada envío (Ajustes la cambia sin reconectar). `fetch`: el del Block Engine (tests).
  */
-export type SenderOpts = { computeUnitLimit: number; priorityMicroLamports: () => number; rebroadcastMs?: number; jito?: () => JitoConfig; fetch?: typeof fetch; /** pruebas: el límite documentado es 1/s; no lo subas en producción */ jitoRps?: number };
+export type SenderOpts = {
+  computeUnitLimit: number;
+  priorityMicroLamports: () => number;
+  rebroadcastMs?: number;
+  jito?: () => JitoConfig;
+  fetch?: typeof fetch;
+  /** pruebas: el límite documentado es 1/s; no lo subas en producción */ jitoRps?: number;
+  /** Bundle: cada cuánto se mira la cadena (y Jito) hasta un resultado, y cuánto como mucho (0 = una sola mirada). */
+  bundlePollMs?: number;
+  bundleWaitMs?: number;
+};
 
 /** Por defecto, un reenvío cada 2 s: con Helius Free (1 envío/s) deja cupo a los envíos nuevos. */
 export const REBROADCAST_MS = 2000;
+/** El blockhash vive ~150 bloques (~60–90 s): se espera algo más para ver el resultado en la cadena. */
+export const BUNDLE_POLL_MS = 2000;
+export const BUNDLE_WAIT_MS = 100_000;
 
 export function classify(logs: string[] | null | undefined, err: unknown): { code: SendErrorCode; message: string } {
   // Un Error de JS se serializa como «{}»: su nombre y su mensaje se añaden aparte (p. ej. «block height exceeded»)
@@ -336,8 +349,24 @@ export class SolanaSender implements TxSender {
     kvSet(this.db(), `jito-bundle:${key}`, JSON.stringify(value));
   }
 
-  /** Firma cada transacción del bundle contra la cadena. No convierte un bundle_id en éxito. */
+  /**
+   * Sondea hasta que la cadena decide: todas las firmas confirmadas, alguna en la cadena (a medias) o el blockhash
+   * caducado sin firmas. Lo que diga Jito (Pending, Failed, Invalid…) solo se informa: «Invalid» significa «este
+   * bundle_id no está en nuestro sistema» (docs.jito.wtf), algo normal justo después de enviarlo o si contesta otra
+   * región, así que nunca da el bundle por perdido mientras su blockhash siga vivo.
+   */
   private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string }, reused: boolean): Promise<BundleSendResult> {
+    const every = this.opts.bundlePollMs ?? BUNDLE_POLL_MS;
+    const until = Date.now() + (this.opts.bundleWaitMs ?? BUNDLE_WAIT_MS);
+    for (;;) {
+      const r = await this.settleBundleOnce(stored, reused);
+      if (r.status !== "pending" || Date.now() + every > until) return r;
+      await new Promise((ok) => setTimeout(ok, every));
+    }
+  }
+
+  /** Una mirada a la cadena (y a Jito). No convierte un bundle_id ni un estado de Jito en éxito o en fracaso. */
+  private async settleBundleOnce(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string }, reused: boolean): Promise<BundleSendResult> {
     const states = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
     const tip = BigInt(stored.tipLamports);
     const rows = stored.keys.map((k) => this.row(k));
@@ -369,16 +398,16 @@ export class SolanaSender implements TxSender {
       }
       return { status: "pending", signatures: stored.signatures, bundleId: stored.bundleId, message: "Jito marca el bundle como Landed, pero el RPC aún no confirma las firmas. No se da por lanzado." };
     }
-    if (inflight === "Failed" || inflight === "Invalid") {
-      stored.keys.forEach((key, i) => this.markFailed(key, "SIMULATION_FAILED", `El Block Engine marcó el bundle como ${inflight}.`, stored.signatures[i]));
-      return { status: "failed", code: "SIMULATION_FAILED", message: `El Block Engine marcó el bundle como ${inflight}. No aterrizó.`, signatures: stored.signatures };
-    }
     const height = await this.pool.run((c) => c.getBlockHeight("confirmed")).catch(() => 0);
     if (height > stored.lastValidBlockHeight) {
+      // Una última mirada: pudo aterrizar justo antes de caducar
+      const last = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
+      if (last.some((s) => s !== "unknown")) return this.settleBundleOnce(stored, reused);
       stored.keys.forEach((key) => this.db().prepare("UPDATE tx SET status = 'EXPIRED', updated_at = ? WHERE idempotency_key = ? AND status = 'SENT'").run(Date.now(), key));
-      return { status: "failed", code: "BLOCKHASH_EXPIRED", message: "El blockhash del bundle caducó y las firmas no están en la cadena. No se cobró la propina.", signatures: stored.signatures };
+      const jitoSaid = stored.bundleId && inflight !== "unknown" ? ` Jito decía: ${inflight}.` : "";
+      return { status: "failed", code: "BLOCKHASH_EXPIRED", message: `El bundle no aterrizó: su blockhash caducó y ninguna firma está en la cadena. No se cobró nada (ni la propina).${jitoSaid}`, signatures: stored.signatures };
     }
-    const why = stored.bundleId ? `El Block Engine recibió el bundle ${stored.bundleId} (${inflight}${inflightError ? `: ${inflightError}` : ""}). Aún no ha aterrizado.` : "El bundle se firmó pero no hay bundle_id. No se reenvía mientras el blockhash siga vivo.";
+    const why = stored.bundleId ? `El Block Engine recibió el bundle ${stored.bundleId} (${inflight}${inflightError ? `: ${inflightError}` : ""}). Aún no ha aterrizado y su blockhash sigue vivo.` : "El bundle se firmó pero no hay bundle_id. No se reenvía mientras el blockhash siga vivo.";
     return { status: "pending", signatures: stored.signatures, bundleId: stored.bundleId, message: why };
   }
 
