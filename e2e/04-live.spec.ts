@@ -24,6 +24,7 @@ test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el mont
   await unlockUi(page, `/t/${liveMint}`);
   const panel = page.getByRole("region", { name: "Instant Trade" });
   await expect(panel).toBeVisible({ timeout: 60_000 });
+  await panel.getByRole("button", { name: "Expandir panel" }).click();
   await panel.getByLabel("Carpeta del Instant Trade").selectOption(liveFolder);
   await expect(panel.getByText("seguro")).toBeVisible();
   await page.locator("main").click({ position: { x: 5, y: 5 } }); // foco fuera de cualquier campo

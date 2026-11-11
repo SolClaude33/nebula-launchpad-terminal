@@ -58,6 +58,13 @@ export const launchRoutes =
     app.post("/launches/alt/deactivate", async () => ctx.launches.deactivateAlt());
     app.post("/launches/alt/close", async (req) => ctx.launches.closeAlt(z.object({ recipientId: z.string() }).parse(req.body).recipientId));
 
+    // Un solo botón: comprueba y lanza (o programa) en la misma llamada; sin dry-run aparte
+    app.post("/launches/launch", async (req) => ctx.launches.launchNow(req.body));
+    app.post("/launches/schedule-now", async (req) => {
+      const { config, at } = z.object({ config: z.unknown(), at: z.number().int() }).parse(req.body);
+      return ctx.launches.scheduleNow(config, at);
+    });
+
     app.post("/launches/:id/execute", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       return ctx.launches.execute(id);
@@ -72,6 +79,13 @@ export const launchRoutes =
     app.post("/launches/:id/schedule/cancel", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       return ctx.launches.cancelSchedule(id);
+    });
+
+    // Ventas programadas: cancelar las que aún no han salido (todas, o la de una wallet)
+    app.post("/launches/:id/sells/cancel", async (req) => {
+      const { id } = z.object({ id: z.string() }).parse(req.params);
+      const { walletId } = z.object({ walletId: z.string().optional() }).parse(req.body ?? {});
+      return ctx.launches.cancelSells(id, walletId);
     });
 
     app.post("/launches/:id/resume", async (req) => {

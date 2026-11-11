@@ -2,7 +2,7 @@
 
 // Datos del Live Workspace (REQ-LIVE-001): la interfaz solo lee la API local, que indexa la cadena.
 // Trades con cursor cada segundo; holders y posición cada pocos segundos. Nunca se toca el RPC desde aquí.
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import type { FolderDto, WalletDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
@@ -29,7 +29,7 @@ export type Holder = { owner: string; amount: string; system: string | null; own
 export type PosItem = { walletId: string; label: string; address: string; role: string | null; lamports: string; tokens: string; costLamports: number; valueLamports: number; realizedLamports: number };
 type Snapshot = {
   info: TokenInfo;
-  token: { name: string | null; symbol: string | null; own: boolean; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null };
+  token: { name: string | null; symbol: string | null; own: boolean; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
   trades: Trade[];
   cursor: number;
   stats: { trades: number; volumeLamports: string };
@@ -126,8 +126,11 @@ export const useLive = create<LiveState>((set, get) => ({
   },
 }));
 
-/** Arranca el sondeo del mint mientras el workspace está montado (`enabled`: falso mientras el token aún no existe). */
-export function useLiveFeed(mint: string, enabled = true) {
+/**
+ * Arranca el sondeo del mint mientras el workspace está montado (`enabled`: falso mientras el token aún no existe).
+ * `eager` (lanzamiento propio recién creado): mientras no hay datos se reintenta cada 300 ms en lugar de cada segundo.
+ */
+export function useLiveFeed(mint: string, enabled = true, eager = false) {
   useEffect(() => {
     const st = useLive.getState();
     st.reset(mint);
@@ -137,7 +140,7 @@ export function useLiveFeed(mint: string, enabled = true) {
     let t: ReturnType<typeof setTimeout>;
     const loop = async () => {
       await useLive.getState().tick();
-      if (alive) t = setTimeout(loop, 1000);
+      if (alive) t = setTimeout(loop, eager && !useLive.getState().info ? 300 : 1000);
     };
     void loop();
     void useLive.getState().loadSide();
@@ -147,7 +150,26 @@ export function useLiveFeed(mint: string, enabled = true) {
       clearTimeout(t);
       clearInterval(side);
     };
-  }, [mint, enabled]);
+  }, [mint, enabled, eager]);
+}
+
+/**
+ * Selección inicial al abrir un mint (una vez por mint, si no hay nada marcado): las wallets del lanzamiento
+ * propio (dev, bundle y snipe) o, si no es propio, todas menos la dev. El ticket y «Mis wallets» la comparten.
+ */
+export function useDefaultPicks(mint: string) {
+  const token = useLive((s) => (s.mint === mint ? s.token : null));
+  const wallets = useLive((s) => s.wallets);
+  const done = useRef<string | null>(null);
+  useEffect(() => {
+    if (done.current === mint || !token || wallets.length === 0) return;
+    done.current = mint;
+    const st = useLive.getState();
+    if (st.picked.length) return;
+    // la dev solo entra a mano (regla del proyecto): una venta por defecto nunca sale de la dev
+    const own = (token.launchWallets ?? []).filter((id) => wallets.some((w) => w.id === id && w.role !== "dev"));
+    st.setPicked(own.length ? own : wallets.filter((w) => w.role !== "dev").map((w) => w.id));
+  }, [mint, token, wallets]);
 }
 
 /** Tras una orden propia: refresca ya todo (sin esperar al siguiente ciclo). */

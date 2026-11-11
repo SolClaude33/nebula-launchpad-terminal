@@ -16,10 +16,11 @@ const KEYS: Record<Layout, { buy: string[]; sell: string[] }> = {
 };
 const BUY_AMOUNTS = [0.05, 0.1, 0.25, 0.5];
 const SELL_PCTS = [25, 50, 75, 100];
-const STORE = "nebula.instant";
+// v2: minimizado por defecto para no tapar el gráfico ni los trades (las preferencias anteriores se ignoran una vez)
+const STORE = "nebula.instant.v2";
 
 type Prefs = { x: number; y: number; opacity: number; blur: number; layout: Layout; min: boolean };
-const DEFAULTS: Prefs = { x: -1, y: -1, opacity: 0.82, blur: 18, layout: "qwerty", min: false };
+const DEFAULTS: Prefs = { x: -1, y: -1, opacity: 0.82, blur: 18, layout: "qwerty", min: true };
 
 export function InstantTrade() {
   const ref = useRef<HTMLDivElement>(null);
@@ -44,6 +45,16 @@ export function InstantTrade() {
       const raw = localStorage.getItem(STORE);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar para no romper la hidratación
       if (raw) setPrefs({ ...DEFAULTS, ...JSON.parse(raw) });
+      else {
+        // Migración desde la clave anterior: se conservan teclado (los atajos dependen de él), opacidad y desenfoque;
+        // posición y minimizado vuelven a los valores nuevos para no tapar el gráfico.
+        const old = JSON.parse(localStorage.getItem("nebula.instant") ?? "null") as Partial<Prefs> | null;
+        if (old) {
+          const keep = { ...DEFAULTS, ...(old.layout ? { layout: old.layout } : {}), ...(old.opacity ? { opacity: old.opacity } : {}), ...(old.blur !== undefined ? { blur: old.blur } : {}) };
+          setPrefs(keep);
+          localStorage.setItem(STORE, JSON.stringify(keep));
+        }
+      }
     } catch {}
   }, []);
   const save = useCallback((p: Partial<Prefs>) => {
@@ -69,7 +80,7 @@ export function InstantTrade() {
       setPrefs((p) => {
         // Por defecto: esquina inferior derecha de la zona del gráfico, sin tapar el ticket.
         const rightCol = window.innerWidth >= 1280 ? 340 : 300;
-        const base = p.x < 0 ? { x: window.innerWidth - rightCol - 12 - 12 - 320 - 16, y: window.innerHeight - 470 } : { x: p.x, y: p.y };
+        const base = p.x < 0 ? { x: window.innerWidth - rightCol - 12 - 12 - 320 - 16, y: window.innerHeight - (p.min ? 60 : 470) } : { x: p.x, y: p.y };
         return { ...p, ...clamp(base.x, base.y) };
       });
     };

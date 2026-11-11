@@ -1,7 +1,7 @@
 // REQ-LAUNCH-002..017: lanzamiento real en Pump.fun.
 // PREPARED (preflight) → CREATING → CREATED → BUYING (Quick) → DONE; PAUSED al bloquear/reiniciar.
 // Cada envío lleva su idempotency key: launch:<id>:create y launch:<id>:buy:<walletId>.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Profile } from "@nebula/shared";
 import type { DB } from "./db";
@@ -11,9 +11,19 @@ import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import { assertUriForProfile, type MetadataStore } from "./ipfs";
 import { txFee } from "./chain/fees";
+import { storedSettings } from "./settings";
 import { MAX_BUNDLE_BUYS, bundleTransport } from "./chain/jito";
+import type { PreparedTx, Presigned, SendResult } from "./chain/types";
 
 const url = z.string().trim().max(200).refine((v) => v === "" || /^https?:\/\/\S+$/.test(v), "URL completa, con https://");
+/** Una venta por tiempo va como pronto 1 s después de la compra de su wallet y como tarde 5 min tras la creación. */
+export const MIN_SELL_AFTER_MS = 1_000;
+export const MAX_SELL_AFTER_MS = 300_000;
+/** Una venta por market cap: objetivo en USD. Sigue armada hasta 24 h (o hasta pausa, bloqueo, reinicio o cancelación). */
+export const MIN_SELL_MC_USD = 100;
+export const MAX_SELL_MC_USD = 1_000_000_000;
+export const MC_SELL_MAX_MS = 24 * 3_600_000;
+
 export const LaunchConfig = z.object({
   draftId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
   name: z.string().trim().min(1).max(32),
@@ -52,11 +62,51 @@ export const LaunchConfig = z.object({
     })
     .nullable()
     .default(null),
+  /**
+   * Ventas programadas: como mucho una por wallet de bundle o de snipe (nunca la dev), con UN disparador:
+   * - `afterMs`: hora fija en ms desde que la creación entra en un bloque (el mismo T+0 que las compras). Si a su
+   *   hora el lanzamiento está en pausa o la bóveda bloqueada, se omite: nunca se ejecuta con retraso.
+   * - `mcUsd`: cuando el market cap del token llega a ese valor en USD (o lo supera). Sigue armada hasta 24 h.
+   * `pct` es el porcentaje del saldo de esa wallet en ese momento. Sin aleatoriedad.
+   */
+  sells: z
+    .array(
+      z
+        .object({
+          walletId: z.string().min(1),
+          afterMs: z.number().int().min(MIN_SELL_AFTER_MS).max(MAX_SELL_AFTER_MS).optional(),
+          mcUsd: z.number().min(MIN_SELL_MC_USD).max(MAX_SELL_MC_USD).optional(),
+          pct: z.number().min(1).max(100),
+        })
+        .refine((x) => (x.afterMs === undefined) !== (x.mcUsd === undefined), "Cada venta programada lleva un disparador: tiempo (afterMs) o market cap (mcUsd), no los dos."),
+    )
+    .max(44)
+    .default([]),
 }).superRefine((c, ctx) => {
-  const msg = launchRoleError(c);
+  const msg = launchRoleError(c) ?? launchSellError(c);
   if (msg) ctx.addIssue({ code: "custom", message: msg });
 });
 export type LaunchConfig = z.infer<typeof LaunchConfig>;
+
+/** Una venta programada: de una wallet del bundle o del snipe, una sola por wallet y después de su compra. */
+export function launchSellError(c: { mode: LaunchConfig["mode"]; devWalletId: string; holders: { walletId: string; delayMs?: number }[]; bundle?: { walletId: string }[]; sells?: { walletId: string; afterMs?: number; mcUsd?: number }[] }): string | null {
+  const sells = c.sells ?? [];
+  if (!sells.length) return null;
+  if (c.mode === "manual") return "El modo Manual no admite ventas programadas.";
+  const ids = sells.map((x) => x.walletId);
+  if (new Set(ids).size !== ids.length) return "Cada wallet admite una sola venta programada.";
+  if (ids.includes(c.devWalletId)) return "La wallet dev no admite ventas programadas: solo se vende a mano.";
+  // Momento de la compra de cada wallet: el bundle en T+0; el snipe, sus esperas acumuladas (solo en Pro)
+  const buyAt = new Map<string, number>((c.bundle ?? []).map((b) => [b.walletId, 0]));
+  let acc = 0;
+  for (const h of c.holders) buyAt.set(h.walletId, (acc += c.mode === "pro" ? (h.delayMs ?? 0) : 0));
+  for (const x of sells) {
+    const at = buyAt.get(x.walletId);
+    if (at === undefined) return "Una venta programada es de una wallet que no está en el bundle ni en el snipe.";
+    if (x.afterMs !== undefined && x.afterMs < at + MIN_SELL_AFTER_MS) return `Una venta por tiempo tiene que ir al menos ${MIN_SELL_AFTER_MS.toLocaleString("es-ES")} ms después de la compra de su wallet.`;
+  }
+  return null;
+}
 
 /** Bundle y snipe son listas distintas. El solapamiento, el dev, el monto 0 y el tope de Jito se rechazan aquí. */
 export function launchRoleError(c: { mode: LaunchConfig["mode"]; devWalletId: string; holders: { walletId: string; lamports: string }[]; bundle?: { walletId: string; lamports: string }[] }): string | null {
@@ -88,6 +138,15 @@ type Check = { label: string; kind: "simulated" | "checked" | "setup"; ok: boole
 type Stored = LaunchConfig & { uri: string; preflight?: { ok: boolean; checks: Check[]; at: number } };
 
 const ATA_BUFFER = 3_000_000n; // cuenta de token (Token-2022) + margen
+/** Snipe preparado: se usa si se firmó hace menos de esto (el blockhash vive ~150 bloques, ~30–60 s). */
+const PRESIGN_TTL_MS = 20_000;
+/** Cada cuánto se miran las ventas programadas, y cuánto retraso se tolera antes de omitir una (sin acumular). */
+const SELL_TICK_MS = 100;
+const SELL_LATE_MS = 10_000;
+/** Una marca de «entró en un bloque» más vieja que esto no sirve de referencia (p. ej. al reanudar una pausa). */
+const LANDED_MAX_AGE_MS = 10_000;
+/** Al empezar las compras, cuánto se espera como mucho a que termine de prepararse (si no, camino normal). */
+const PRESIGN_WAIT_MS = 1_500;
 /**
  * Huella del dry-run: configuración + mint + la propina de Jito vigente. Si Nicol activa Jito o cambia la propina tras
  * un dry-run en verde, el lanzamiento exige volver a simular (nunca se envían costes que no se vieron).
@@ -121,6 +180,305 @@ export class Launches {
     this.trades = fn;
   }
 
+  /** Arranca el indexer del Live para un mint (al lanzar: ya escucha cuando cae la creación). */
+  private prewatch: ((mint: string) => void) | null = null;
+  /** Avisa al Live de que la creación o una compra propia acaban de confirmarse (estado y trades al momento). */
+  private kick: ((mint: string) => void) | null = null;
+  attachPrewatch(fn: (mint: string) => void, kick?: (mint: string) => void) {
+    this.prewatch = fn;
+    this.kick = kick ?? null;
+  }
+  private nudge(mint: string) {
+    try {
+      this.kick?.(mint);
+    } catch {}
+  }
+
+  /**
+   * Cuándo entró la creación en un bloque (epoch ms). El snipe cuenta su espera desde ahí y no desde que Nébula ve
+   * la confirmación (que llega ~0,3–0,5 s después). Nunca sale nada antes de que la creación esté confirmada.
+   */
+  private landed = new Map<string, number>();
+  private markLanded(id: string, at: number | undefined) {
+    const t = at && at <= Date.now() && Date.now() - at < LANDED_MAX_AGE_MS ? at : Date.now();
+    this.landed.set(id, t);
+    kvSet(this.db(), `launch-landed:${id}`, String(t));
+    this.armSells(id, t);
+  }
+  /** Saldos de las compras del bundle: se leen sin frenar el snipe y se esperan antes de cerrar el lanzamiento. */
+  private marks = new Map<string, Promise<void>>();
+
+  // ── Ventas programadas ──────────────────────────────────────────────
+  // Cada wallet de bundle o de snipe puede llevar UNA venta a una hora fija desde que la creación entra en un bloque.
+  // Reglas: la dev nunca; solo se dispara con el lanzamiento en marcha o terminado y la bóveda abierta; si a su hora
+  // el lanzamiento está en pausa, la bóveda bloqueada o la app se reinició, la venta se omite (no hay ventas con
+  // retraso ni acumuladas); se pueden cancelar todas mientras estén pendientes.
+  private seller: { create: (o: { id: string; mint: string; side: "sell"; walletIds: string[]; pct: number; slippagePct: number; mode: "parallel"; source: "launch"; label: string }) => Promise<unknown>; view: (id: string) => { items: { status: string; result: string | null; signature: string | null; reason: string | null }[] } } | null = null;
+  /** Market cap actual del token en USD (indexer del Live + Pyth); null si no hay precio vigente. */
+  private mcOf: ((mint: string) => Promise<number | null>) | null = null;
+  attachSeller(t: NonNullable<Launches["seller"]>, mcOf?: (mint: string) => Promise<number | null>) {
+    this.seller = t;
+    this.mcOf = mcOf ?? null;
+  }
+  private sellTimer: NodeJS.Timeout | null = null;
+  private selling = false;
+  /** La creación ya está en un bloque: las ventas pendientes del lanzamiento reciben su hora. */
+  private armSells(id: string, landedAt: number) {
+    // por tiempo: su hora; por market cap: desde cuándo está armada (after_ms = 0)
+    const r = this.db().prepare("UPDATE launch_sell SET due_at = ? + after_ms, updated_at = ? WHERE launch_id = ? AND status = 'PENDING' AND due_at IS NULL").run(landedAt, Date.now(), id);
+    if (r.changes) this.watchSells();
+  }
+  private watchSells() {
+    if (this.sellTimer) return;
+    this.sellTimer = setInterval(() => void this.sellTick(), SELL_TICK_MS);
+    this.sellTimer.unref?.();
+  }
+  private async sellTick() {
+    if (this.selling) return;
+    this.selling = true;
+    try {
+      const db = this.db();
+      const rows = db
+        .prepare(
+          `SELECT s.launch_id, s.wallet_id, s.pct, s.due_at, s.mc_usd, l.status AS launch_status, l.mint, l.config, b.status AS buy_status, w.label
+           FROM launch_sell s JOIN launch l ON l.id = s.launch_id
+           LEFT JOIN launch_buy b ON b.launch_id = s.launch_id AND b.wallet_id = s.wallet_id
+           LEFT JOIN wallet w ON w.id = s.wallet_id
+           WHERE s.status = 'PENDING' AND s.due_at IS NOT NULL ORDER BY s.due_at`,
+        )
+        .all() as { launch_id: string; wallet_id: string; pct: number; due_at: number; mc_usd: number | null; launch_status: Status; mint: string; config: string; buy_status: string | null; label: string | null }[];
+      if (!rows.length) {
+        if (this.sellTimer) clearInterval(this.sellTimer);
+        this.sellTimer = null;
+        return;
+      }
+      const now = Date.now();
+      const upd = db.prepare("UPDATE launch_sell SET status = ?, order_id = ?, reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ? AND status = 'PENDING'");
+      // market cap de cada mint, una lectura por pasada (el vigilante del Live lo mantiene al día)
+      const mcs = new Map<string, number | null>();
+      for (const r of rows) {
+        if (r.mc_usd === null || mcs.has(r.mint) || !this.mcOf || !this.vault.isUnlocked()) continue;
+        mcs.set(r.mint, await this.mcOf(r.mint).catch(() => null));
+      }
+      for (const r of rows) {
+        if (now < r.due_at) continue;
+        const byMc = r.mc_usd !== null;
+        const skip = (why: string) => {
+          upd.run("SKIPPED", null, why, now, r.launch_id, r.wallet_id);
+          logActivity(db, "launch.sell", `Venta programada de ${r.label ?? "una wallet"} omitida: ${why}`);
+        };
+        if (!this.vault.isUnlocked()) skip("La bóveda estaba bloqueada a su hora. Una venta programada no se ejecuta con retraso.");
+        else if (!["CREATED", "BUYING", "DONE"].includes(r.launch_status)) skip(`El lanzamiento estaba ${r.launch_status === "PAUSED" ? "en pausa" : "parado"} a su hora. Pausar nunca vende.`);
+        else if (!byMc && now - r.due_at > SELL_LATE_MS) skip(r.buy_status === "PENDING" ? "La compra de esta wallet no se confirmó a tiempo." : "Se pasó su hora (más de 10 s). Una venta programada no se ejecuta con retraso.");
+        else if (byMc && now - r.due_at > MC_SELL_MAX_MS) skip("Caducó: el market cap no llegó al objetivo en 24 h.");
+        else if (r.buy_status === "PENDING") continue;
+        else if (r.buy_status !== "OK") skip("La compra de esta wallet no entró: no hay nada que vender.");
+        else if (!this.seller) skip("El motor de órdenes no está disponible.");
+        // por market cap: espera armada hasta que el market cap llegue al objetivo (sin precio vigente, no dispara)
+        else if (byMc && !((mcs.get(r.mint) ?? null) !== null && mcs.get(r.mint)! >= r.mc_usd!)) continue;
+        else {
+          // Se marca ANTES de crear la orden: una misma venta no puede salir dos veces
+          const orderId = randomUUID();
+          if (!upd.run("SENT", orderId, null, now, r.launch_id, r.wallet_id).changes) continue;
+          const symbol = (JSON.parse(r.config) as Stored).symbol;
+          void this.seller
+            .create({ id: orderId, mint: r.mint, side: "sell", walletIds: [r.wallet_id], pct: r.pct, slippagePct: storedSettings(db).slippageSellPct, mode: "parallel", source: "launch", label: `$${symbol}` })
+            .catch((e) => {
+              db.prepare("UPDATE launch_sell SET status = 'FAILED', reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ?").run((e as Error).message, Date.now(), r.launch_id, r.wallet_id);
+            });
+        }
+      }
+    } catch (e) {
+      this.log(`Ventas programadas: ${(e as Error).message}`);
+    } finally {
+      this.selling = false;
+    }
+  }
+  /** Omite las ventas pendientes (pausa, bloqueo, reinicio, fallo del lanzamiento). Devuelve cuántas. */
+  private dropSells(why: string, id?: string, status: "SKIPPED" | "CANCELLED" = "SKIPPED") {
+    const db = this.db();
+    const r = id
+      ? db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE launch_id = ? AND status = 'PENDING'").run(status, why, Date.now(), id)
+      : db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE status = 'PENDING'").run(status, why, Date.now());
+    return r.changes;
+  }
+  /** Bloqueo de la bóveda o arranque de la app: nada pendiente sobrevive (no se vende sin el operador delante). */
+  dropAllSells(why: string) {
+    const n = this.dropSells(why);
+    if (n) logActivity(this.db(), "launch.sell", `${n} venta${n === 1 ? "" : "s"} programada${n === 1 ? "" : "s"} omitida${n === 1 ? "" : "s"}: ${why}`);
+    return n;
+  }
+  /** El operador cancela las ventas programadas que aún no han salido (todas o la de una wallet). */
+  cancelSells(id: string, walletId?: string) {
+    const db = this.db();
+    const why = "Cancelada por el operador.";
+    const n = walletId
+      ? db.prepare("UPDATE launch_sell SET status = 'CANCELLED', reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ? AND status = 'PENDING'").run(why, Date.now(), id, walletId).changes
+      : this.dropSells(why, id, "CANCELLED");
+    if (n) logActivity(db, "launch.sell", `${n} venta${n === 1 ? "" : "s"} programada${n === 1 ? "" : "s"} cancelada${n === 1 ? "" : "s"} a mano`);
+    return this.view(id);
+  }
+  /** Ventas programadas del lanzamiento para la vista; el resultado de las que ya salieron se lee de su orden. */
+  private sellsOf(id: string) {
+    const db = this.db();
+    const raw = db.prepare("SELECT s.wallet_id AS walletId, w.label, s.after_ms AS afterMs, s.mc_usd AS mcUsd, s.pct, s.status, s.due_at AS dueAt, s.order_id AS orderId, s.reason FROM launch_sell s LEFT JOIN wallet w ON w.id = s.wallet_id WHERE s.launch_id = ? ORDER BY s.mc_usd IS NOT NULL, s.after_ms, s.mc_usd, s.rowid").all(id) as { walletId: string; label: string | null; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; orderId: string | null; reason: string | null }[];
+    // por market cap no hay hora: `afterMs` y `dueAt` van a null
+    const rows = raw.map((r) => (r.mcUsd !== null ? { ...r, afterMs: null, dueAt: null } : r));
+    return rows.map((r) => {
+      let out = { ...r, signature: null as string | null, lamportsOut: null as string | null };
+      if (r.status === "SENT" && r.orderId && this.seller) {
+        try {
+          const it = this.seller.view(r.orderId).items[0];
+          if (it && it.status !== "PENDING") {
+            const status = it.status === "OK" ? "OK" : it.status === "SKIPPED" ? "SKIPPED" : "FAILED";
+            db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ? AND status = 'SENT'").run(status, it.reason, Date.now(), id, r.walletId);
+            out = { ...out, status, reason: it.reason };
+          }
+          if (it) out = { ...out, signature: it.signature, lamportsOut: it.status === "OK" ? it.result : null };
+        } catch {}
+      } else if (r.orderId && this.seller) {
+        try {
+          const it = this.seller.view(r.orderId).items[0];
+          if (it) out = { ...out, signature: it.signature, lamportsOut: it.status === "OK" ? it.result : null };
+        } catch {}
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Snipe anticipado (Ajustes, modo Pro, sin Launch Guard): en cuanto la creación se ve en un bloque, las compras
+   * preparadas salen a su hora sin esperar a la confirmación (~0,3–0,5 s menos). Al confirmarse, el bucle normal las
+   * adopta (no las reenvía) y sigue con las que falten. Riesgo asumido: si ese bloque se descarta, la compra falla
+   * en la cadena y se paga su fee; si la creación acaba confirmándose, se rehace una vez por el camino normal.
+   */
+  private early = new Map<string, { stopped: boolean; adopted: boolean; sends: Map<string, { at: number; res: Promise<SendResult> }>; loop: Promise<void> }>();
+  private startEarly(id: string, cfg: Stored, at: number) {
+    try {
+      if (this.early.has(id) || cfg.mode !== "pro" || cfg.guard || !cfg.holders.length) return;
+      if (storedSettings(this.db()).snipeEarly === false) return;
+      const job = this.prepared.get(id);
+      if (!job) return;
+      const chain = this.chain.get();
+      const landedAt = at <= Date.now() && Date.now() - at < LANDED_MAX_AGE_MS ? at : Date.now();
+      const st = { stopped: false, adopted: false, sends: new Map<string, { at: number; res: Promise<SendResult> }>(), loop: Promise.resolve() };
+      const live = () => !st.stopped && this.vault.isUnlocked() && this.row(id)?.status === "CREATING";
+      st.loop = (async () => {
+        const ready = await job;
+        if (!ready) return;
+        let last = landedAt;
+        for (const h of cfg.holders) {
+          const pre = ready.get(h.walletId);
+          if (!pre) return;
+          const until = last + (h.delayMs ?? 0);
+          while (Date.now() < until) {
+            if (!live()) return;
+            await new Promise((ok) => setTimeout(ok, Math.min(20, Math.max(1, until - Date.now()))));
+          }
+          // justo antes de enviar, sin ningún await en medio: el bucle normal no puede adoptar a la vez
+          if (!live() || Date.now() - pre.pre.at >= PRESIGN_TTL_MS) return;
+          last = Date.now();
+          const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
+          st.sends.set(h.walletId, { at: last, res });
+        }
+      })().catch((e) => this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`));
+      this.early.set(id, st);
+    } catch (e) {
+      this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`);
+    }
+  }
+  /**
+   * Compras anticipadas que el bucle normal no llegó a adoptar (la creación no se confirmó, o el lanzamiento se
+   * pausó): se espera su resultado y se deja escrito lo que pasó de verdad.
+   */
+  private async settleEarly(id: string) {
+    const st = this.early.get(id);
+    if (!st) return;
+    st.stopped = true;
+    this.early.delete(id);
+    if (st.adopted || !st.sends.size) return;
+    const row = this.row(id);
+    const cfg = row ? (JSON.parse(row.config) as Stored) : null;
+    const upd = this.db().prepare("UPDATE launch_buy SET status = ?, tokens = ?, signature = ?, reason = ? WHERE launch_id = ? AND wallet_id = ? AND role = 'snipe' AND status IN ('PENDING','SKIPPED')");
+    let failed = 0;
+    for (const [walletId, s] of st.sends) {
+      const res = await s.res;
+      if (res.status === "confirmed" && row) {
+        upd.run("OK", (await this.chain.get().reader.tokenBalance(row.mint, this.wallet(walletId).address).catch(() => 0n)).toString(), res.signature, null, id, walletId);
+        this.nudge(row.mint);
+      } else if (this.row(id)?.status === "PAUSED") {
+        // en pausa: sigue pendiente; al reanudar, el sender la reconcilia por su idempotency key
+        continue;
+      } else {
+        failed++;
+        const sig = "signature" in res ? (res.signature ?? null) : null;
+        upd.run("FAILED", null, sig, `Salió antes de que la creación se confirmara y la creación no llegó a confirmarse. ${res.status === "failed" ? res.message : "No se sabe si entró."}`, id, walletId);
+      }
+    }
+    if (failed && cfg) logActivity(this.db(), "launch.snipe", `Snipe anticipado de $${cfg.symbol}: ${failed} de ${st.sends.size} compras salieron antes de la confirmación y la creación no se confirmó. Una compra así, si entra, falla y solo paga su fee.`);
+  }
+
+  /**
+   * Snipe preparado: mientras viaja la creación (o el bundle) se arman las compras con la curva prevista y se firman
+   * con un blockhash fresco. Al aterrizar, cada una sale tras su espera sin construir ni simular (~1 s menos).
+   */
+  private prepared = new Map<string, Promise<Map<string, { tx: PreparedTx; pre: Presigned }> | null>>();
+  private prepareSnipes(id: string, cfg: Stored, devAddress: string, mint: string) {
+    const chain = this.chain.get();
+    const snipes = buysAfterCreate(cfg.mode) ? cfg.holders : [];
+    if (!snipes.length || !chain.sender.presign || this.prepared.has(id)) return;
+    const bundle = cfg.bundle ?? [];
+    const job = (async () => {
+      const txs = await chain.adapter.buildLaunchBundleBuys({
+        mint,
+        creator: devAddress,
+        devBuyLamports: BigInt(cfg.devBuyLamports),
+        slippagePct: cfg.slippagePct,
+        mayhem: cfg.mayhem,
+        holderReward: cfg.feeMode === "holders",
+        // en orden: primero el bundle (entra con la creación) y luego el snipe, para prever bien la curva
+        buys: [...bundle, ...snipes].map((b) => ({ user: this.wallet(b.walletId).address, lamports: BigInt(b.lamports) })),
+      });
+      const mine = txs.slice(bundle.length);
+      const pres = await chain.sender.presign!(mine.map((tx, i) => ({ tx, idempotencyKey: `launch:${id}:buy:${snipes[i].walletId}` })));
+      return new Map(snipes.map((sn, i) => [sn.walletId, { tx: mine[i], pre: pres[i] }]));
+    })().catch((e) => {
+      this.log(`Snipe preparado de ${id}: ${(e as Error).message}`);
+      return null;
+    });
+    this.prepared.set(id, job);
+  }
+
+  /** Borradores con «comprobar y lanzar» en curso: un doble clic nunca prepara ni lanza dos veces. */
+  private launching = new Set<string>();
+
+  /**
+   * Un solo paso: comprueba (saldos, metadatos, simulación de la creación) y, si todo está en verde, lanza.
+   * Si algo falla devuelve la vista con las comprobaciones (no se envía nada). Sustituye al dry-run manual.
+   */
+  async launchNow(input: unknown) {
+    const cfg = LaunchConfig.parse(input);
+    const existing = this.row(cfg.draftId);
+    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(cfg.draftId);
+    if (this.launching.has(cfg.draftId)) throw Object.assign(new Error("Este lanzamiento ya se está comprobando."), { statusCode: 409 });
+    this.launching.add(cfg.draftId);
+    try {
+      const v = await this.preflight(cfg);
+      if (!v.preflight?.ok) return v;
+      return await this.execute(cfg.draftId);
+    } finally {
+      this.launching.delete(cfg.draftId);
+    }
+  }
+
+  /** Igual que `launchNow`, pero programa a una hora (a su hora se vuelve a comprobar todo). */
+  async scheduleNow(input: unknown, at: number) {
+    const cfg = LaunchConfig.parse(input);
+    const v = await this.preflight(cfg);
+    if (!v.preflight?.ok) return v;
+    return this.schedule(cfg.draftId, at);
+  }
+
   /** Compras externas (ni wallets propias ni lista blanca) desde la creación, en lamports. */
   private async externalBuys(mint: string, whitelist: string[]) {
     if (!this.trades) return 0n;
@@ -145,8 +503,12 @@ export class Launches {
     const r = this.row(id);
     if (!r) throw Object.assign(new Error("Lanzamiento no encontrado"), { statusCode: 404 });
     const cfg = JSON.parse(r.config) as Stored;
-    // Momento real de cada envío (tabla tx, por su idempotency key), en ms desde la confirmación de la creación
-    const created = this.db().prepare("SELECT updated_at FROM tx WHERE idempotency_key = ? AND status = 'CONFIRMED'").get(`launch:${id}:create`) as { updated_at: number } | undefined;
+    // Momento real de cada envío (tabla tx, por su idempotency key), en ms desde que la creación entró en un bloque
+    // (si no se llegó a ver ese momento, desde su confirmación)
+    const confirmed = this.db().prepare("SELECT updated_at FROM tx WHERE idempotency_key = ? AND status = 'CONFIRMED'").get(`launch:${id}:create`) as { updated_at: number } | undefined;
+    const landedAt = Number(kvGet(this.db(), `launch-landed:${id}`) ?? 0);
+    // el mismo T+0 que usó el motor para las esperas del snipe y las horas de venta
+    const created = confirmed ? { updated_at: landedAt > 0 ? landedAt : confirmed.updated_at } : undefined;
     const buys = (
       this.db()
         .prepare("SELECT b.ord, b.role, b.wallet_id AS walletId, w.label, b.lamports, b.status, b.tokens, b.signature, b.reason, t.created_at AS sentAt, t.status AS txStatus, t.updated_at AS txUpdatedAt FROM launch_buy b LEFT JOIN wallet w ON w.id = b.wallet_id LEFT JOIN tx t ON t.idempotency_key = 'launch:' || b.launch_id || ':buy:' || b.wallet_id WHERE b.launch_id = ? ORDER BY b.ord")
@@ -154,14 +516,15 @@ export class Launches {
     ).map(({ sentAt, txStatus, txUpdatedAt, ...b }) => ({
       ...b,
       delayMs: cfg.mode === "pro" && b.role !== "bundle" ? (cfg.holders.find((h) => h.walletId === b.walletId)?.delayMs ?? 0) : 0,
-      // Envío y confirmación reales, en ms desde la confirmación de la creación; `sentAt` (epoch) para la cuenta en vivo
+      // Envío y confirmación reales, en ms desde que la creación entró en un bloque; `sentAt` (epoch) para la cuenta en vivo
       sentAt: b.status === "PENDING" && txStatus === "SENT" ? sentAt : null,
       sentAfterMs: created && sentAt !== null ? Math.max(0, sentAt - created.updated_at) : null,
       confirmedAfterMs: created && txStatus === "CONFIRMED" && txUpdatedAt !== null ? Math.max(0, txUpdatedAt - created.updated_at) : null,
     }));
     const scheduled = r.scheduled_at !== null && (r.schedule_state === "WAITING" || r.schedule_state === "PAUSED" || r.schedule_state === "FAILED") && r.status === "PREPARED";
     const bundleResult = JSON.parse(kvGet(this.db(), `launch-bundle:${id}`) ?? "null") as { transport: "simulated" | "block-engine"; bundleId: string | null; status: string; message?: string } | null;
-    return { id: r.id, status: r.status, pausedFrom: r.paused_from, mint: r.mint, createSignature: r.create_sig, error: r.error, name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, mode: cfg.mode, preflight: cfg.preflight ?? null, buys, bundleResult, updatedAt: r.updated_at, schedule: scheduled ? { at: r.scheduled_at!, state: r.schedule_state!, error: r.schedule_error, cancellableUntil: r.scheduled_at! - SCHEDULE_CANCEL_CUTOFF_MS } : null };
+    const sells = this.sellsOf(id);
+    return { id: r.id, status: r.status, pausedFrom: r.paused_from, mint: r.mint, createSignature: r.create_sig, error: r.error, name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, mode: cfg.mode, preflight: cfg.preflight ?? null, buys, sells, landedAt: created?.updated_at ?? null, bundleResult, updatedAt: r.updated_at, schedule: scheduled ? { at: r.scheduled_at!, state: r.schedule_state!, error: r.schedule_error, cancellableUntil: r.scheduled_at! - SCHEDULE_CANCEL_CUTOFF_MS } : null };
   }
 
   /** Lanzamientos ya creados en cadena (para abrir su Live Workspace). */
@@ -276,19 +639,31 @@ export class Launches {
     const mint = vanity && neverSent ? vanity : (existing?.mint ?? (await this.vault.createMintKey()));
     // URI pública de la imagen ya subida: local en pruebas, pasarela + CID en mainnet
     const image = this.store.mediaUri(cfg.imageCid);
-    const meta = await this.store.putJson({ name: cfg.name, symbol: cfg.symbol, description: cfg.description, image, showName: true, createdOn: "nebula", twitter: cfg.links.x || undefined, telegram: cfg.links.telegram || undefined, website: cfg.links.web || undefined });
+    const spenders = [
+      ...bundle.map((h, i) => ({ ...h, role: "bundle" as const, tip: i === bundle.length - 1 })),
+      ...holders.map((h) => ({ ...h, role: "snipe" as const, tip: true })),
+    ];
+    // Metadatos, tabla de direcciones y saldos no dependen entre sí: a la vez (antes, uno tras otro). Cada etapa
+    // queda medida en el log para saber qué pesa en mainnet.
+    const t0 = Date.now();
+    const ms: Record<string, number> = {};
+    const timed = <T>(k: string, p: Promise<T>) => p.finally(() => (ms[k] = Date.now() - t0));
+    const [meta, alt, bal] = await Promise.all([
+      timed("metadatos", this.store.putJson({ name: cfg.name, symbol: cfg.symbol, description: cfg.description, image, showName: true, createdOn: "nebula", twitter: cfg.links.x || undefined, telegram: cfg.links.telegram || undefined, website: cfg.links.web || undefined })),
+      timed("tabla", chain.launchAlt.status()),
+      spenders.length ? timed("saldos", chain.reader.balances(spenders.map((h) => h.w.address))) : Promise.resolve(null),
+    ]);
     assertUriForProfile(this.profile, meta.uri);
 
     const checks: Check[] = [];
     // create_v2 + dev buy con una URI normal no cabe en 1.232 bytes sin la tabla de direcciones
-    const alt = await chain.launchAlt.status();
     if (!alt.ready) {
       checks.push({ label: "Tabla de direcciones de Nébula (una sola vez)", kind: "setup", ok: false, action: "create-alt", reason: `Falta crearla. Cuesta ~${(Number(alt.rentLamports) / 1e9).toFixed(4)} SOL de rent y la paga la wallet dev; se recupera cerrándola en Ajustes cuando ya no vayas a lanzar más.` });
     }
-    const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
+    const tx = await timed("armar", chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" }));
     const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
     // Con compras en el bundle la propina única va en la última de esas compras, no en la creación.
-    const sim = alt.ready ? await chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, simulateOnly: true, ...(bundle.length ? { tipLamports: 0n } : {}) }) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
+    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, simulateOnly: true, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
     const wantTip = this.chain.tipFor("create");
     const tipNote = bundle.length
       ? undefined
@@ -313,12 +688,7 @@ export class Launches {
           : { note: `${transport === "mock" ? "Se aplica atómico en el simulador local. No se llama a sendBundle y no hay bundle_id." : "sendBundle al Block Engine. El bundle_id solo significa que lo recibió; el aterrizaje se comprueba en la cadena."} Propina del bundle: ${(Number(this.chain.bundleTip()) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (la paga la última compra del bundle, solo si aterriza).` }),
       });
     }
-    const spenders = [
-      ...bundle.map((h, i) => ({ ...h, role: "bundle" as const, tip: i === bundle.length - 1 })),
-      ...holders.map((h) => ({ ...h, role: "snipe" as const, tip: true })),
-    ];
-    if (spenders.length) {
-      const bal = await chain.reader.balances(spenders.map((h) => h.w.address));
+    if (spenders.length && bal) {
       const fee = txFee(1, 400_000, this.priority());
       const tip = this.chain.tipFor("buy");
       const bTip = this.chain.bundleTip();
@@ -326,13 +696,27 @@ export class Launches {
         // la última del bundle paga la propina del bundle; cada snipe, la general
         const hisTip = h.role === "bundle" ? bTip : tip;
         const paysTip = h.tip && hisTip > 0n;
-        const need = BigInt(h.lamports) + fee + (paysTip ? hisTip : 0n) + ATA_BUFFER;
+        // una venta programada es otra transacción de esa wallet: su fee y su propina tienen que quedar en saldo
+        const sellsToo = (cfg.sells ?? []).some((x) => x.walletId === h.walletId);
+        const need = BigInt(h.lamports) + fee + (paysTip ? hisTip : 0n) + ATA_BUFFER + (sellsToo ? fee + this.chain.tipFor("sell") : 0n);
         const have = bal.get(h.w.address) ?? 0n;
         const name = h.role === "bundle" ? "Bundle" : "Snipe";
         checks.push(have >= need ? { label: `${name} · ${h.w.label}`, kind: "checked", ok: true } : { label: `${name} · ${h.w.label}`, kind: "checked", ok: false, reason: `Saldo insuficiente: tiene ${(Number(have) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (compra + fees${paysTip ? " + propina Jito" : ""} + cuenta de token)` });
       }
     }
+    if (cfg.sells?.length) {
+      const times = cfg.sells.flatMap((x) => (x.afterMs !== undefined ? [x.afterMs] : []));
+      const mcs = cfg.sells.flatMap((x) => (x.mcUsd !== undefined ? [x.mcUsd] : []));
+      const ms = (v: number) => `${v.toLocaleString("es-ES")} ms`;
+      const usd = (v: number) => `$${v.toLocaleString("es-ES", { maximumFractionDigits: 0 })}`;
+      const parts = [
+        times.length ? `${times.length} por tiempo (de T+${ms(Math.min(...times))} a T+${ms(Math.max(...times))})` : "",
+        mcs.length ? `${mcs.length} por market cap (de ${usd(Math.min(...mcs))} a ${usd(Math.max(...mcs))}, armadas hasta 24 h)` : "",
+      ].filter(Boolean);
+      checks.push({ label: `Ventas programadas (${cfg.sells.length})`, kind: "checked", ok: true, note: `${parts.join(" y ")}. Salen solas con el slippage de venta de Ajustes; se omiten si el lanzamiento se pausa o la bóveda se bloquea, y se pueden cancelar desde el Live.` });
+    }
     const ok = checks.every((c) => c.ok);
+    this.log(`Comprobación de $${cfg.symbol} en ${Date.now() - t0} ms (ms desde el inicio: ${Object.entries(ms).map(([k, v]) => `${k} ${v}`).join(", ")})`);
     const stored: Stored = { ...cfg, uri: meta.uri, preflight: { ok, checks, at: Date.now() } };
     const now = Date.now();
     this.db()
@@ -341,7 +725,8 @@ export class Launches {
          ON CONFLICT(id) DO UPDATE SET status = 'PREPARED', config = excluded.config, preflight_fp = excluded.preflight_fp, error = NULL, updated_at = excluded.updated_at,
            mint = CASE WHEN launch.status = 'PREPARED' AND launch.create_sig IS NULL THEN excluded.mint ELSE launch.mint END,
            scheduled_at = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.scheduled_at ELSE NULL END,
-           schedule_state = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.schedule_state ELSE NULL END`,
+           schedule_state = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.schedule_state ELSE NULL END
+         WHERE launch.status IN ('PREPARED', 'FAILED')`,
       )
       .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create"), this.chain.bundleTip()) : null, mint, now, now);
     return this.view(cfg.draftId);
@@ -364,9 +749,16 @@ export class Launches {
       const ins = db.prepare("INSERT INTO launch_buy(launch_id, ord, wallet_id, lamports, status, role) VALUES(?, ?, ?, ?, 'PENDING', ?)");
       bundle.forEach((h, i) => ins.run(id, i, h.walletId, Number(h.lamports), "bundle"));
       snipes.forEach((h, i) => ins.run(id, bundle.length + i, h.walletId, Number(h.lamports), "snipe"));
+      // Ventas programadas: sin hora hasta que la creación entre en un bloque
+      db.prepare("DELETE FROM launch_sell WHERE launch_id = ?").run(id);
+      const insSell = db.prepare("INSERT INTO launch_sell(launch_id, wallet_id, after_ms, mc_usd, pct, status, updated_at) VALUES(?, ?, ?, ?, ?, 'PENDING', ?)");
+      for (const x of cfg.sells ?? []) insSell.run(id, x.walletId, x.afterMs ?? 0, x.mcUsd ?? null, x.pct, Date.now());
       // lanzar a mano un programado lo da por disparado (no vuelve a lanzarse a su hora)
       db.prepare("UPDATE launch SET status = 'CREATING', schedule_state = CASE WHEN schedule_state IS NULL THEN NULL ELSE 'FIRED' END, updated_at = ? WHERE id = ?").run(Date.now(), id);
     })();
+    try {
+      this.prewatch?.(r.mint);
+    } catch {}
     logActivity(db, "launch.start", `Lanzamiento de $${cfg.symbol} (${buysAfterCreate(cfg.mode) ? `${MODE_LABEL[cfg.mode]}, ${bundle.length} en el bundle, ${snipes.length} en snipe` : "Manual"}) · mint ${r.mint}`);
     void this.run(id);
     return this.view(id);
@@ -399,11 +791,15 @@ export class Launches {
 
   private set(id: string, status: Status, extra: Partial<Pick<Row, "create_sig" | "error">> = {}) {
     this.db().prepare("UPDATE launch SET status = ?, create_sig = COALESCE(?, create_sig), error = ?, updated_at = ? WHERE id = ?").run(status, extra.create_sig ?? null, extra.error ?? null, Date.now(), id);
+    if (status === "FAILED") this.failSells(id);
   }
 
   private pause(id: string, from: Status) {
     const r = this.db().prepare("UPDATE launch SET status = 'PAUSED', paused_from = ?, updated_at = ? WHERE id = ? AND status IN ('CREATING','CREATED','BUYING')").run(from, Date.now(), id);
     if (!r.changes) return;
+    // Pausar nunca vende: las ventas programadas que quedaban se omiten (no vuelven al reanudar)
+    const dropped = this.dropSells("El lanzamiento se pausó. Pausar nunca vende: esta venta no se ejecuta sola.", id);
+    if (dropped) logActivity(this.db(), "launch.sell", `${dropped} venta${dropped === 1 ? "" : "s"} programada${dropped === 1 ? "" : "s"} omitida${dropped === 1 ? "" : "s"} al pausarse el lanzamiento`);
     const v = this.view(id);
     const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
     if (!list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id, kind: "lanzamiento", label: `Lanzamiento de $${v.symbol}` }]));
@@ -564,12 +960,18 @@ export class Launches {
     const built = await chain.adapter.buildLaunchBundleBuys({ mint: r.mint, creator: devAddress, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders", buys: cfg.bundle.map((b) => ({ user: this.wallet(b.walletId).address, lamports: BigInt(b.lamports) })) });
     const res = await chain.sender.sendBundle(
       [{ tx, idempotencyKey: `launch:${id}:create` }, ...cfg.bundle.map((b, i) => ({ tx: built[i], idempotencyKey: `launch:${id}:buy:${b.walletId}` }))],
-      { bundleKey: `launch:${id}:bundle` },
+      { bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
     );
     if (res.status === "confirmed") {
       remember("confirmed", res.bundleId);
+      this.markLanded(id, res.landedAt);
       this.set(id, "CREATED", { create_sig: res.signatures[0] });
-      await this.markBundleBuys(id, r.mint, res.signatures, res.signatures.map(() => true));
+      this.nudge(r.mint);
+      // Medido en mainnet: leer aquí los saldos retrasaba el snipe ~0,4 s. Ahora corre aparte.
+      this.marks.set(
+        id,
+        this.markBundleBuys(id, r.mint, res.signatures, res.signatures.map(() => true)).catch((e) => this.log(`Saldos del bundle de ${id}: ${(e as Error).message}`)),
+      );
       logActivity(this.db(), "launch.bundle", res.simulated ? `Bundle de $${cfg.symbol} simulado en local: atómico, sin Block Engine y sin bundle_id.` : `Bundle de $${cfg.symbol} aterrizado (${res.bundleId}).`);
       return false;
     }
@@ -598,12 +1000,18 @@ export class Launches {
   private async markBundleBuys(id: string, mint: string, signatures: string[], ok: boolean[]) {
     const rows = this.db().prepare("SELECT ord, wallet_id FROM launch_buy WHERE launch_id = ? AND role = 'bundle' ORDER BY ord").all(id) as { ord: number; wallet_id: string }[];
     const upd = this.db().prepare("UPDATE launch_buy SET status = ?, tokens = ?, signature = ?, reason = ? WHERE launch_id = ? AND ord = ?");
+    // Saldos a la vez (no uno tras otro): el snipe espera a que esto termine
+    const reader = this.chain.get().reader;
+    const tokens = await Promise.all(rows.map((row, i) => (ok[i + 1] === true ? reader.tokenBalance(mint, this.wallet(row.wallet_id).address).catch(() => 0n) : Promise.resolve(null))));
     for (let i = 0; i < rows.length; i++) {
-      const sig = signatures[i + 1] ?? null;
       const good = ok[i + 1] === true;
-      const tokens = good ? (await this.chain.get().reader.tokenBalance(mint, this.wallet(rows[i].wallet_id).address).catch(() => 0n)).toString() : null;
-      upd.run(good ? "OK" : "FAILED", tokens, sig, good ? null : "Esta compra del bundle no se confirmó.", id, rows[i].ord);
+      upd.run(good ? "OK" : "FAILED", good ? String(tokens[i] ?? 0n) : null, signatures[i + 1] ?? null, good ? null : "Esta compra del bundle no se confirmó.", id, rows[i].ord);
     }
+  }
+
+  /** El lanzamiento falló: sus ventas programadas no tienen sentido. */
+  private failSells(id: string) {
+    this.dropSells("El lanzamiento no se completó.", id);
   }
 
   private skipSnipes(id: string, why: string) {
@@ -620,6 +1028,9 @@ export class Launches {
       const dev = this.wallet(cfg.devWalletId);
 
       if (r.status === "CREATING") {
+        try {
+          this.prepareSnipes(id, cfg, dev.address, r.mint);
+        } catch {}
         const bundle = cfg.bundle ?? [];
         if (bundle.length) {
           const stopped = await this.submitBundle(id, cfg, dev.address);
@@ -628,9 +1039,12 @@ export class Launches {
         else {
           await chain.launchAlt.status(); // carga la tabla de direcciones (p. ej. tras un reinicio)
           const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: dev.address, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
-          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create` });
-          if (res.status === "confirmed") this.set(id, "CREATED", { create_sig: res.signature });
-          else if (res.status === "pending") return this.pause(id, "CREATING");
+          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, onLanded: (at) => this.startEarly(id, cfg, at) });
+          if (res.status === "confirmed") {
+            if (!res.reused) this.markLanded(id, res.landedAt);
+            this.set(id, "CREATED", { create_sig: res.signature });
+            this.nudge(r.mint);
+          } else if (res.status === "pending") return this.pause(id, "CREATING");
           else if (res.status === "failed") {
             this.set(id, "FAILED", { error: res.message });
             logActivity(this.db(), "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${res.message}`);
@@ -652,11 +1066,64 @@ export class Launches {
         // Pro: cada compra SALE a su hora (espera contada desde que salió la anterior; la primera, desde la
         // creación confirmada) y las confirmaciones corren a la vez. Quick: una tras otra, esperando cada una.
         const pro = cfg.mode === "pro";
+        // El snipe preparado (si llegó a tiempo y sigue fresco): sin construir ni simular al enviar
+        const prepJob = this.prepared.get(id);
+        this.prepared.delete(id);
+        const ready = prepJob ? await Promise.race([prepJob, new Promise<null>((res) => setTimeout(() => res(null), PRESIGN_WAIT_MS))]) : null;
+        let usedPrepared = 0;
         const inflight: Promise<void>[] = [];
         let unknownLanding = false;
-        let lastStart = Date.now();
+        let retried = 0;
+        // La primera espera cuenta desde que la creación entró en un bloque (si se acaba de ver); al reanudar una
+        // pausa, desde ahora. Solo vale una vez.
+        const landedAt = this.landed.get(id);
+        this.landed.delete(id);
+        let lastStart = landedAt && Date.now() - landedAt < LANDED_MAX_AGE_MS ? landedAt : Date.now();
+        // Las que ya salieron antes de la confirmación (snipe anticipado): se adoptan, no se reenvían. Síncrono:
+        // desde aquí el anticipado ya no envía ninguna más.
+        const earlyState = this.early.get(id);
+        if (earlyState) {
+          earlyState.stopped = true;
+          earlyState.adopted = true;
+        }
+        const earlySends = earlyState?.sends ?? new Map<string, { at: number; res: Promise<SendResult> }>();
+        let usedEarly = 0;
         for (const b of buys) {
           if (this.row(id)!.status !== "BUYING") break;
+          const sentEarly = earlySends.get(b.wallet_id);
+          if (sentEarly) {
+            usedEarly++;
+            usedPrepared++;
+            lastStart = sentEarly.at;
+            const w = this.wallet(b.wallet_id);
+            const mint = r.mint;
+            inflight.push(
+              (async () => {
+                const key = `launch:${id}:buy:${b.wallet_id}`;
+                let res = await sentEarly.res;
+                // Falló (p. ej. entró en un bloque que se descartó, o el precio se salió): una vez más, con la
+                // creación ya confirmada y la curva real
+                if (res.status === "failed" && this.row(id)?.status === "BUYING") {
+                  try {
+                    const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+                    retried++;
+                    res = await chain.sender.send(fresh, { idempotencyKey: key });
+                  } catch (e) {
+                    res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
+                  }
+                }
+                if (res.status === "confirmed") {
+                  this.nudge(mint);
+                  upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
+                } else if (res.status === "pending") unknownLanding = true;
+                else if (res.status === "failed") upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
+              })().catch((e) => {
+                unknownLanding = true;
+                this.log(`Compra ${b.ord} de ${id}: ${(e as Error).message}`);
+              }),
+            );
+            continue;
+          }
           await this.testHooks.beforeBuy?.(id, b.ord);
           // Espera fija (sin aleatoriedad). Se corta si el lanzamiento deja de estar en BUYING (pausa, bloqueo);
           // al reanudar, la espera de la wallet en curso cuenta de nuevo desde ese momento.
@@ -697,18 +1164,41 @@ export class Launches {
             }
           }
           const w = this.wallet(b.wallet_id);
-          let tx;
-          try {
-            tx = await chain.adapter.buildBuyTx({ mint: r.mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
-          } catch (e) {
-            upd.run("FAILED", null, null, (e as Error).message, id, b.ord);
-            continue;
+          let tx: PreparedTx;
+          // Preparada de antemano y fresca (su blockhash vive ~30–60 s): sale ya. Si no, se arma con la curva real.
+          const pre = ready?.get(b.wallet_id);
+          const presigned = pre && Date.now() - pre.pre.at < PRESIGN_TTL_MS ? pre.pre : undefined;
+          if (pre && presigned) {
+            tx = pre.tx;
+            usedPrepared++;
+          } else {
+            try {
+              tx = await chain.adapter.buildBuyTx({ mint: r.mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+            } catch (e) {
+              upd.run("FAILED", null, null, (e as Error).message, id, b.ord);
+              continue;
+            }
           }
           const mint = r.mint;
           const settle = async () => {
-            const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:buy:${b.wallet_id}` });
-            if (res.status === "confirmed") upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
-            else if (res.status === "pending") unknownLanding = true;
+            const key = `launch:${id}:buy:${b.wallet_id}`;
+            let res = await chain.sender.send(tx, { idempotencyKey: key, ...(presigned ? { presigned } : {}) });
+            // La preparada se armó con la curva prevista. Si otros compraron antes y el precio se salió de la
+            // tolerancia, falla sin comprar: se rehace UNA vez con la curva real (mismo monto y tolerancia), que es
+            // lo que hacía el camino normal. Solo si el lanzamiento sigue en marcha.
+            if (presigned && res.status === "failed" && res.code === "SLIPPAGE" && this.row(id)?.status === "BUYING") {
+              try {
+                const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+                retried++;
+                res = await chain.sender.send(fresh, { idempotencyKey: key });
+              } catch (e) {
+                res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
+              }
+            }
+            if (res.status === "confirmed") {
+              this.nudge(mint);
+              upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
+            } else if (res.status === "pending") unknownLanding = true;
             else if (res.status === "failed") upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
           };
           if (!pro) {
@@ -725,10 +1215,12 @@ export class Launches {
           );
         }
         await Promise.all(inflight);
+        if (usedPrepared) logActivity(this.db(), "launch.snipe", `Snipe de $${cfg.symbol}: ${usedPrepared} de ${buys.length} compras salieron preparadas de antemano (sin construir ni simular al enviar)${usedEarly ? `; ${usedEarly} salieron antes de la confirmación de la creación` : ""}${retried ? `; ${retried} se rehicieron con la curva real porque la preparada falló` : ""}`);
         if (unknownLanding) return this.pause(id, "BUYING");
         if (this.row(id)!.status !== "BUYING") return;
         this.set(id, "DONE");
       }
+      await this.marks.get(id);
       const v = this.view(id);
       if (v.status === "DONE") logActivity(this.db(), "launch.done", `Lanzado $${cfg.symbol} · mint ${r.mint}${v.buys.length ? ` · ${v.buys.filter((b) => b.status === "OK").length}/${v.buys.length} compras` : ""}`);
     } catch (e) {
@@ -739,6 +1231,13 @@ export class Launches {
         this.pause(id, cur.status);
       }
     } finally {
+      // Lo que salió antes de la confirmación y nadie adoptó (la creación no se confirmó, o hubo pausa). Aparte:
+      // su resultado puede tardar hasta que caduque el blockhash y no debe retener el lanzamiento.
+      void this.settleEarly(id).catch((e) => this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`));
+      // los saldos del bundle terminan antes de dar el lanzamiento por parado (también si se pausó o falló)
+      await this.marks.get(id)?.catch(() => {});
+      this.marks.delete(id);
+      this.landed.delete(id);
       this.running.delete(id);
     }
   }

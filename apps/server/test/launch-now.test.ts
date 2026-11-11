@@ -1,0 +1,97 @@
+// Lanzar en un solo paso (sin dry-run aparte): POST /launches/launch comprueba y lanza en la misma llamada.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { buildApp } from "../src/app";
+import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
+
+const SOL = 1_000_000_000n;
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+describe("Lanzar en un solo paso · mock", () => {
+  let app: Awaited<ReturnType<typeof buildApp>>["app"];
+  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let dev: { id: string; address: string };
+  let holders: { id: string; address: string }[] = [];
+  let poor: { id: string };
+  let imageCid = "";
+  const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.statusCode, json: r.json() };
+  };
+  const cfg = (over: Record<string, unknown> = {}) => ({
+    draftId: `d-${randomUUID()}`,
+    name: "Un Paso",
+    symbol: "STEP",
+    description: "",
+    imageCid,
+    links: { x: "", telegram: "", web: "" },
+    devWalletId: dev.id,
+    devBuyLamports: (SOL / 5n).toString(),
+    mode: "pro",
+    holders: holders.map((h) => ({ walletId: h.id, lamports: (SOL / 10n).toString(), delayMs: 0 })),
+    slippagePct: 15,
+    mayhem: false,
+    feeMode: "creator",
+    feeAck: true,
+    ...over,
+  });
+  const until = async (id: string) => {
+    for (let i = 0; i < 200; i++) {
+      const v = (await call("GET", `/api/launches/${id}`)).json;
+      if (!["CREATING", "CREATED", "BUYING"].includes(v.status)) return v;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error("El lanzamiento no terminó");
+  };
+
+  beforeAll(async () => {
+    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" }));
+    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: { role: string }) => w.role === "dev");
+    holders = (await call("POST", "/api/wallets", { count: 2, role: "holder" })).json.wallets.filter((w: { role: string }) => w.role === "holder");
+    poor = (await call("POST", "/api/wallets", { count: 1, labelPrefix: "Pobre" })).json.wallets.find((w: { label: string }) => w.label.startsWith("Pobre"));
+    await call("POST", "/api/dev/airdrop", { walletIds: [dev.id, ...holders.map((h) => h.id)], sol: 2 });
+    imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
+    expect((await call("POST", "/api/launches/alt", { payerWalletId: dev.id })).status).toBe(200);
+  });
+  afterAll(async () => {
+    await app?.close();
+  });
+
+  it("si una comprobación falla no se envía nada y vuelve la vista con el motivo", async () => {
+    const c = cfg({ holders: [{ walletId: poor.id, lamports: (SOL / 10n).toString(), delayMs: 0 }] });
+    const r = await call("POST", "/api/launches/launch", c);
+    expect(r.status).toBe(200);
+    expect(r.json.status).toBe("PREPARED");
+    expect(r.json.preflight.ok).toBe(false);
+    expect(r.json.preflight.checks.find((x: { ok: boolean }) => !x.ok).reason).toMatch(/Saldo insuficiente/);
+    expect(await ctx.chain.get().reader.accountExists(r.json.mint)).toBe(false);
+  });
+
+  it("comprueba y lanza en la misma llamada; dos clics a la vez dan un solo lanzamiento", async () => {
+    const c = cfg();
+    const [a, b] = await Promise.all([call("POST", "/api/launches/launch", c), call("POST", "/api/launches/launch", c)]);
+    const ok = [a, b].filter((x) => x.status === 200);
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    for (const x of [a, b]) if (x.status !== 200) expect(x.json.message).toMatch(/ya se está comprobando/);
+    const v = await until(c.draftId);
+    expect(v.status, JSON.stringify(v)).toBe("DONE");
+    expect(v.buys.map((x: { status: string }) => x.status)).toEqual(["OK", "OK"]);
+    // otro clic después no relanza nada
+    expect((await call("POST", "/api/launches/launch", c)).json).toMatchObject({ status: "DONE", mint: v.mint });
+    // el Live sabe qué wallets son del lanzamiento (dev + snipe) para dejarlas marcadas
+    const s = (await call("GET", `/api/live/${v.mint}`)).json;
+    expect(new Set(s.token.launchWallets)).toEqual(new Set([dev.id, ...holders.map((h) => h.id)]));
+  });
+
+  it("programar también comprueba antes de guardar la hora", async () => {
+    const bad = await call("POST", "/api/launches/schedule-now", { config: cfg({ holders: [{ walletId: poor.id, lamports: (SOL / 10n).toString(), delayMs: 0 }] }), at: Date.now() + 5 * 60_000 });
+    expect(bad.json.preflight.ok).toBe(false);
+    expect(bad.json.schedule).toBeNull();
+    const c = cfg({ mode: "manual", holders: [] });
+    const good = await call("POST", "/api/launches/schedule-now", { config: c, at: Date.now() + 5 * 60_000 });
+    expect(good.status, JSON.stringify(good.json)).toBe(200);
+    expect(good.json.schedule).toMatchObject({ state: "WAITING" });
+    expect((await call("POST", `/api/launches/${c.draftId}/schedule/cancel`, {})).status).toBe(200);
+  });
+});

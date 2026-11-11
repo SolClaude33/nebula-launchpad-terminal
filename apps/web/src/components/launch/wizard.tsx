@@ -1,22 +1,27 @@
 "use client";
 
+// Asistente de lanzamiento en 5 pasos (Metadatos · Modo · Wallets · Parámetros · Revisar y lanzar): raíl a la izquierda (token, CA, pasos y coste por lanzamiento),
+// el paso en el centro (en Metadatos, las opciones de Pump.fun a la derecha) y un pie fijo con la navegación.
+// «Lanzar» es un solo clic: el servidor comprueba y lanza en la misma llamada (sin dry-run aparte).
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, Check, RotateCcw, TriangleAlert, X } from "lucide-react";
-import { issues, useDraft } from "@/lib/draft";
+import { ArrowLeft, ArrowRight, RotateCcw, Save, TriangleAlert, X } from "lucide-react";
+import { useDraft } from "@/lib/draft";
 import { applyLaunchPreset, listPresets, REVIEW_LABEL } from "@/lib/presets";
 import { toast } from "@/lib/toast";
-import { useChain, useBundleTip, useJitoTip } from "@/lib/chain";
 import { PresetMenu } from "./preset-menu";
+import { TokenPreview } from "./token-preview";
 import { useLaunchRun } from "@/lib/launch-run";
 import { useLaunchData } from "./use-launch-data";
 import { StepToken } from "./step-token";
-import { StepConfig } from "./step-config";
-import { StepFunding } from "./step-funding";
+import { StepMode } from "./step-mode";
+import { StepWallets } from "./step-wallets";
+import { StepParams } from "./step-params";
 import { StepReview } from "./step-review";
-import { LaunchSummary } from "./summary";
+import { PumpOptions } from "./pump-options";
+import { LaunchRail, useLaunchBlockers } from "./summary";
 
-const STEPS = ["Token", "Configuración", "Financiación", "Revisar y lanzar"];
+const STEPS = ["Metadatos", "Modo", "Wallets", "Parámetros", "Revisar y lanzar"];
 
 export function LaunchWizard() {
   const router = useRouter();
@@ -28,15 +33,14 @@ export function LaunchWizard() {
   const hydrate = useDraft((s) => s.hydrate);
   const hydrated = useDraft((s) => s.hydrated);
   const reset = useDraft((s) => s.reset);
+  const flush = useDraft((s) => s.flush);
   const d = useDraft((s) => s.draft);
   const resetRun = useLaunchRun((s) => s.reset);
   const loadRun = useLaunchRun((s) => s.load);
-  const { balances, addressOf, wallets, loaded } = useLaunchData();
-  const jitoTip = useJitoTip();
-  const bundleTip = useBundleTip();
-  const bundleTransport = useChain((s) => s.status?.jito?.bundle);
+  const { wallets, loaded } = useLaunchData();
   const set = useDraft((s) => s.set);
   const [step, setStep] = useState(1);
+  const list = useLaunchBlockers();
 
   useEffect(() => {
     void hydrate(draftParam, fresh);
@@ -82,7 +86,7 @@ export function LaunchWizard() {
   }, [router]);
 
   const goto = (s: number, field?: string) => {
-    setStep(s);
+    setStep(Math.min(STEPS.length, Math.max(1, s)));
     window.scrollTo({ top: 0, behavior: "smooth" });
     if (field)
       setTimeout(() => {
@@ -92,76 +96,78 @@ export function LaunchWizard() {
       }, 60);
   };
 
-  const all = issues(d, { balances, addressOf, tipLamports: jitoTip, bundleTipLamports: bundleTip, bundleTransport });
-  const stepIssues = (s: number) => all.filter((i) => i.step === s).length;
-
   if (!hydrated) return <div className="skeleton m-6 h-[70vh]" aria-busy="true" />;
 
   return (
-    <div className="mx-auto grid max-w-[1320px] grid-cols-[minmax(0,1fr)_300px] gap-5 px-5 pt-5 pb-16 xl:grid-cols-[minmax(0,1fr)_370px]">
-      <div className="min-w-0">
-        <div className="mb-7 flex items-center gap-3">
-          <nav aria-label="Pasos del lanzamiento" className="flex-1">
-            <ol className="flex items-center gap-2">
-              {STEPS.map((label, i) => {
-                const n = i + 1;
-                const current = n === step;
-                const done = n < step && stepIssues(n) === 0;
-                return (
-                  <li key={label} className="flex flex-1 items-center gap-2">
-                    <button
-                      onClick={() => goto(n)}
-                      aria-current={current ? "step" : undefined}
-                      className={`group flex min-w-0 items-center gap-2.5 rounded-[var(--radius-sm)] py-1 pr-2 text-left text-[13px] transition-colors ${current ? "text-fg" : "text-muted hover:text-fg"}`}
-                    >
-                      <span
-                        className={`num grid size-7 shrink-0 place-items-center rounded-full border text-[12px] transition-all ${
-                          current
-                            ? "border-transparent bg-gradient-to-br from-accent-a to-accent-b text-white shadow-[0_0_0_4px_var(--glow)]"
-                            : done
-                              ? "border-buy/40 bg-[var(--buy-soft)] text-buy"
-                              : "border-line-strong bg-surface-1"
-                        }`}
-                      >
-                        {done ? <Check className="size-3.5" aria-hidden /> : n}
-                      </span>
-                      <span className="truncate">{label}</span>
-                      {n < 4 && stepIssues(n) > 0 && n < step && <span className="size-1.5 shrink-0 rounded-full bg-warn" aria-label="con pendientes" />}
-                    </button>
-                    {n < 4 && <span aria-hidden className={`h-px flex-1 ${n < step ? "bg-gradient-to-r from-accent-a/60 to-accent-b/60" : "bg-line-strong"}`} />}
-                  </li>
-                );
-              })}
-            </ol>
-          </nav>
+    <div className="grid min-h-[calc(100dvh-64px)] grid-cols-[264px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]">
+      <LaunchRail step={step} goto={goto} list={list} />
+
+      <div className="flex min-w-0 flex-col">
+        <header className="flex items-center gap-4 border-b border-line px-6 py-3">
+          <div className="shrink-0">
+            <h1 className="text-[15px] font-semibold whitespace-nowrap">Crear lanzamiento</h1>
+            <p className="text-[11.5px] whitespace-nowrap text-faint">El borrador se guarda solo</p>
+          </div>
+          {/* progreso: un tramo por paso (decorativo; la navegación es el raíl) */}
+          <div aria-hidden className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            {STEPS.map((name, i) => (
+              <span key={name} className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <span className={`h-[3px] rounded-full ${i + 1 < step ? "bg-accent-a/70" : i + 1 === step ? "bg-gradient-to-r from-accent-a to-accent-b" : "bg-surface-3"}`} />
+                <span className={`telemetry truncate text-[9px] ${i + 1 === step ? "text-fg" : ""}`}>
+                  {String(i + 1).padStart(2, "0")} {name}
+                </span>
+              </span>
+            ))}
+          </div>
           <PresetMenu />
           <button onClick={() => router.push("/launches/drafts")} className="btn btn-ghost size-9 p-0" aria-label="Cerrar asistente (el borrador se conserva)" title="Cerrar · Esc">
             <X className="size-4" />
           </button>
-        </div>
+        </header>
 
-        {d.review?.length > 0 && (
-          <div role="status" className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] border border-warn/30 bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-warn">
-            <TriangleAlert className="size-4 shrink-0" aria-hidden />
-            <span>Preset cargado. Revisa antes de lanzar:</span>
-            {d.review.map((r, i) => (
-              <button key={r} onClick={() => goto(REVIEW_LABEL[r].step, r)} className="underline-offset-2 hover:underline">
-                {REVIEW_LABEL[r].label}
-                {i < d.review.length - 1 ? "," : ""}
-              </button>
-            ))}
+        <main className="flex-1 px-6 pt-6 pb-10">
+          {d.review?.length > 0 && (
+            <div role="status" className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] border border-warn/30 bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-warn">
+              <TriangleAlert className="size-4 shrink-0" aria-hidden />
+              <span>Perfil cargado. Revisa antes de lanzar:</span>
+              {d.review.map((r, i) => (
+                <button key={r} onClick={() => goto(REVIEW_LABEL[r].step, r)} className="underline-offset-2 hover:underline">
+                  {REVIEW_LABEL[r].label}
+                  {i < d.review.length - 1 ? "," : ""}
+                </button>
+              ))}
+            </div>
+          )}
+          <div key={step} className="mx-auto max-w-[1180px]">
+            {step === 1 && (
+              <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+                <div className="panel reticle p-6">
+                  <StepToken />
+                </div>
+                <div className="space-y-6">
+                  <TokenPreview />
+                  <section aria-label="Opciones de Pump.fun">
+                    <PumpOptions />
+                  </section>
+                </div>
+              </div>
+            )}
+            {step === 2 && <StepMode />}
+            {step === 3 && <StepWallets />}
+            {step === 4 && <StepParams />}
+            {step === 5 && <StepReview goto={goto} />}
           </div>
-        )}
-        <div key={step}>
-          {step === 1 && <StepToken />}
-          {step === 2 && <StepConfig />}
-          {step === 3 && <StepFunding />}
-          {step === 4 && <StepReview goto={goto} />}
-        </div>
+        </main>
 
-        <div className="mt-10 flex items-center justify-between border-t border-line pt-5">
-          <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn h-10 px-4">
-            <ArrowLeft className="size-4" aria-hidden /> Anterior
+        <footer className="sticky bottom-0 z-20 flex items-center gap-2 border-t border-line bg-[color-mix(in_oklab,var(--bg)_88%,transparent)] px-6 py-3 backdrop-blur">
+          <button
+            onClick={async () => {
+              await flush();
+              router.push("/launches/drafts");
+            }}
+            className="btn h-10 px-4 text-[13px]"
+          >
+            <Save className="size-4" aria-hidden /> Guardar y cerrar
           </button>
           <button
             onClick={() => {
@@ -175,21 +181,22 @@ export function LaunchWizard() {
             }}
             className="btn btn-ghost h-10 text-[12.5px]"
           >
-            <RotateCcw className="size-3.5" aria-hidden /> Descartar borrador
+            <RotateCcw className="size-3.5" aria-hidden /> Descartar
           </button>
-          {step < 4 ? (
-            <button onClick={() => goto(step + 1)} className="cta h-10 px-5 text-[13px] font-medium">
-              <span className="flex items-center gap-2">
-                Siguiente: {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
-              </span>
+          <div className="ml-auto flex items-center gap-2">
+            <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn h-10 px-4">
+              <ArrowLeft className="size-4" aria-hidden /> Anterior
             </button>
-          ) : (
-            <span className="w-[120px]" />
-          )}
-        </div>
+            {step < STEPS.length && (
+              <button onClick={() => goto(step + 1)} className="btn btn-primary h-10 px-5 text-[13px]">
+                <span className="flex items-center gap-2">
+                  Siguiente: {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
+                </span>
+              </button>
+            )}
+          </div>
+        </footer>
       </div>
-
-      <LaunchSummary goto={goto} />
     </div>
   );
 }

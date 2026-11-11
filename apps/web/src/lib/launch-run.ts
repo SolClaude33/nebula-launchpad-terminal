@@ -17,6 +17,10 @@ export type LaunchView = {
   mode: "quick" | "pro" | "manual";
   preflight: { ok: boolean; checks: Check[]; at: number } | null;
   buys: { ord: number; role?: "bundle" | "snipe" | string; walletId: string; label: string; lamports: number; status: "PENDING" | "OK" | "FAILED" | "SKIPPED"; tokens: string | null; signature: string | null; reason: string | null; delayMs?: number; sentAt?: number | null; sentAfterMs?: number | null; confirmedAfterMs?: number | null }[];
+  /** Ventas programadas del lanzamiento (una por wallet como mucho); `dueAt` es su hora real una vez creado el token */
+  sells?: { walletId: string; label: string | null; /** por tiempo: ms desde la creación */ afterMs: number | null; /** por market cap: objetivo en USD */ mcUsd?: number | null; pct: number; status: "PENDING" | "SENT" | "OK" | "FAILED" | "SKIPPED" | "CANCELLED"; dueAt: number | null; orderId: string | null; reason: string | null; signature: string | null; lamportsOut: string | null }[];
+  /** Cuándo entró la creación en un bloque (epoch ms): el T+0 de compras y ventas */
+  landedAt?: number | null;
   bundleResult?: { transport: "simulated" | "block-engine"; bundleId: string | null; status: string; message?: string } | null;
   /** REQ-LAUNCH-015: programación activa (esperando, en pausa o fallida a su hora) */
   schedule: { at: number; state: "WAITING" | "PAUSED" | "FAILED"; error: string | null; cancellableUntil: number } | null;
@@ -28,11 +32,10 @@ export const fingerprint = (d: Draft) => JSON.stringify({ ...toConfig(d), draftI
 type RunStore = {
   view: LaunchView | null;
   fp: string | null;
-  busy: "dry" | "alt" | "launch" | "schedule" | null;
+  busy: "alt" | "launch" | "schedule" | null;
   error: string | null;
   load: (id: string) => Promise<void>;
-  runDry: (d: Draft) => Promise<void>;
-  createAlt: (payerWalletId: string, d: Draft) => Promise<void>;
+  createAlt: (payerWalletId: string) => Promise<void>;
   /** Devuelve la vista aceptada por el servidor (o null si falló) para poder abrir el Live del mint. */
   launch: (d: Draft) => Promise<LaunchView | null>;
   schedule: (d: Draft, at: number) => Promise<void>;
@@ -68,37 +71,29 @@ export const useLaunchRun = create<RunStore>((set, get) => {
         set({ view: null });
       }
     },
-    runDry: async (d) => {
-      set({ busy: "dry", error: null });
-      try {
-        const v = await api<LaunchView>("/launches/preflight", { method: "POST", body: toConfig(d) });
-        set({ view: v, fp: fingerprint(d) });
-      } catch (e) {
-        set({ error: (e as ApiError).message });
-      }
-      set({ busy: null });
-    },
-    createAlt: async (payerWalletId, d) => {
+    // La tabla de direcciones propia (una sola vez, la paga la wallet dev); después se vuelve a pulsar Lanzar
+    createAlt: async (payerWalletId) => {
       set({ busy: "alt", error: null });
       try {
         await api("/launches/alt", { method: "POST", body: { payerWalletId } });
-        set({ busy: null });
-        await get().runDry(d);
-        return;
+        set({ view: null });
       } catch (e) {
         set({ error: (e as ApiError).message });
       }
       set({ busy: null });
     },
-    // REQ-LAUNCH-016: el servidor ignora el segundo clic (un lanzamiento por draftId)
+    // Un solo botón: el servidor comprueba (saldos, metadatos, simulación) y lanza en la misma llamada.
+    // Si algo falla no se envía nada y vuelve la vista con las comprobaciones. REQ-LAUNCH-016: un lanzamiento por borrador.
     launch: async (d) => {
       if (get().busy === "launch") return null;
       set({ busy: "launch", error: null });
       let out: LaunchView | null = null;
       try {
-        const v = await api<LaunchView>(`/launches/${d.draftId}/execute`, { method: "POST", body: {} });
-        set({ view: v });
-        if (active(v.status)) watch(v.id);
+        const v = await api<LaunchView>("/launches/launch", { method: "POST", body: toConfig(d) });
+        // Sin sondeo aquí: el asistente abre el Live del mint, que ya sigue el lanzamiento (useLaunchWatch).
+        // Antes este sondeo seguía vivo tras salir del asistente y duplicaba cada petición.
+        clearInterval(poll);
+        set({ view: v, fp: fingerprint(d) });
         out = v;
       } catch (e) {
         set({ error: (e as ApiError).message });
@@ -106,13 +101,13 @@ export const useLaunchRun = create<RunStore>((set, get) => {
       set({ busy: null });
       return out;
     },
-    // REQ-LAUNCH-015: el servidor lo guarda en SQLite y lo dispara a su hora (si la bóveda está abierta)
+    // REQ-LAUNCH-015: comprueba y programa; el servidor lo guarda en SQLite y lo vuelve a comprobar a su hora
     schedule: async (d, at) => {
       set({ busy: "schedule", error: null });
       try {
-        const v = await api<LaunchView>(`/launches/${d.draftId}/schedule`, { method: "POST", body: { at } });
-        set({ view: v });
-        watch(v.id);
+        const v = await api<LaunchView>("/launches/schedule-now", { method: "POST", body: { config: toConfig(d), at } });
+        set({ view: v, fp: fingerprint(d) });
+        if (v.schedule) watch(v.id);
       } catch (e) {
         set({ error: (e as ApiError).message });
       }

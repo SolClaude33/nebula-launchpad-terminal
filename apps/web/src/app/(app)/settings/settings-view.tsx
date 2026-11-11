@@ -314,7 +314,7 @@ function IpfsSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
 }
 
 function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean> }) {
-  const [f, setF] = useState({ buy: String(s.slippageBuyPct).replace(".", ","), sell: String(s.slippageSellPct).replace(".", ","), prio: String(s.priorityFeeSol).replace(".", ",") });
+  const [f, setF] = useState({ buy: String(s.slippageBuyPct).replace(".", ","), sell: String(s.slippageSellPct).replace(".", ","), prio: String(s.priorityFeeSol).replace(".", ","), early: s.snipeEarly ?? true });
   const [busy, setBusy] = useState(false);
   const v = { buy: numOf(f.buy), sell: numOf(f.sell), prio: numOf(f.prio) };
   const errs = {
@@ -322,9 +322,9 @@ function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: st
     sell: !(v.sell >= 0.1 && v.sell <= 50) ? "Entre 0,1 % y 50 %" : null,
     prio: !(v.prio >= 0 && v.prio <= 0.1) ? "Entre 0 y 0,1 SOL" : null,
   };
-  const dirty = v.buy !== s.slippageBuyPct || v.sell !== s.slippageSellPct || v.prio !== s.priorityFeeSol;
+  const dirty = v.buy !== s.slippageBuyPct || v.sell !== s.slippageSellPct || v.prio !== s.priorityFeeSol || f.early !== (s.snipeEarly ?? true);
   return (
-    <Section id="trading" kicker="Órdenes" title="Slippage y priority fee por defecto">
+    <Section id="trading" kicker="Órdenes" title="Slippage, priority fee y snipe">
       <div className="grid grid-cols-3 gap-4">
         <Field id="slip-buy" label="Slippage de compra (%)" error={errs.buy} hint="El valor que se envía; nunca un 100 % en silencio.">
           <input id="slip-buy" inputMode="decimal" value={f.buy} onChange={(e) => setF({ ...f, buy: e.target.value })} className="field num h-9" aria-invalid={!!errs.buy} />
@@ -336,13 +336,22 @@ function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: st
           <input id="prio" inputMode="decimal" value={f.prio} onChange={(e) => setF({ ...f, prio: e.target.value })} className="field num h-9" aria-invalid={!!errs.prio} />
         </Field>
       </div>
+      <div className="mt-4 border-t border-line pt-3.5">
+        <label htmlFor="snipe-early" className="flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
+          <input id="snipe-early" type="checkbox" checked={f.early} onChange={(e) => setF({ ...f, early: e.target.checked })} className="size-4 accent-[var(--accent-a)]" aria-describedby="snipe-early-hint" />
+          Snipe anticipado: salir sin esperar la confirmación de la creación
+        </label>
+        <p id="snipe-early-hint" className="mt-1.5 max-w-[680px] text-[12px] text-muted">
+          En modo Pro, las compras del snipe salen a su hora contada desde que la creación entra en un bloque, unos 0,3–0,5 s antes de que esté confirmada. Si ese bloque se descarta (raro), la compra falla en la cadena y se paga su fee (la propina de Jito no). Con Launch Guard activo no se usa. Apagado: nada sale antes de la confirmación.
+        </p>
+      </div>
       <div className="mt-4 flex justify-end">
         <SaveBtn
           busy={busy}
           disabled={!dirty || Object.values(errs).some(Boolean)}
           onClick={async () => {
             setBusy(true);
-            await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio }, "Trading");
+            await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio, snipeEarly: f.early }, "Trading");
             setBusy(false);
           }}
         />

@@ -3,7 +3,7 @@
 // REQ-LAUNCH-018 / REQ-AUTO-009: presets reutilizables contra la API local. El servidor descarta lo que nunca
 // debe guardarse (identidad del token, confirmación de comisiones, mint de una tarea).
 import { api } from "@/lib/api";
-import type { Draft } from "@/lib/draft";
+import { reviveSells, type Draft } from "@/lib/draft";
 
 export type PresetKind = "launch" | "task";
 export type Preset = { id: string; kind: PresetKind; name: string; data: Record<string, unknown>; createdAt: number; updatedAt: number };
@@ -15,15 +15,15 @@ export const savePreset = (kind: PresetKind, name: string, data: Record<string, 
 export const deletePreset = (id: string) => api(`/presets/${id}`, { method: "DELETE" });
 
 /** Campos del borrador que forman un preset de lanzamiento (configuración, no identidad del token). */
-const LAUNCH_KEYS = ["mode", "feeMode", "devWalletId", "devBuy", "launchMode", "amountMode", "fixedAmount", "rangeMin", "rangeMax", "slippage", "plan", "bundle", "delaysMs", "amounts", "guardEnabled", "guardSol", "guardSec", "guardWhitelist"] as const;
+const LAUNCH_KEYS = ["mode", "feeMode", "devWalletId", "devBuy", "launchMode", "amountMode", "fixedAmount", "rangeMin", "rangeMax", "slippage", "plan", "bundle", "delaysMs", "amounts", "sells", "guardEnabled", "guardSol", "guardSec", "guardWhitelist"] as const;
 
 export const launchPresetFrom = (d: Draft) => Object.fromEntries(LAUNCH_KEYS.map((k) => [k, d[k]])) as Record<string, unknown>;
 
 /** Qué hay que revisar tras cargar un preset (ids de campo del asistente). */
 export type ReviewItem = "devWallet" | "feeAck" | "plan";
-export const REVIEW_LABEL: Record<ReviewItem, { label: string; step: 2 | 3 }> = {
-  devWallet: { label: "la wallet dev y su saldo", step: 2 },
-  feeAck: { label: "la confirmación de comisiones (irreversible)", step: 2 },
+export const REVIEW_LABEL: Record<ReviewItem, { label: string; step: 1 | 3 }> = {
+  devWallet: { label: "la wallet dev y su saldo", step: 3 },
+  feeAck: { label: "la confirmación de comisiones (irreversible)", step: 1 },
   plan: { label: "el plan de compras y su financiación", step: 3 },
 };
 
@@ -40,5 +40,5 @@ export function applyLaunchPreset(d: Draft, data: Record<string, unknown>, activ
   const dropped = (Array.isArray(patch.plan) ? (patch.plan as string[]).length : d.plan.length) - plan.length;
   const keep = <T,>(m: unknown) => Object.fromEntries(Object.entries((m as Record<string, T>) ?? {}).filter(([id]) => plan.includes(id) || bundle.includes(id))) as Record<string, T>;
   const review: ReviewItem[] = ["devWallet", "feeAck", ...((patch.launchMode ?? d.launchMode) !== "manual" ? (["plan"] as const) : [])];
-  return { patch: { ...patch, plan, bundle, devWalletId: dev, delaysMs: keep<string>(patch.delaysMs), amounts: keep<string>(patch.amounts), feeAck: false, review }, dropped, devMissing: !!data.devWalletId && !dev };
+  return { patch: { ...patch, plan, bundle, devWalletId: dev, delaysMs: keep<string>(patch.delaysMs), amounts: keep<string>(patch.amounts), sells: keep<Draft["sells"][string]>(reviveSells(patch.sells ?? d.sells)), feeAck: false, review }, dropped, devMissing: !!data.devWalletId && !dev };
 }

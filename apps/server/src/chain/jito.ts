@@ -25,6 +25,20 @@ export const JITO_TIP_ACCOUNTS = [
   "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
 ] as const;
 
+/**
+ * Block Engines regionales de mainnet (docs.jito.wtf/lowlatencytxnsend, leída el 2026-11-10). El límite sin clave es
+ * «1 request per second per IP per region»: cada región tiene su propio cupo, así que la MISMA transacción firmada
+ * (misma firma: nunca duplica) puede salir por varias a la vez sin pasarse del límite de ninguna.
+ */
+export const JITO_MAINNET_REGIONS = ["ny", "slc", "frankfurt", "amsterdam", "london", "dublin", "tokyo", "singapore"].map((r) => `https://${r}.mainnet.block-engine.jito.wtf`);
+export const JITO_MAINNET_GLOBAL = "https://mainnet.block-engine.jito.wtf";
+const sameHost = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+/** Las otras regiones oficiales, solo si el endpoint configurado es uno oficial de mainnet (uno propio no se abre). */
+export function otherJitoRegions(endpoint: string) {
+  if (![JITO_MAINNET_GLOBAL, ...JITO_MAINNET_REGIONS].some((u) => sameHost(u, endpoint))) return [];
+  return JITO_MAINNET_REGIONS.filter((u) => !sameHost(u, endpoint));
+}
+
 /** Propina mínima que acepta Jito (docs.jito.wtf: 1.000 lamports). */
 export const JITO_MIN_TIP_LAMPORTS = 1_000n;
 /** Un bundle son como máximo 5 transacciones (docs.jito.wtf). La creación ocupa una. */
@@ -176,6 +190,20 @@ export class JitoClient {
     else if (!this.bucket.tryTake(1)) return (this.stats.skipped++, "skipped");
     // tras esperar turno (o en un reenvío), si ya no hace falta, no se envía
     if ((waited || !opts.wait) && opts.alive && !opts.alive()) return (this.stats.skipped++, "skipped");
+    return this.post(raw);
+  }
+
+  /**
+   * Envío inmediato solo si esta región tiene cupo ahora mismo (nunca espera ni se pasa del límite). Devuelve si
+   * salió: quien reparte entre regiones sabe así cuántas ha usado.
+   */
+  trySend(raw: Uint8Array): boolean {
+    if (!this.bucket.tryTake(1)) return (this.stats.skipped++, false);
+    void this.post(raw);
+    return true;
+  }
+
+  private async post(raw: Uint8Array): Promise<"sent" | "failed"> {
     try {
       const res = await this.fetchImpl(this.url, {
         method: "POST",

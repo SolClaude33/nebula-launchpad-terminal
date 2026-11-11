@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { HardDrive, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Starfield } from "@/components/starfield";
+import { NebulaMark, NebulaWordmark } from "@/components/brand";
 import { useVault } from "@/lib/vault";
 
 /** Marco de las pantallas de bóveda (/setup, /unlock): siempre en oscuro, con campo de estrellas. */
@@ -25,9 +26,9 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
       <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(ellipse at center, transparent 40%, rgba(3,4,8,.75) 100%)" }} />
 
       <header className="relative z-10 flex items-center justify-between px-8 py-6">
-        <div className="telemetry flex items-center gap-3">
-          <span className="inline-block size-1.5 rounded-full bg-accent-b shadow-[0_0_10px_var(--accent-b)]" />
-          Nébula · v0.2
+        <div className="telemetry flex items-center gap-2.5">
+          <NebulaMark size={20} />
+          Nébula · terminal local · v0.2
         </div>
         <div className="flex items-center gap-2">
           {profile === "mainnet" ? (
@@ -60,19 +61,20 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
 export function Wordmark({ sub }: { sub: string }) {
   return (
     <>
-      <h1
-        className="rise font-display text-[88px] leading-[0.9] tracking-[-0.02em]"
-        style={{
-          animationDelay: "120ms",
-          background: "linear-gradient(180deg, var(--text) 30%, color-mix(in oklab, var(--accent) 70%, var(--text)) 100%)",
-          WebkitBackgroundClip: "text",
-          backgroundClip: "text",
-          color: "transparent",
-        }}
-      >
-        Nébula
-      </h1>
-      <p className="rise mt-4 text-center text-[15px] text-muted" style={{ animationDelay: "180ms" }}>
+      <div className="rise flex flex-col items-center" style={{ animationDelay: "120ms" }}>
+        <NebulaMark size={64} className="drop-shadow-[0_0_40px_rgba(124,92,255,0.55)]" />
+        <h1 className="mt-6 text-[64px]">
+          <NebulaWordmark />
+        </h1>
+        <p className="telemetry mt-4 flex items-center gap-2 text-[10px]">
+          <span>Lanza</span>
+          <span aria-hidden className="size-1 rounded-full bg-accent-a" />
+          <span>Compra en el bloque</span>
+          <span aria-hidden className="size-1 rounded-full bg-accent-b" />
+          <span>Sal a tu hora</span>
+        </p>
+      </div>
+      <p className="rise mt-5 text-center text-[15px] text-muted" style={{ animationDelay: "180ms" }}>
         {sub}
       </p>
     </>

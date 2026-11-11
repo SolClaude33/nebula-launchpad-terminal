@@ -122,7 +122,8 @@ export type SendErrorCode = "MIGRATING" | "SLIPPAGE" | "INSUFFICIENT_FUNDS" | "R
 
 export type SendResult =
   /** `tipLamports`: propina de Jito que lleva la tx (0 si Jito está apagado o si no cabía en la creación) */
-  | { status: "confirmed"; signature: string; unitsConsumed?: number; feeLamports?: bigint; reused?: boolean; tipLamports?: bigint }
+  /** `landedAt`: cuándo se vio por primera vez en un bloque (epoch ms), si se pudo observar; la confirmación llega algo después */
+  | { status: "confirmed"; signature: string; unitsConsumed?: number; feeLamports?: bigint; reused?: boolean; tipLamports?: bigint; landedAt?: number }
   /** `postLamports`: saldo de `watch` tras la simulación (para mostrar el neto exacto) */
   | { status: "simulated"; unitsConsumed?: number; logs?: string[]; postLamports?: bigint; tipLamports?: bigint }
   /** no se sabe si aterrizó (o no se pudo ni enviar por un RPC caído): reintentar con la misma key es seguro */
@@ -180,14 +181,34 @@ export type MessageSigner = (address: string, message: Uint8Array) => Uint8Array
  * `bundleId` es null. Un `bundleId` sin firmas confirmadas no es un aterrizaje.
  */
 export type BundleSendResult =
-  | { status: "confirmed"; signatures: string[]; bundleId: string | null; simulated: boolean; tipLamports: bigint; reused?: boolean }
+  | { status: "confirmed"; signatures: string[]; bundleId: string | null; simulated: boolean; tipLamports: bigint; reused?: boolean; landedAt?: number }
   | { status: "pending"; signatures: string[]; bundleId: string | null; message: string }
   | { status: "partial"; signatures: string[]; ok: boolean[]; bundleId: string | null; simulated: boolean; message: string }
   | { status: "failed"; code: SendErrorCode; message: string; signatures?: string[] };
 
+/** Transacción ya armada y firmada de antemano (snipe preparado): sale sin construir ni simular. */
+export type Presigned = { at: number; signature: string; raw: unknown };
+
 export interface TxSender {
-  send(tx: PreparedTx, opts: { idempotencyKey: string; simulateOnly?: boolean; watch?: string; /** fuerza la propina (0n = sin propina); si no se pasa, la decide Jito */ tipLamports?: bigint }): Promise<SendResult>;
-  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { bundleKey: string }): Promise<BundleSendResult>;
+  send(
+    tx: PreparedTx,
+    opts: {
+      idempotencyKey: string;
+      simulateOnly?: boolean;
+      watch?: string;
+      /** fuerza la propina (0n = sin propina); si no se pasa, la decide Jito */ tipLamports?: bigint;
+      /** firmada de antemano con `presign`: se emite tal cual (si caducó, se rehace por el camino normal) */ presigned?: Presigned;
+      /**
+       * Solo la creación: se llama UNA vez en cuanto la tx se ve en un bloque sin error (processed), antes de que
+       * esté confirmada. Ese bloque aún puede descartarse: quien lo use asume ese riesgo.
+       */
+      onLanded?: (at: number) => void;
+    },
+  ): Promise<SendResult>;
+  /** Arma y firma varias transacciones con un mismo blockhash, sin enviarlas (para emitirlas en cuanto toque). */
+  presign?(items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]>;
+  /** `onLanded`: igual que en `send`, cuando el bundle entero se ve en un bloque (antes de confirmarse). */
+  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult>;
 }
 
 export type EmptyTokenAccount = { address: string; mint: string; program: string; lamports: bigint };

@@ -8,9 +8,9 @@ import { kvGet, kvSet, type DB } from "../db";
 import { VaultError } from "../signer";
 import type { RpcPool } from "./rpc";
 import { isNetworkError, isRateLimited } from "./rpc";
-import type { BundleSendResult, MessageSigner, PreparedTx, SendErrorCode, SendResult, TxSender } from "./types";
+import type { BundleSendResult, MessageSigner, PreparedTx, Presigned, SendErrorCode, SendResult, TxSender } from "./types";
 import type { PumpPayload } from "./pumpfun";
-import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTipFor, bundleTransport, tipFor, tipInstruction, type JitoConfig } from "./jito";
+import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTipFor, bundleTransport, otherJitoRegions, tipFor, tipInstruction, type JitoConfig } from "./jito";
 
 /**
  * `rebroadcastMs`: cada cuánto se reenvía la MISMA transacción firmada mientras se espera la confirmación (0 = nunca).
@@ -26,6 +26,13 @@ export type SenderOpts = {
   /** Bundle: cada cuánto se mira la cadena (y Jito) hasta un resultado, y cuánto como mucho (0 = una sola mirada). */
   bundlePollMs?: number;
   bundleWaitMs?: number;
+  /** pruebas: false salta `simulateBundle` (Surfpool lo implementa con su regla de rent antigua); por defecto, true */
+  simulateBundle?: boolean;
+  /** Bundle: cada cuánto toca la mirada completa (altura de bloque, Jito) y desde cuándo se pregunta a Jito. */
+  bundleFullEveryMs?: number;
+  bundleJitoAfterMs?: number;
+  /** A cuántas regiones más de Jito sale cada compra, venta o creación suelta (0 = solo la configurada). */
+  jitoFanout?: number;
 };
 
 /** Por defecto, un reenvío cada 2 s: con Helius Free (1 envío/s) deja cupo a los envíos nuevos. */
@@ -34,14 +41,27 @@ export const REBROADCAST_MS = 2000;
  * El blockhash vive 150 bloques. Medido en mainnet el 2026-11-07 (~215 ms por bloque): ~30–35 s. El tope de 100 s
  * deja margen; en la práctica manda la caducidad, que es lo que decide el resultado.
  */
-export const BUNDLE_POLL_MS = 2000;
+export const BUNDLE_POLL_MS = 150;
+/** El estado de Jito no decide nada (ver settleBundle) y su límite es 1 petición/s: se pregunta como mucho cada 3 s. */
+export const JITO_STATUS_EVERY_MS = 3000;
+/**
+ * Medido en mainnet el 2026-11-08 ($DACITY): el bundle aterrizó ~0,5 s después de enviarlo y Nébula tardó 1,4 s más
+ * en verlo, porque cada mirada esperaba a Jito (cupo de 1 petición/s, ya gastado por sendBundle) y a la altura de
+ * bloque. Ahora la mirada rápida es UNA petición de estados; la completa va cada 1,5 s y a Jito no se le pregunta
+ * hasta los 2 s (un bundle que aterriza bien nunca llega a preguntar, y su cupo queda libre para el snipe).
+ */
+export const BUNDLE_FULL_EVERY_MS = 1500;
+export const JITO_FIRST_ASK_MS = 2000;
 export const BUNDLE_WAIT_MS = 100_000;
+/** Primer reenvío de una tx suelta, antes del ciclo normal: si el primer envío se perdió, no espera 2 s. */
+export const EARLY_REBROADCAST_MS = 600;
 
 export function classify(logs: string[] | null | undefined, err: unknown): { code: SendErrorCode; message: string } {
   // Un Error de JS se serializa como «{}»: su nombre y su mensaje se añaden aparte (p. ej. «block height exceeded»)
   const errText = err instanceof Error ? `${err.name}: ${err.message}` : "";
   const text = `${JSON.stringify(err ?? "")} ${errText} ${(logs ?? []).join("\n")}`;
-  if (/0x1772|0x1773|TooMuchSolRequired|TooLittleSolReceived|slippage/i.test(text)) return { code: "SLIPPAGE", message: "Slippage excedido: el precio se movió más que la tolerancia configurada." };
+  // 6002/6003 = 0x1772/0x1773: así llega el error de una tx que falló YA en la cadena (sin logs, solo el código)
+  if (/0x1772|0x1773|"Custom":600[23]\b|TooMuchSolRequired|TooLittleSolReceived|slippage/i.test(text)) return { code: "SLIPPAGE", message: "Slippage excedido: el precio se movió más que la tolerancia configurada." };
   if (/0x1775|BondingCurveComplete/i.test(text)) return { code: "CURVE_COMPLETE", message: "La curva está completa; el token se opera en PumpSwap." };
   if (/InsufficientFundsForRent|insufficient funds for rent/i.test(text)) return { code: "RENT", message: "Una cuenta quedaría por debajo del mínimo exento de rent (≈ 0,00089 SOL)." };
   if (/insufficient lamports|insufficient funds|no record of a prior credit|"Custom":1\b/i.test(text)) return { code: "INSUFFICIENT_FUNDS", message: "Saldo insuficiente para el monto, las fees o el rent." };
@@ -86,6 +106,90 @@ export class SolanaSender implements TxSender {
     return this.jitoClient;
   }
 
+  /** Clientes de las otras regiones oficiales de Jito (cada una con su propio cupo de 1 petición/s). */
+  private jitoOthers: { for: string; clients: JitoClient[] } = { for: "", clients: [] };
+  private jitoRegions(primary: JitoClient): JitoClient[] {
+    if (!(this.opts.jitoFanout ?? 0)) return [];
+    if (this.jitoOthers.for !== primary.endpoint) this.jitoOthers = { for: primary.endpoint, clients: otherJitoRegions(primary.endpoint).map((u) => new JitoClient(u, this.opts.fetch ?? fetch, this.opts.jitoRps ?? 1)) };
+    return this.jitoOthers.clients;
+  }
+  /** Los mismos bytes por hasta `jitoFanout` regiones más con cupo libre ahora (sin esperar). Devuelve cuántas. */
+  private fanOut(primary: JitoClient, raw: Uint8Array) {
+    let n = 0;
+    for (const c of this.jitoRegions(primary)) {
+      if (n >= (this.opts.jitoFanout ?? 0)) break;
+      if (c.trySend(raw)) n++;
+    }
+    return n;
+  }
+  /**
+   * Observa una firma por WebSocket: `landedAt()` es cuándo se vio por primera vez en un bloque (processed) y
+   * `sleep(ms)` se corta en cuanto llega una notificación. Sin WebSocket (pruebas, RPC sin ws) no hace nada: quien
+   * la usa sigue sondeando igual.
+   */
+  private watchSignature(signature: string, levels: ("processed" | "confirmed")[] = ["processed", "confirmed"], onOk?: (at: number) => void) {
+    let landed: number | undefined;
+    let fresh = false;
+    let wake: (() => void) | null = null;
+    const subs: { id: number; fired: boolean }[] = [];
+    let conn: import("@solana/web3.js").Connection | null = null;
+    try {
+      conn = (this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null;
+      if (conn && typeof conn.onSignature === "function") {
+        for (const level of levels) {
+          const sub = { id: -1, fired: false };
+          sub.id = conn.onSignature(
+            signature,
+            (res) => {
+              sub.fired = true;
+              // una tx que falla también «aterriza»; el resultado lo decide quien consulta el estado
+              const first = landed === undefined;
+              landed ??= Date.now();
+              fresh = true;
+              wake?.();
+              // solo si entró sin error: es la señal para el snipe anticipado
+              if (first && !res?.err) {
+                try {
+                  onOk?.(landed);
+                } catch {}
+              }
+            },
+            level,
+          );
+          subs.push(sub);
+        }
+      }
+    } catch {}
+    return {
+      landedAt: () => landed,
+      sleep: (ms: number) =>
+        new Promise<void>((ok) => {
+          if (fresh) {
+            fresh = false;
+            return ok();
+          }
+          const t = setTimeout(done, ms);
+          function done() {
+            clearTimeout(t);
+            wake = null;
+            fresh = false;
+            ok();
+          }
+          wake = done;
+        }),
+      stop: () => {
+        // Una suscripción de firma se da de baja sola al notificar: solo se quitan las que no llegaron (una vez), y
+        // con 2 s de margen. Si el aviso venía de camino, el nodo ya la dio de baja y pedirle la baja otra vez da
+        // error (web3.js lo reintenta): esperando, el aviso llega y no hay nada que pedir.
+        const mine = subs.splice(0);
+        const t = setTimeout(() => {
+          for (const s of mine) if (!s.fired) void conn?.removeSignatureListener(s.id).catch(() => {});
+        }, 2000);
+        t.unref?.();
+      },
+    };
+  }
+
   private async build(tx: PreparedTx, key: string, opts?: { tipLamports?: bigint; blockhash?: { blockhash: string; lastValidBlockHeight: number }; requireTip?: boolean }) {
     this.price = this.opts.priorityMicroLamports();
     const { instructions } = tx.payload as PumpPayload;
@@ -127,7 +231,21 @@ export class SolanaSender implements TxSender {
     return { vtx, blockhash, lastValidBlockHeight, signature, tipLamports };
   }
 
-  async send(tx: PreparedTx, { idempotencyKey, simulateOnly, watch, tipLamports }: { idempotencyKey: string; simulateOnly?: boolean; watch?: string; tipLamports?: bigint }): Promise<SendResult> {
+  /**
+   * Arma y firma varias transacciones con UN blockhash, sin enviarlas ni simularlas (aún no existe la curva: se
+   * arman con la curva prevista, como las del bundle). Las emite `send({ presigned })` en cuanto toca.
+   */
+  async presign(items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]> {
+    const block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));
+    const out: Presigned[] = [];
+    for (const it of items) {
+      const built = await this.build(it.tx, it.idempotencyKey, { blockhash: block });
+      out.push({ at: Date.now(), signature: built.signature, raw: built });
+    }
+    return out;
+  }
+
+  async send(tx: PreparedTx, { idempotencyKey, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
     const prev = this.row(idempotencyKey);
     if (prev?.status === "CONFIRMED") return { status: "confirmed", signature: prev.signature!, reused: true, feeLamports: prev.fee_lamports != null ? BigInt(prev.fee_lamports) : undefined, tipLamports: BigInt(prev.tip_lamports ?? 0) };
     if (prev?.status === "FAILED" && prev.signature && (await this.statusOf(prev.signature).catch(() => "unknown" as const)) === "confirmed") {
@@ -144,8 +262,10 @@ export class SolanaSender implements TxSender {
 
     for (let attempt = 0; attempt < 2; attempt++) {
       let built: Awaited<ReturnType<SolanaSender["build"]>>;
+      // Preparada de antemano: sale tal cual, sin construir ni simular (lo que más tarda). Solo en el primer intento.
+      const pre = attempt === 0 && presigned && !simulateOnly ? (presigned.raw as Awaited<ReturnType<SolanaSender["build"]>>) : null;
       try {
-        built = await this.build(tx, idempotencyKey, tipLamports !== undefined ? { tipLamports } : undefined);
+        built = pre ?? (await this.build(tx, idempotencyKey, tipLamports !== undefined ? { tipLamports } : undefined));
       } catch (e) {
         // Bóveda bloqueada o clave ausente: no se ha emitido nada; quien llama decide (pausar)
         if (e instanceof VaultError) throw e;
@@ -153,10 +273,13 @@ export class SolanaSender implements TxSender {
         if (c.code === "RPC_DOWN") return { status: "pending", message: "El RPC no responde; no se ha enviado nada todavía." };
         return { status: "failed", code: c.code, message: c.code === "SIMULATION_FAILED" ? String((e as Error).message) : c.message };
       }
-      // REQ-LAUNCH-017 / TEST-ENV-003: simular siempre antes de enviar
-      const sim = await this.pool
-        .run((c) => c.simulateTransaction(built.vtx, { sigVerify: true, commitment: "confirmed", ...(watch ? { accounts: { encoding: "base64" as const, addresses: [watch] } } : {}) }))
-        .catch((e) => ({ value: { err: e, logs: [] as string[], unitsConsumed: undefined, accounts: undefined } }));
+      // REQ-LAUNCH-017 / TEST-ENV-003: simular siempre antes de enviar (salvo la preparada de antemano: su curva aún
+      // no existía al armarla y simularla ahora costaría la ida y vuelta que se quiere ahorrar)
+      const sim = pre
+        ? { value: { err: null, logs: [] as string[], unitsConsumed: undefined, accounts: undefined } }
+        : await this.pool
+            .run((c) => c.simulateTransaction(built.vtx, { sigVerify: true, commitment: "confirmed", ...(watch ? { accounts: { encoding: "base64" as const, addresses: [watch] } } : {}) }))
+            .catch((e) => ({ value: { err: e, logs: [] as string[], unitsConsumed: undefined, accounts: undefined } }));
       if (sim.value.err) {
         const c = classify(sim.value.logs, sim.value.err);
         if (c.code === "BLOCKHASH_EXPIRED" && attempt === 0) continue;
@@ -180,9 +303,16 @@ export class SolanaSender implements TxSender {
       // Jito: los MISMOS bytes firmados (misma firma) salen también por el Block Engine, sin esperar ni tocar el resultado
       const live = { done: false };
       const jito = built.tipLamports > 0n ? this.jito() : null;
-      if (jito) void jito.send(built.vtx.serialize(), { wait: true, alive: () => !live.done });
-      else if (built.tipLamports > 0n) this.jitoSimulated.count++;
+      if (jito) {
+        const raw = built.vtx.serialize();
+        // Primero las regiones con cupo libre (salen ya); la configurada espera su turno si hace falta
+        const others = this.fanOut(jito, raw);
+        // Si otra región ya la lleva y la configurada no tiene cupo, no se le hace cola: llegaría tarde
+        void jito.send(raw, { wait: others === 0, alive: () => !live.done });
+      } else if (built.tipLamports > 0n) this.jitoSimulated.count++;
 
+      // La creación: cuándo entra en un bloque (el snipe cuenta su espera desde ahí, no desde la confirmación)
+      const seen = tx.kind === "create" ? this.watchSignature(built.signature, ["processed"], onLanded) : null;
       try {
         await this.broadcast(built.vtx);
         const stopRebroadcast = this.rebroadcast(built.vtx, jito, () => (live.done = true));
@@ -191,13 +321,17 @@ export class SolanaSender implements TxSender {
           conf = await this.pool.run((c) => c.confirmTransaction({ signature: built.signature, blockhash: built.blockhash, lastValidBlockHeight: built.lastValidBlockHeight }, "confirmed"));
         } finally {
           stopRebroadcast();
+          seen?.stop();
         }
         if (conf.value.err) {
           const c = classify(null, conf.value.err);
           return this.markFailed(idempotencyKey, c.code, c.message, built.signature);
         }
-        return this.markConfirmed(idempotencyKey, built.signature, txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, this.price), sim.value.unitsConsumed ?? undefined, built.tipLamports);
+        const done = this.markConfirmed(idempotencyKey, built.signature, txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, this.price), sim.value.unitsConsumed ?? undefined, built.tipLamports);
+        const landedAt = seen?.landedAt();
+        return done.status === "confirmed" && landedAt ? { ...done, landedAt } : done;
       } catch (e) {
+        seen?.stop();
         // Ya se emitió (o pudo emitirse): un timeout o un corte del WebSocket no dicen si aterrizó.
         // Se pregunta a la cadena antes de decidir, para que un reintento nunca duplique el efecto.
         const c = classify(null, e);
@@ -227,17 +361,25 @@ export class SolanaSender implements TxSender {
     if (every <= 0 || typeof this.pool.tryRun !== "function") return onStop;
     const raw = vtx.serialize();
     let done = false;
-    const timer = setInterval(() => {
+    const again = () => {
       if (done) return;
       void this.pool.tryRun((c) => c.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }), { send: true }).catch(() => {});
-      // también al Block Engine, solo con cupo sobrante de su propio limitador
-      if (jito) void jito.send(raw, { wait: false, alive: () => !done });
-    }, every);
+      // también al Block Engine, solo con cupo sobrante de su propio limitador (y de las otras regiones)
+      if (jito) {
+        void jito.send(raw, { wait: false, alive: () => !done });
+        this.fanOut(jito, raw);
+      }
+    };
+    const timer = setInterval(again, every);
     timer.unref?.();
+    // un primer reenvío temprano: una compra que no entró a la primera no espera el ciclo entero
+    const early = every > EARLY_REBROADCAST_MS ? setTimeout(again, EARLY_REBROADCAST_MS) : null;
+    early?.unref?.();
     return () => {
       done = true;
       onStop();
       clearInterval(timer);
+      if (early) clearTimeout(early);
     };
   }
 
@@ -270,6 +412,20 @@ export class SolanaSender implements TxSender {
     return s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized" ? "confirmed" : "unknown";
   }
 
+  /**
+   * Estado de varias firmas en UNA petición (un solo nodo contesta: nunca ve «una sí y otra no» de un bundle por ir
+   * cada firma a un nodo distinto). `history: false` solo mira la caché reciente, que es lo rápido.
+   */
+  private async statuses(sigs: string[], history: boolean): Promise<("processed" | "confirmed" | "failed" | "unknown")[]> {
+    const r = await this.pool.run((c) => c.getSignatureStatuses(sigs, { searchTransactionHistory: history }));
+    return sigs.map((_s, i) => {
+      const s = r.value[i];
+      if (!s) return "unknown";
+      if (s.err) return "failed";
+      return s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized" ? "confirmed" : "processed";
+    });
+  }
+
   private markConfirmed(key: string, signature: string, fee?: bigint, units?: number, tip?: bigint): SendResult {
     this.db().prepare("UPDATE tx SET status = 'CONFIRMED', signature = ?, fee_lamports = COALESCE(?, fee_lamports), updated_at = ? WHERE idempotency_key = ?").run(signature, fee != null ? Number(fee) : null, Date.now(), key);
     return { status: "confirmed", signature, feeLamports: fee, unitsConsumed: units, ...(tip !== undefined ? { tipLamports: tip } : {}) };
@@ -284,7 +440,7 @@ export class SolanaSender implements TxSender {
    * Bundle de lanzamiento: mismas firmas, un solo blockhash, propina solo en la última tx, y SOLO `sendBundle`.
    * No se reenvía por el RPC (eso rompería el todo-o-nada). Si Jito está simulado o apagado, no se llama a nadie.
    */
-  async sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], { bundleKey }: { bundleKey: string }): Promise<BundleSendResult> {
+  async sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], { bundleKey, onLanded }: { bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult> {
     if (items.length < 1 || items.length > JITO_MAX_BUNDLE_TXS) return { status: "failed", code: "SIMULATION_FAILED", message: `Un bundle admite de 1 a ${JITO_MAX_BUNDLE_TXS} transacciones.` };
     const transport = bundleTransport(this.jitoConfig(), "rpc");
     if (transport !== "block-engine") return { status: "failed", code: "SIMULATION_FAILED", message: "No se envía el bundle: Jito no está en el Block Engine. No se ha llamado a sendBundle ni al RPC." };
@@ -320,13 +476,13 @@ export class SolanaSender implements TxSender {
     // El bundle entero y en orden con `simulateBundle` (Helius lo ofrece; es lo que comprueba Jito). Si falla, no se
     // envía nada y se dice qué transacción y por qué. Si el RPC no lo ofrece, solo se simula la creación: las compras
     // aún no tienen curva y una simulación suelta daría un fallo falso.
-    const whole = await this.simulateBundle(built.map((b) => b.vtx));
+    const whole = this.opts.simulateBundle === false ? ({ kind: "unsupported", reason: "desactivado" } as const) : await this.simulateBundle(built.map((b) => b.vtx));
     if (whole.kind === "failed") {
       const i = whole.signature ? built.findIndex((b) => b.signature === whole.signature) : -1;
       const which = i === 0 ? "la creación" : i > 0 ? `la compra ${i} del bundle` : "una transacción del bundle";
       const c = classify(whole.logs, whole.error);
       const detail = c.code === "SIMULATION_FAILED" ? `${JSON.stringify(whole.error)}${whole.logs.length ? ` · ${whole.logs.filter((l) => /error|failed|insufficient/i.test(l)).slice(-2).join(" · ")}` : ""}` : c.message;
-      return { status: "failed", code: c.code, message: `La simulación del bundle completo falló en ${which}: ${detail}. No se ha enviado nada.` };
+      return { status: "failed", code: c.code, message: `La simulación del bundle completo falló en ${which}: ${detail.replace(/\.$/, "")}. No se ha enviado nada.` };
     }
     if (whole.kind === "unsupported") {
       const sim = await this.pool.run((c) => c.simulateTransaction(built[0].vtx, { sigVerify: true, commitment: "confirmed" })).catch((e) => ({ value: { err: e, logs: [] as string[] } }));
@@ -353,7 +509,7 @@ export class SolanaSender implements TxSender {
       return { status: "failed", code: "SIMULATION_FAILED", message: sent.error, signatures };
     }
     this.writeBundle(bundleKey, { ...stored, bundleId: sent.bundleId });
-    return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false);
+    return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false, onLanded);
   }
 
   /**
@@ -399,19 +555,70 @@ export class SolanaSender implements TxSender {
    * bundle_id no está en nuestro sistema» (docs.jito.wtf), algo normal justo después de enviarlo o si contesta otra
    * región, así que nunca da el bundle por perdido mientras su blockhash siga vivo.
    */
-  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean): Promise<BundleSendResult> {
+  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean, onLanded?: (at: number) => void): Promise<BundleSendResult> {
     const every = this.opts.bundlePollMs ?? BUNDLE_POLL_MS;
-    const until = Date.now() + (this.opts.bundleWaitMs ?? BUNDLE_WAIT_MS);
-    for (;;) {
-      const r = await this.settleBundleOnce(stored, reused);
-      if (r.status !== "pending" || Date.now() + every > until) return r;
-      await new Promise((ok) => setTimeout(ok, every));
+    const wait = this.opts.bundleWaitMs ?? BUNDLE_WAIT_MS;
+    const until = Date.now() + wait;
+    const fullEvery = this.opts.bundleFullEveryMs ?? BUNDLE_FULL_EVERY_MS;
+    // Sin prisa (se retoma un bundle anterior, o una sola mirada): completa y esperando la respuesta de Jito.
+    let slow = reused || wait <= 0;
+    let lastFull = slow ? 0 : Date.now();
+    let nextJito = slow ? 0 : Date.now() + (this.opts.bundleJitoAfterMs ?? JITO_FIRST_ASK_MS);
+    let landedAt: number | undefined;
+    // Aviso de «el bundle entero está en un bloque» (una sola vez; nunca al retomar un bundle anterior)
+    let told = reused || !onLanded;
+    const tell = (at: number) => {
+      if (told) return;
+      told = true;
+      try {
+        onLanded!(at);
+      } catch {}
+    };
+    // El WebSocket despierta el bucle en cuanto el nodo ve la última tx del bundle; el sondeo es la red de seguridad.
+    const watch = this.watchSignature(stored.signatures[stored.signatures.length - 1], undefined, tell);
+    const out = (r: BundleSendResult): BundleSendResult => (r.status === "confirmed" && !reused ? { ...r, landedAt: watch.landedAt() ?? landedAt } : r);
+    try {
+      for (;;) {
+        // Mirada rápida: una sola petición con todas las firmas
+        const quick = slow ? null : await this.statuses(stored.signatures, false).catch(() => null);
+        if (quick?.some((q) => q !== "unknown")) landedAt ??= Date.now();
+        // todas las firmas en un bloque y ninguna con error (un bundle entra entero o no entra)
+        if (quick && quick.every((q) => q === "processed" || q === "confirmed")) tell(watch.landedAt() ?? landedAt ?? Date.now());
+        const landed = !!quick && quick.every((q) => q === "confirmed");
+        const decisive = landed || !!quick?.some((q) => q === "failed");
+        const last = Date.now() + every > until;
+        if (slow || decisive || last || Date.now() - lastFull >= fullEvery) {
+          const jitoDue = !decisive && Date.now() >= nextJito;
+          if (jitoDue) nextJito = Date.now() + JITO_STATUS_EVERY_MS;
+          const r = await this.settleBundleOnce(stored, reused, !jitoDue ? "skip" : slow ? "await" : "background", landed ? quick! : undefined);
+          lastFull = Date.now();
+          slow = false;
+          if (r.status !== "pending" || last) return out(r);
+        }
+        await watch.sleep(every);
+      }
+    } finally {
+      watch.stop();
     }
   }
 
   /** Una mirada a la cadena (y a Jito). No convierte un bundle_id ni un estado de Jito en éxito o en fracaso. */
-  private async settleBundleOnce(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean): Promise<BundleSendResult> {
-    const states = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
+  private lastInflight = new Map<string, "Pending" | "Landed" | "Failed" | "Invalid" | "unknown">();
+  private async settleBundleOnce(
+    stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string },
+    reused: boolean,
+    /** `await`: se espera la respuesta de Jito; `background`: se pide sin esperar (la lee la siguiente mirada) */
+    jito: "await" | "background" | "skip" = "await",
+    known?: ("processed" | "confirmed" | "failed" | "unknown")[],
+  ): Promise<BundleSendResult> {
+    // «processed» aún no cuenta: solo lo confirmado decide
+    const read = async () => (await this.statuses(stored.signatures, true).catch(() => stored.signatures.map(() => "unknown" as const))).map((x) => (x === "processed" ? "unknown" : x));
+    let states = known ? known.map((x) => (x === "processed" ? "unknown" : x)) : await read();
+    // Un bundle entra entero en un bloque. Si se ve «una sí y otra no», se vuelve a mirar antes de darlo por roto.
+    if (states.some((x) => x === "confirmed") && states.some((x) => x === "unknown")) {
+      await new Promise((ok) => setTimeout(ok, 400));
+      states = await read();
+    }
     const tip = BigInt(stored.tipLamports);
     const rows = stored.keys.map((k) => this.row(k));
     if (rows.every((r) => r?.status === "FAILED") && states.every((s) => s !== "confirmed")) {
@@ -427,15 +634,20 @@ export class SolanaSender implements TxSender {
       return { status: "partial", signatures: stored.signatures, ok, bundleId: stored.bundleId, simulated: false, message: "El bundle no aterrizó entero: alguna firma está en la cadena y otra no. No se da por bueno." };
     }
     const client = this.jito();
-    let inflight: "Pending" | "Landed" | "Failed" | "Invalid" | "unknown" = "unknown";
+    let inflight: "Pending" | "Landed" | "Failed" | "Invalid" | "unknown" = stored.bundleId ? (this.lastInflight.get(stored.bundleId) ?? "unknown") : "unknown";
     let inflightError: string | undefined;
-    if (stored.bundleId && client) {
+    if (stored.bundleId && client && jito === "await") {
       const got = await client.inflight(stored.bundleId);
       inflight = got.status;
       inflightError = got.error;
+      this.lastInflight.set(stored.bundleId, inflight);
+    } else if (stored.bundleId && client && jito === "background") {
+      // Lo que diga Jito solo se informa: no se espera su respuesta (ni su cupo de 1 petición/s)
+      const id = stored.bundleId;
+      void client.inflight(id).then((got) => this.lastInflight.set(id, got.status), () => {});
     }
     if (inflight === "Landed") {
-      const again = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
+      const again = await read();
       if (again.every((s) => s === "confirmed")) {
         stored.keys.forEach((key, i) => this.markConfirmed(key, stored.signatures[i], undefined, undefined, i === stored.keys.length - 1 ? tip : 0n));
         return { status: "confirmed", signatures: stored.signatures, bundleId: stored.bundleId, simulated: false, tipLamports: tip };
@@ -445,7 +657,7 @@ export class SolanaSender implements TxSender {
     const height = await this.pool.run((c) => c.getBlockHeight("confirmed")).catch(() => 0);
     if (height > stored.lastValidBlockHeight) {
       // Una última mirada: pudo aterrizar justo antes de caducar
-      const last = await Promise.all(stored.signatures.map((s) => this.statusOf(s).catch(() => "unknown" as const)));
+      const last = await read();
       if (last.some((s) => s !== "unknown")) return this.settleBundleOnce(stored, reused);
       stored.keys.forEach((key) => this.db().prepare("UPDATE tx SET status = 'EXPIRED', updated_at = ? WHERE idempotency_key = ? AND status = 'SENT'").run(Date.now(), key));
       const jitoSaid = stored.bundleId && inflight !== "unknown" ? ` Jito decía: ${inflight}.` : "";

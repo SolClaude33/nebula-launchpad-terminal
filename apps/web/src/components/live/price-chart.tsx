@@ -26,6 +26,12 @@ const FRAMES = [
   { id: "5m", sec: 300 },
 ] as const;
 type FrameId = (typeof FRAMES)[number]["id"];
+/** Por debajo de estas velas el gráfico se trata como «recién lanzado» (escala hasta ahora y ajuste al ancho). */
+const FRESH_BARS = 90;
+/** Posiciones mínimas de la escala en un token recién lanzado (velas cómodas de ver desde el primer trade). */
+const MIN_SLOTS = 40;
+/** El eje y la cruz en la hora local del equipo (lightweight-charts usa UTC por defecto). */
+const clock = (t: Time, seconds: boolean) => new Date((t as number) * 1000).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
 
 /** Velas del market cap a partir de los trades indexados: cada vela abre donde cerró la anterior. */
 function candlesOf(trades: Trade[], sec: number, toValue: (mcLamports: number) => number): Candle[] {
@@ -60,6 +66,14 @@ export function PriceChart() {
   const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const [frame, setFrame] = useState<FrameId>("15s");
+  const createdAt = useLive((s) => s.token?.createdAt ?? null);
+  const autoFrame = useRef(false);
+  useEffect(() => {
+    if (autoFrame.current || createdAt === null) return;
+    autoFrame.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- se elige una sola vez al conocer la edad del token
+    if (Date.now() - createdAt < 20 * 60_000) setFrame("5s");
+  }, [createdAt]);
   const [hover, setHover] = useState<Candle | null>(null);
   const trades = useLive((s) => s.trades);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
@@ -85,9 +99,9 @@ export function PriceChart() {
       layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--text-faint"), fontFamily: css("--font-geist-mono") || "monospace", fontSize: 11, attributionLogo: false },
       grid: { vertLines: { color: css("--grid-line") }, horzLines: { color: css("--grid-line") } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.08 } },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 6, barSpacing: 8 },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 4, barSpacing: 10, maxBarSpacing: 26, minBarSpacing: 2, tickMarkFormatter: (t: Time) => clock(t, false) },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: css("--border-strong"), labelBackgroundColor: css("--surface-3") }, horzLine: { color: css("--border-strong"), labelBackgroundColor: css("--surface-3") } },
-      localization: { priceFormatter: (p: number) => fmtRef.current(p), locale: "es-ES" },
+      localization: { priceFormatter: (p: number) => fmtRef.current(p), locale: "es-ES", timeFormatter: (t: Time) => clock(t, true) },
     });
     const s = c.addSeries(CandlestickSeries, {
       upColor: css("--buy"),
@@ -126,22 +140,45 @@ export function PriceChart() {
     };
   }, []);
 
-  // Datos: setData al cambiar de marco, update incremental en vivo
+  // Token recién lanzado (pocas velas): la escala llega hasta «ahora» con huecos en blanco y avanza cada segundo,
+  // así las velas salen en su momento real y el gráfico se ve vivo desde el primer trade.
+  const fresh = data.length > 0 && data.length < FRESH_BARS;
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    if (!fresh) return;
+    const t = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [fresh]);
+
+  // Datos: setData al cambiar de marco (o siempre si son pocas velas), update incremental en vivo
   useEffect(() => {
     const s = series.current;
     if (!s || data.length === 0) return;
     const toBar = (c: Candle) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close });
     const u = solUsd ? "usd" : "sol";
-    if (lastFrame.current !== frame || unit.current !== u || Math.abs(data.length - lastLen.current) > 1) {
+    if (fresh) {
+      const last = data[data.length - 1].time;
+      const nowSlot = Math.floor(nowSec / sec) * sec;
+      const gaps: { time: UTCTimestamp }[] = [];
+      let t = last + sec;
+      for (; t <= nowSlot && gaps.length < FRESH_BARS; t += sec) gaps.push({ time: t as UTCTimestamp });
+      // un mínimo de posiciones: las primeras velas empiezan a la izquierda y el gráfico se llena hacia la derecha
+      for (; data.length + gaps.length < MIN_SLOTS; t += sec) gaps.push({ time: t as UTCTimestamp });
+      s.setData([...data.map(toBar), ...gaps]);
+      // fitContent ignora los huecos: el rango visible se fija por posiciones (velas + huecos)
+      chart.current?.timeScale().setVisibleLogicalRange({ from: -2.5, to: data.length + gaps.length });
+      lastFrame.current = frame;
+      unit.current = u;
+    } else if (lastFrame.current !== frame || unit.current !== u || Math.abs(data.length - lastLen.current) > 1) {
       s.setData(data.map(toBar));
-      if (lastFrame.current !== frame) chart.current?.timeScale().scrollToRealTime();
+      if (lastFrame.current !== frame || lastLen.current < FRESH_BARS) chart.current?.timeScale().scrollToRealTime();
       lastFrame.current = frame;
       unit.current = u;
     } else {
       s.update(toBar(data[data.length - 1]));
     }
     lastLen.current = data.length;
-  }, [data, frame, solUsd]);
+  }, [data, frame, solUsd, fresh, nowSec, sec]);
 
   // Marcadores de operaciones propias
   useEffect(() => {

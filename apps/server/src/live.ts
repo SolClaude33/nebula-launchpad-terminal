@@ -57,6 +57,8 @@ type Watcher = {
   unsub: (() => void) | null;
   timer: NodeJS.Timeout;
   busy: boolean;
+  /** Se pidió un repaso mientras otro corría (kick): se repite al terminar, no se pierde. */
+  again: boolean;
   info: Swr<TokenInfo>;
   solUsd: Swr<{ usd: number; publishedAt: number } | null>;
   holders: { at: number; v: Awaited<ReturnType<Chain["reader"]["holders"]>> } | null;
@@ -93,7 +95,7 @@ export class Live {
     if (!w) {
       const timer = setInterval(() => void this.tick(mint), POLL_MS);
       timer.unref?.();
-      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, info: swr(), solUsd: swr(), holders: null, holdersView: swr(), position: swr(), error: null };
+      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, info: swr(), solUsd: swr(), holders: null, holdersView: swr(), position: swr(), error: null };
       this.watchers.set(mint, w);
       const ww = w;
       if (chain.reader.onLogs) {
@@ -107,6 +109,32 @@ export class Live {
     }
     w.lastAccess = Date.now();
     return w;
+  }
+
+  /** Arranca el vigilante sin esperar a que la interfaz lo pida (al lanzar: escucha desde antes de la creación). */
+  prewatch(mint: string) {
+    try {
+      this.watch(mint);
+    } catch {}
+  }
+
+  /**
+   * La creación o una compra propia acaban de confirmarse: estado del token y trades al momento, sin esperar al
+   * sondeo de 2 s. Se repite a los 0,5 s y 1,5 s porque el RPC puede tardar un poco en servir la transacción.
+   */
+  kick(mint: string) {
+    this.prewatch(mint);
+    const w = this.watchers.get(mint);
+    if (!w) return;
+    // sin valor aún (p. ej. una carga de antes de la creación que daría 404): se descarta la que esté en vuelo
+    if (w.info.v === undefined) invalidate(w.info);
+    else w.info.at = 0;
+    w.holders = null;
+    w.holdersView.at = 0;
+    w.position.at = 0;
+    void this.info(mint, w).catch(() => {});
+    void this.tick(mint);
+    for (const ms of [500, 1500]) setTimeout(() => void this.tick(mint), ms).unref?.();
   }
 
   stop(mint: string) {
@@ -123,7 +151,11 @@ export class Live {
 
   private async tick(mint: string) {
     const w = this.watchers.get(mint);
-    if (!w || w.busy) return;
+    if (!w) return;
+    if (w.busy) {
+      w.again = true;
+      return;
+    }
     if (Date.now() - w.lastAccess > IDLE_MS) return this.stop(mint);
     w.busy = true;
     try {
@@ -135,6 +167,10 @@ export class Live {
       w.error = (e as Error).message;
     } finally {
       w.busy = false;
+      if (w.again && this.watchers.get(mint) === w) {
+        w.again = false;
+        void this.tick(mint);
+      }
     }
   }
 
@@ -219,13 +255,15 @@ export class Live {
     ) as TradeRow[];
     const stats = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(CAST(lamports AS INTEGER)), 0) AS vol, MIN(ts) AS first FROM live_trade WHERE mint = ?").get(mint) as { n: number; vol: number; first: number | null };
     const own = new Map(this.wallets().map((x) => [x.address, x]));
-    const launch = db.prepare("SELECT config, created_at FROM launch WHERE mint = ? LIMIT 1").get(mint) as { config: string; created_at: number } | undefined;
-    const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string } }) : null;
+    const launch = db.prepare("SELECT id, config, created_at FROM launch WHERE mint = ? LIMIT 1").get(mint) as { id: string; config: string; created_at: number } | undefined;
+    const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
+    // Wallets del lanzamiento propio (dev, bundle y snipe): la interfaz las deja seleccionadas para operar ya
+    const launchWallets = cfg ? [...new Set([cfg.devWalletId, ...(cfg.bundle ?? []).map((b) => b.walletId), ...(cfg.holders ?? []).map((h) => h.walletId)].filter((x): x is string => !!x))] : [];
     const solUsd = await this.solUsd(w);
     return ser({
       info,
       // nombre: el del lanzamiento propio; si no, la extensión de metadatos en cadena
-      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first },
+      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, launchId: launch?.id ?? null },
       trades: rows.map((r) => ({ ...r, own: own.get(r.user) ? { id: own.get(r.user)!.id, label: own.get(r.user)!.label } : null })),
       cursor: rows.length ? rows[rows.length - 1].seq : after,
       stats: { trades: stats.n, volumeLamports: String(stats.vol) },

@@ -106,9 +106,16 @@ export class PinataStore implements MetadataStore {
     return this.upload(bytes, contentType, `nebula-${hash}.${EXT[contentType] ?? "bin"}`);
   }
 
+  /** CID de cada JSON ya subido en esta sesión (por su sha256): reintentar o relanzar el mismo borrador no lo resube. */
+  private jsonCids = new Map<string, string>();
   async putJson(obj: unknown) {
     const bytes = Buffer.from(JSON.stringify(obj));
-    return this.upload(bytes, "application/json", `nebula-meta-${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}.json`);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const known = this.jsonCids.get(hash);
+    if (known) return { cid: known, uri: `${this.gateway()}${known}` };
+    const r = await this.upload(bytes, "application/json", `nebula-meta-${hash.slice(0, 12)}.json`);
+    this.jsonCids.set(hash, r.cid);
+    return r;
   }
 
   mediaUri(cid: string) {

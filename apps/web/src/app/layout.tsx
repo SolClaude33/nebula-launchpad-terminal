@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono, Unbounded } from "next/font/google";
 import { readSessionToken } from "@/lib/server/session";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
+// Solo la marca (logotipo): un peso, subconjunto latino
+const brand = Unbounded({ variable: "--font-brand-face", subsets: ["latin"], weight: ["600"] });
 
 export const metadata: Metadata = {
   title: "Nébula",
@@ -21,7 +23,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="es"
       data-theme="dark"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${brand.variable} h-full antialiased`}
     >
       <head>
         <meta name="nebula-session" content={token} />

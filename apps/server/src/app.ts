@@ -214,9 +214,18 @@ export async function buildApp(opts: { profile: Profile; dataDir: string; token?
   if (!opts.clock) launches.startScheduler();
   live = new Live(getDb, chainManager, (m) => logger.info(m));
   launches.attachTrades((mint) => live!.tradesNow(mint));
+  launches.attachPrewatch(
+    (mint) => live!.prewatch(mint),
+    (mint) => live!.kick(mint),
+  );
   trading = new Trading(getDb, chainManager, vault, live, priority, (m) => logger.info(m));
   trading.pauseAllRunning();
   vault.onLock(() => trading?.pauseAllRunning());
+  // Ventas programadas de un lanzamiento: usan el mismo motor de órdenes. Nada pendiente sobrevive a un reinicio
+  // ni a un bloqueo (no se vende sin el operador delante).
+  launches.attachSeller({ create: (o) => trading!.create(o), view: (id) => trading!.view(id) }, async (mint) => (await live!.market(mint)).mcUsd);
+  launches.dropAllSells("La app se reinició. Una venta programada no se ejecuta sola tras un reinicio.");
+  vault.onLock(() => launches?.dropAllSells("La bóveda se bloqueó. Una venta programada no se ejecuta con la bóveda bloqueada."));
   rewards = new Rewards(getDb, chainManager, vault, priority, (m) => logger.info(m));
   rewards.pauseAllRunning();
   vault.onLock(() => rewards?.pauseAllRunning());

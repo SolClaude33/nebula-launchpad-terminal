@@ -29,13 +29,16 @@ test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el
   await page.locator('input[type="file"]').setInputFiles(PNG_FILE);
   await expect(page.getByText(/fallo simulado/)).toBeVisible();
   await expect(page.getByRole("button", { name: /Volver a subir/ })).toBeVisible();
-  // el resumen lista el motivo y el botón está deshabilitado
+  // en «Revisar y lanzar» la lista da el motivo y el botón está deshabilitado
+  await step(page, "Revisar y lanzar");
   await expect(page.getByText("La subida falló. Vuelve a subir.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Lanzar", exact: true })).toBeDisabled();
   await page.unroute("**/api/launches/media");
+  await step(page, "Metadatos");
   await page.getByRole("button", { name: /Volver a subir/ }).click();
-  await expect(page.getByText("La subida falló. Vuelve a subir.")).toBeHidden();
   await expect(page.getByText(/Subida/).first()).toBeVisible();
+  await step(page, "Revisar y lanzar");
+  await expect(page.getByText("La subida falló. Vuelve a subir.")).toBeHidden();
 });
 
 test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar desde Borradores sin perder nada", async ({ page }) => {
@@ -68,21 +71,22 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   await page.locator("#symbol").fill("CLOCK");
   await page.locator('input[type="file"]').setInputFiles(PNG_FILE);
   await expect(page.getByText(/Subida/).first()).toBeVisible();
-  await step(page, "Configuración");
-  await page.locator("#devWallet").selectOption(dev.id);
-  await page.locator("#devBuy").fill("0,05");
-  await page.getByRole("radio", { name: /Manual/ }).check({ force: true }); // el input es sr-only dentro de la tarjeta
   await page.locator("#feeAck input[type=checkbox]").check();
+  await step(page, "Modo");
+  await page.getByRole("radio", { name: /Manual/ }).click();
+  await step(page, "Wallets");
+  await page.getByRole("radiogroup", { name: `Papel de ${dev.label}` }).getByRole("radio", { name: "Dev", exact: true }).click();
+  await step(page, "Parámetros");
+  await page.locator("#devBuy").fill("0,05");
   await step(page, "Revisar y lanzar");
-  await page.getByRole("button", { name: "Simular" }).click();
-  await expect(page.getByText("Todo en verde. Ya puedes lanzar.")).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText("Listo para lanzar")).toBeVisible();
   await page.getByRole("button", { name: "Programar para más tarde" }).click();
   // la hora del campo es de minutos: el siguiente minuto con al menos 40 s de margen
   const at = new Date(Math.ceil((Date.now() + 40_000) / 60_000) * 60_000);
   const p = (n: number) => String(n).padStart(2, "0");
   await page.locator("#launch-at").fill(`${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}T${p(at.getHours())}:${p(at.getMinutes())}`);
   await page.getByRole("button", { name: "Programar", exact: true }).click();
-  await expect(page.getByText("Programado", { exact: true })).toBeVisible();
+  await expect(page.getByText("Programado", { exact: true })).toBeVisible({ timeout: 90_000 });
 
   // un segundo programado, por la API, que se cancela desde Lanzamientos > asistente
   const a = await unlockApi();

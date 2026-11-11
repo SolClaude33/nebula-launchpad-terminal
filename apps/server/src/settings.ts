@@ -22,6 +22,8 @@ export const SETTINGS_DEFAULTS: Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "
   slippageBuyPct: 15,
   slippageSellPct: 5,
   priorityFeeSol: 0.0001,
+  // Decisión de Nicol (2026-11-10): el snipe sale sin esperar la confirmación de la creación
+  snipeEarly: true,
   keyboardLayout: "qwerty",
   theme: "dark",
   ipfsGateway: "https://ipfs.io/ipfs/",

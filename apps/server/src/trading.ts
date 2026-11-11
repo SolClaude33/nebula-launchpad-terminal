@@ -44,7 +44,7 @@ export type OrderInput = z.infer<typeof OrderInput>;
  * reanuda (no entra en la lista de pausadas por su cuenta). `tokensEach`: venta de un número fijo de tokens
  * por wallet, recortado a su saldo.
  */
-export type InternalOrder = Omit<OrderInput, "source"> & { source: "ticket" | "instant" | "auto"; taskId?: string; tokensEach?: string; label?: string };
+export type InternalOrder = Omit<OrderInput, "source"> & { source: "ticket" | "instant" | "auto" | "launch"; taskId?: string; tokensEach?: string; label?: string };
 
 type ItemStatus = "PENDING" | "OK" | "FAILED" | "SKIPPED";
 type W = { id: string; label: string; address: string };
@@ -193,7 +193,7 @@ export class Trading {
       wallets.forEach((w, i) => ins.run(input.id, i, w.id, input.side === "buy" ? input.lamportsEach! : null));
     })();
     const sellDesc = "tokensEach" in input && input.tokensEach ? `${input.tokensEach} unidades por wallet` : `${input.pct} %`;
-    const via = input.source === "instant" ? "Instant Trade" : input.source === "auto" ? `automatización${"label" in input && input.label ? ` «${input.label}»` : ""}` : "ticket";
+    const via = input.source === "launch" ? `venta programada${"label" in input && input.label ? ` de ${input.label}` : ""}` : input.source === "instant" ? "Instant Trade" : input.source === "auto" ? `automatización${"label" in input && input.label ? ` «${input.label}»` : ""}` : "ticket";
     logActivity(db, `trade.${input.side}`, `${input.side === "buy" ? "Compra" : "Venta"} (${via}, ${input.mode === "parallel" ? "en paralelo" : "escalonada"}) en ${wallets.length} wallets · ${input.side === "buy" ? `${Number(input.lamportsEach) / 1e9} SOL por wallet` : sellDesc} · mint ${input.mint}`);
     void this.run(input.id);
     return this.view(input.id);

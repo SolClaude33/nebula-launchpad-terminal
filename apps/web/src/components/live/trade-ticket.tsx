@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Info, Loader2 } from "lucide-react";
 import { lamToSol, useLive } from "@/lib/live";
-import { runOrder, useTradeQuote, useWalletPicker, type Side } from "@/lib/trade";
+import { runOrder, useTradeQuote, type Side } from "@/lib/trade";
+import { WalletChecklist, usePickedWallets } from "./wallet-checklist";
 import { fmtSol } from "@/lib/format";
 
 const toLamports = (v: string) => {
@@ -13,7 +14,7 @@ const toLamports = (v: string) => {
 
 export function TradeTicket() {
   const [side, setSide] = useState<Side>("buy");
-  const { folders, scope, setScope, includeDev, setIncludeDev, hasDev, selected, pickedCount } = useWalletPicker("nebula.ticket.scope");
+  const { selected } = usePickedWallets();
   const venue = useLive((s) => s.info?.venue ?? "curve");
   const [amount, setAmount] = useState("0,1");
   const [pct, setPct] = useState(25);
@@ -32,7 +33,7 @@ export function TradeTicket() {
   const okCount = quote ? quote.items.filter((i) => i.ok).length : targets.length;
 
   const amountError = buy && lamports <= 0n ? "Indica un monto mayor que 0." : buy && max !== null && lamports > max ? `Supera el máximo por wallet (${fmtSol(lamToSol(max), 4)}).` : null;
-  const emptySel = targets.length === 0 ? (buy ? "No hay wallets en la selección." : "Ninguna wallet seleccionada tiene tokens.") : null;
+  const emptySel = targets.length === 0 ? (buy ? "Marca al menos una wallet en la lista." : "Ninguna wallet marcada tiene tokens.") : null;
   const migrating = venue === "migrating" ? "La curva está completa y la migración a PumpSwap aún no ha ocurrido." : null;
   const disabledReason = migrating ?? emptySel ?? amountError ?? slipError ?? (quote && okCount === 0 ? quote.items[0]?.reason ?? "Ninguna wallet puede operar." : null);
 
@@ -70,27 +71,7 @@ export function TradeTicket() {
         ))}
       </div>
 
-      <label className="mt-4 mb-1.5 block text-[12px] text-muted" htmlFor="ticket-scope">
-        Wallets
-      </label>
-      <div className="flex gap-2">
-        <select id="ticket-scope" value={scope} onChange={(e) => setScope(e.target.value)} className="field h-9 py-0">
-          <option value="all">Todas las wallets</option>
-          <option value="picked">Marcadas en «Mis wallets» ({pickedCount})</option>
-          {folders.map((f) => (
-            <option key={f.id} value={f.id}>
-              Carpeta · {f.name}
-            </option>
-          ))}
-        </select>
-        <span className="chip num h-9 shrink-0 rounded-[var(--radius-sm)] px-3">{targets.length} sel.</span>
-      </div>
-      {hasDev && (
-        <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px] text-muted">
-          <input type="checkbox" checked={includeDev} onChange={(e) => setIncludeDev(e.target.checked)} className="size-3.5 accent-[var(--accent-a)]" />
-          Incluir wallet dev {includeDev && <span className="chip h-5 border-warn/30 px-1.5 text-[10.5px] text-warn">incl. dev</span>}
-        </label>
-      )}
+      <WalletChecklist side={side} />
 
       {buy ? (
         <>
@@ -181,6 +162,7 @@ export function TradeTicket() {
       </button>
       <p id="ticket-reason" className="mt-2 min-h-4 text-center text-[11.5px] text-faint">
         {disabledReason ?? `Slippage ${slip.toLocaleString("es-ES")} %: se envía exactamente este valor.`}
+        {!disabledReason && targets.some((w) => w.role === "dev") && <span className="chip ml-1.5 h-5 border-warn/30 px-1.5 text-[10.5px] text-warn">incl. wallet dev</span>}
       </p>
     </section>
   );

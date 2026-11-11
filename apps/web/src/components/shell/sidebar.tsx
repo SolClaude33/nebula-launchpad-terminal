@@ -21,6 +21,7 @@ import { fmtLamports, useChain } from "@/lib/chain";
 import { api } from "@/lib/api";
 import { useVault } from "@/lib/vault";
 import type { WalletDto } from "@nebula/shared";
+import { NebulaMark, NebulaWordmark } from "@/components/brand";
 
 type Item = { label: string; href: string; icon: React.ComponentType<{ className?: string }>; ready?: boolean; match?: string };
 
@@ -55,7 +56,12 @@ const NAV: { group: string; items: Item[] }[] = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(false);
+  const [stored, setCollapsed] = useState(false);
+  // En el asistente de lanzamiento la barra arranca plegada: el asistente trae su propio raíl y necesita el ancho.
+  // Es solo para esa pantalla; la preferencia guardada no cambia salvo que se pulse el botón en otra página.
+  const wizard = pathname.startsWith("/launch/");
+  const [override, setOverride] = useState<{ path: string; collapsed: boolean } | null>(null);
+  const collapsed = override && override.path === pathname ? override.collapsed : wizard ? true : stored;
 
   useEffect(() => {
     // Preferencia guardada; sin preferencia, plegada por debajo de 1280 px
@@ -72,6 +78,7 @@ export function Sidebar() {
   }, [collapsed]);
 
   const toggle = () => {
+    if (wizard) return setOverride({ path: pathname, collapsed: !collapsed });
     setCollapsed((c) => {
       try {
         localStorage.setItem("nebula.sidebar", c ? "0" : "1");
@@ -86,13 +93,10 @@ export function Sidebar() {
       className="fixed inset-y-0 left-0 z-40 flex flex-col border-r border-line bg-[color-mix(in_oklab,var(--surface-1)_88%,transparent)] backdrop-blur-xl transition-[width] duration-200 ease-[var(--ease)]"
       style={{ width: "var(--sidebar-w)" }}
     >
-      <div className="flex h-14 items-center gap-2.5 px-4">
-        <span aria-hidden className="relative grid size-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-accent-a to-accent-b shadow-[0_0_18px_var(--glow)]">
-          <span className="size-2 rounded-full bg-white/90 shadow-[0_0_8px_white]" />
-          <span className="absolute inset-[5px] rounded-full border border-white/40" />
-        </span>
-        {!collapsed && <span className="font-display text-[22px] leading-none">Nébula</span>}
-      </div>
+      <Link href="/" aria-label={collapsed ? "Nébula · inicio" : undefined} title="Inicio" className={`flex h-14 items-center gap-2.5 ${collapsed ? "justify-center px-0" : "px-4"}`}>
+        <NebulaMark size={30} className="shrink-0 drop-shadow-[0_0_14px_rgba(124,92,255,0.4)]" />
+        {!collapsed && <NebulaWordmark className="text-[17px]" />}
+      </Link>
 
       <nav className="scroll-thin flex-1 overflow-y-auto px-2.5 pt-2">
         {NAV.map((g) => (
@@ -105,14 +109,14 @@ export function Sidebar() {
                 const Icon = it.icon;
                 const inner = (
                   <>
-                    {active && <span aria-hidden className="absolute top-1.5 bottom-1.5 left-0 w-[2px] rounded-full bg-gradient-to-b from-accent-a to-accent-b" />}
-                    <Icon className={`size-4 shrink-0 ${active ? "text-accent-b" : ""}`} />
+                    {active && <span aria-hidden className="absolute top-2 bottom-2 -left-2.5 w-[3px] rounded-r-full bg-gradient-to-b from-accent-b to-accent-a shadow-[0_0_10px_var(--accent-a)]" />}
+                    <Icon className={`size-4 shrink-0 ${active ? "text-accent" : ""}`} />
                     {!collapsed && <span className="flex-1 truncate">{it.label}</span>}
                     {!collapsed && !it.ready && <span className="telemetry text-[9.5px] text-faint/70">pronto</span>}
                   </>
                 );
                 const cls = `relative flex h-9 items-center gap-3 rounded-[var(--radius-sm)] px-2.5 text-[13.5px] transition-colors duration-150 ${
-                  active ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-2 hover:text-fg"
+                  active ? "bg-surface-2 text-fg shadow-[0_0_0_1px_var(--border)_inset]" : "text-muted hover:bg-surface-2/70 hover:text-fg"
                 } ${collapsed ? "justify-center" : ""}`;
                 return (
                   <li key={it.label}>

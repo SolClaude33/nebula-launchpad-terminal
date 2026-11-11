@@ -7,7 +7,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, Loader2, Orbit, TriangleAlert, Zap } from "lucide-react";
 import { api } from "@/lib/api";
 import { useChain } from "@/lib/chain";
-import { refreshLive, useLive, useLiveFeed } from "@/lib/live";
+import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
 import { toast } from "@/lib/toast";
 import { TokenHeader } from "@/components/live/token-header";
 import { ActivityTabs } from "@/components/live/activity-tabs";
@@ -15,6 +15,7 @@ import { TradeTicket } from "@/components/live/trade-ticket";
 import { PositionCard } from "@/components/live/position-card";
 import { InstantTrade } from "@/components/live/instant-trade";
 import { LaunchPending, LaunchStrip, useLaunchWatch } from "@/components/live/launch-strip";
+import { sellsLive } from "@/components/launch/launch-buys";
 
 const PriceChart = dynamic(() => import("@/components/live/price-chart").then((m) => m.PriceChart), {
   ssr: false,
@@ -26,13 +27,18 @@ const SPLIT_KEY = "nebula.live.split";
 export function Workspace() {
   const { address } = useParams<{ address: string }>();
   // Lanzamiento recién aprobado desde el asistente (?launch=<id>): solo se muestra, nunca se ejecuta desde aquí
-  const launchId = useSearchParams().get("launch");
+  const launchParam = useSearchParams().get("launch");
+  // Sin ?launch (p. ej. al volver al token más tarde): si el mint es de un lanzamiento propio se sigue su estado,
+  // para que unas ventas programadas pendientes estén siempre a la vista y se puedan cancelar.
+  const ownLaunchId = useLive((s) => (s.mint === address ? (s.token?.launchId ?? null) : null));
+  const launchId = launchParam ?? ownLaunchId;
   const { view: launchView, refresh: refreshLaunch } = useLaunchWatch(launchId);
-  const launchHere = !!launchId && (!launchView || launchView.mint === address);
+  const launchHere = !!launchParam && (!launchView || launchView.mint === address);
   // Mientras la creación no esté confirmada el mint no existe: sondear el Live solo daría 404 cada segundo
   // (solo con la vista ya cargada: si /launches/<id> no responde, el Live carga como siempre)
   const awaitingCreate = launchHere && !!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status);
-  useLiveFeed(address, !awaitingCreate);
+  useLiveFeed(address, !awaitingCreate, launchHere);
+  useDefaultPicks(address);
   const ready = useLive((s) => !!s.info && s.mint === address);
   const error = useLive((s) => s.error);
   const venue = useLive((s) => s.info?.venue);
@@ -91,7 +97,7 @@ export function Workspace() {
 
   return (
     <div className="flex h-[calc(100dvh-80px)] min-h-[640px] flex-col gap-3 p-3">
-      {launchHere && launchView && !launchClosed && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
+      {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
       {venue === "migrating" && <MigratingNotice mint={address} />}
       {error && <p role="status" className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn"><TriangleAlert className="size-3.5" aria-hidden /> Sin datos nuevos: {error.message} Se reintenta cada segundo.</p>}
       <TokenHeader mint={address} />

@@ -11,6 +11,8 @@ import { Field, SectionTitle } from "./ui";
 const IMG_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const VID_TYPES = ["video/mp4", "video/webm"];
 const token = () => document.querySelector('meta[name="nebula-session"]')?.getAttribute("content") ?? "";
+/** Último archivo elegido por borrador: «Volver a subir» funciona aunque se haya cambiado de paso (el componente se desmonta). */
+const lastPicked = new Map<string, File>();
 
 /** REQ-LAUNCH-002/003: el archivo va a la API local con progreso real; sin subida terminada no se puede lanzar. */
 function uploadFile(file: File, onProgress: (p: number) => void): Promise<string> {
@@ -44,7 +46,6 @@ export function StepToken() {
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
   const fileRef = useRef<HTMLInputElement>(null);
-  const lastFile = useRef<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
 
@@ -66,7 +67,7 @@ export function StepToken() {
     if (!isImg && !isVid) return setFileError("Formato no admitido. Usa JPG, PNG, GIF, WebP, MP4 o WebM.");
     if (isImg && f.size > 2 * 1024 * 1024) return setFileError("La imagen supera 2 MB.");
     if (isVid && f.size > 10 * 1024 * 1024) return setFileError("El vídeo supera 10 MB.");
-    lastFile.current = f;
+    lastPicked.set(d.draftId, f);
     const finish = (url: string) => {
       set({ image: { name: f.name, size: f.size, type: f.type, url } });
       void upload(f);
@@ -82,13 +83,11 @@ export function StepToken() {
 
   return (
     <div className="rise">
-      <SectionTitle index="Paso 1 de 4 · Token" title="Identidad del token" body="Nombre, símbolo, imagen y enlaces. La imagen y los metadatos se suben antes de poder lanzar." />
+      <SectionTitle index="Paso 1 de 5 · Metadatos" title="Identidad del token" body="Imagen, nombre, símbolo y enlaces. La imagen se sube al elegirla; los metadatos, al lanzar." />
 
-      <CloneBar />
-
-      <div className="grid grid-cols-[168px_minmax(0,1fr)] gap-5 xl:grid-cols-[220px_minmax(0,1fr)] xl:gap-6">
+      <div className="grid grid-cols-[132px_minmax(0,1fr)] gap-4">
         <div>
-          <p className="mb-1.5 text-[13px] font-medium">Imagen o vídeo</p>
+          <p className="mb-1.5 text-[13px] font-medium">Imagen</p>
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -104,9 +103,9 @@ export function StepToken() {
           >
             {d.image ? (
               !d.image.url ? (
-                <p className="flex size-full flex-col items-center justify-center gap-1 p-4 text-center text-[12px] text-muted">
-                  <span className="num text-fg">{d.image.name}</span>
-                  La vista previa no se guarda en el borrador; el archivo ya está subido.
+                <p className="flex size-full flex-col items-center justify-center gap-1 p-2 text-center text-[11px] text-muted">
+                  <span className="num truncate text-fg">{d.image.name}</span>
+                  Ya subida
                 </p>
               ) : d.image.type.startsWith("video") ? (
                 <video src={d.image.url} className="size-full object-cover" muted loop autoPlay playsInline />
@@ -115,78 +114,103 @@ export function StepToken() {
                 <img src={d.image.url} alt={`Vista previa de ${d.image.name}`} className="size-full object-cover" />
               )
             ) : (
-              <button onClick={() => fileRef.current?.click()} className="flex size-full flex-col items-center justify-center gap-2 p-4 text-center text-muted transition-colors hover:text-fg">
-                <ImagePlus className="size-7" aria-hidden />
-                <span className="text-[13px]">Arrastra o elige un archivo</span>
-                <span className="text-[11.5px] text-faint">JPG, PNG, GIF, WebP ≤ 2 MB · MP4, WebM ≤ 10 MB</span>
+              <button onClick={() => fileRef.current?.click()} className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center text-muted transition-colors hover:text-fg">
+                <ImagePlus className="size-6" aria-hidden />
+                <span className="text-[12.5px] font-medium">Subir</span>
+                <span className="text-[10.5px] text-faint">o arrastrar</span>
               </button>
             )}
             {d.image && up.status === "uploading" && (
-              <div className="absolute inset-x-0 bottom-0 bg-[color-mix(in_oklab,var(--bg)_70%,transparent)] p-3 backdrop-blur">
-                <div className="flex justify-between text-[11.5px]">
+              <div className="absolute inset-x-0 bottom-0 bg-[color-mix(in_oklab,var(--bg)_70%,transparent)] p-2 backdrop-blur">
+                <div className="flex justify-between text-[10.5px]">
                   <span>Subiendo…</span>
                   <span className="num">{Math.round(up.progress)} %</span>
                 </div>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface-3">
+                <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-3">
                   <div className="h-full bg-gradient-to-r from-accent-a to-accent-b transition-[width] duration-150" style={{ width: `${up.progress}%` }} />
                 </div>
               </div>
             )}
           </div>
           <input ref={fileRef} type="file" accept={[...IMG_TYPES, ...VID_TYPES].join(",")} className="sr-only" id="image" aria-label="Imagen o vídeo del token (JPG, PNG, GIF, WebP, MP4 o WebM)" onChange={(e) => onFile(e.target.files?.[0])} />
-          <div aria-live="polite" className="mt-2 space-y-2 text-[12px]">
+          <div aria-live="polite" className="mt-1.5 space-y-1.5 text-[11.5px]">
             {fileError && <p className="text-sell">{fileError}</p>}
             {up.status === "done" && (
-              <p className="flex items-center gap-1.5 text-buy">
-                <CloudUpload className="size-3.5" aria-hidden /> Subida · <span className="num truncate text-muted">{up.cid?.slice(0, 16)}…</span>
+              <p className="flex items-center gap-1 text-buy">
+                <CloudUpload className="size-3.5" aria-hidden /> Subida
               </p>
             )}
             {up.status === "error" && <p className="text-sell">{up.error}</p>}
-            {d.image && (
-              <div className="flex gap-1.5">
+            {d.image ? (
+              <div className="flex gap-1">
                 {(up.status === "error" || (up.status !== "done" && up.status !== "uploading")) && (
-                  <button onClick={() => (lastFile.current ? upload(lastFile.current) : fileRef.current?.click())} className="btn h-8 flex-1">
-                    <RotateCcw className="size-3.5" aria-hidden /> Volver a subir
+                  <button onClick={() => {
+                    const f = lastPicked.get(d.draftId);
+                    if (f) void upload(f);
+                    else fileRef.current?.click();
+                  }} className="btn h-7 flex-1 px-0 text-[11.5px]" aria-label="Volver a subir">
+                    <RotateCcw className="size-3.5" aria-hidden />
                   </button>
                 )}
-                <button onClick={() => fileRef.current?.click()} className="btn h-8 flex-1">
+                <button onClick={() => fileRef.current?.click()} className="btn h-7 flex-1 px-0 text-[11.5px]">
                   Cambiar
                 </button>
-                <button onClick={() => set({ image: undefined, upload: { status: "idle", progress: 0 } })} className="btn h-8 px-2.5" aria-label="Quitar archivo">
+                <button onClick={() => set({ image: undefined, upload: { status: "idle", progress: 0 } })} className="btn h-7 px-2" aria-label="Quitar archivo">
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
+            ) : (
+              <p className="text-[10.5px] leading-snug text-faint">JPG, PNG, GIF, WebP ≤ 2 MB · MP4, WebM ≤ 10 MB</p>
             )}
           </div>
         </div>
 
-        <div className="space-y-3">
-          <div className="grid grid-cols-[minmax(0,1fr)_130px] gap-3 xl:grid-cols-[minmax(0,1fr)_160px]">
-            <Field id="name" label="Nombre" error={fe.name} hint={`${d.name.length}/32`}>
-              <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} aria-describedby="name-msg" placeholder="Kepler" className="field h-10" />
-            </Field>
-            <Field id="symbol" label="Símbolo" error={fe.symbol} hint="A–Z y 0–9">
-              <div className="relative">
-                <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint">$</span>
-                <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} aria-describedby="symbol-msg" placeholder="KEPLER" className="field num h-10 pl-6 uppercase" />
-              </div>
-            </Field>
-          </div>
-          <Field id="description" label="Descripción" optional error={fe.description} hint={`${d.description.length}/500`}>
-            <textarea id="description" rows={4} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby="description-msg" placeholder="Qué es y por qué existe, en dos frases." className="field resize-none leading-relaxed" />
+        <div className="space-y-1">
+          <Field id="name" label="Nombre" error={fe.name} hint={`${d.name.length}/32`}>
+            <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} aria-describedby="name-msg" placeholder="Nombre del token" className="field h-10" />
           </Field>
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-            <Field id="x" label="X" optional error={fe.x}>
-              <input id="x" value={d.links.x} onChange={(e) => set({ links: { ...d.links, x: e.target.value.trim() } })} aria-invalid={!!fe.x} aria-describedby="x-msg" placeholder="https://x.com/…" className="field h-10" />
-            </Field>
-            <Field id="telegram" label="Telegram" optional error={fe.telegram}>
-              <input id="telegram" value={d.links.telegram} onChange={(e) => set({ links: { ...d.links, telegram: e.target.value.trim() } })} aria-invalid={!!fe.telegram} aria-describedby="telegram-msg" placeholder="https://t.me/…" className="field h-10" />
-            </Field>
-            <Field id="web" label="Web" optional error={fe.web}>
-              <input id="web" value={d.links.web} onChange={(e) => set({ links: { ...d.links, web: e.target.value.trim() } })} aria-invalid={!!fe.web} aria-describedby="web-msg" placeholder="https://…" className="field h-10" />
-            </Field>
-          </div>
+          <Field id="symbol" label="Símbolo" error={fe.symbol} hint="A–Z y 0–9">
+            <div className="relative">
+              <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint">$</span>
+              <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} aria-describedby="symbol-msg" placeholder="SYMBOL" className="field num h-10 pl-6 uppercase" />
+            </div>
+          </Field>
         </div>
+      </div>
+
+      <div className="mt-3">
+        <Field id="description" label="Descripción" optional error={fe.description} hint={`${d.description.length}/500`}>
+          <textarea id="description" rows={3} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby="description-msg" placeholder="Qué es y por qué existe, en dos frases." className="field resize-none leading-relaxed" />
+        </Field>
+      </div>
+
+      <div className="mt-1 space-y-2">
+        {(
+          [
+            ["web", "Web", "https://ejemplo.com", d.links.web],
+            ["x", "X", "https://x.com/usuario", d.links.x],
+            ["telegram", "Telegram", "https://t.me/usuario", d.links.telegram],
+          ] as const
+        ).map(([key, label, ph, value]) => (
+          <div key={key} className="grid grid-cols-[84px_minmax(0,1fr)] items-start gap-3">
+            <label htmlFor={key} className="pt-2.5 text-[12.5px] font-medium">
+              {label}
+              <span className="block text-[10.5px] font-normal text-faint">opcional</span>
+            </label>
+            <div>
+              <input id={key} value={value} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} aria-describedby={`${key}-msg`} placeholder={ph} className="field h-10" />
+              {fe[key] && (
+                <p id={`${key}-msg`} className="mt-1 text-[12px] text-sell">
+                  {fe[key]}
+                </p>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-6">
+        <CloneBar />
       </div>
     </div>
   );
@@ -224,7 +248,7 @@ function CloneBar() {
     setBusy(false);
   };
   return (
-    <div className="panel mb-6 p-3">
+    <div className="panel p-3">
       <form
         onSubmit={(e) => {
           e.preventDefault();

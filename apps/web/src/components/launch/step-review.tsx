@@ -1,132 +1,137 @@
 "use client";
 
-import { CheckCircle2, CircleDashed, FlaskConical, Loader2, Table2, XCircle } from "lucide-react";
-import { bundleAmounts, buysAfterCreate, delayTimeline, fmtMs, planAmounts, toLamports, useDraft } from "@/lib/draft";
-import { fingerprint, useLaunchRun } from "@/lib/launch-run";
+// Paso 5 · Revisar y lanzar: el token tal cual se verá (imagen incluida), el plan en una línea de tiempo de solo
+// lectura, lo que cuesta y el panel de un solo botón (sin dry-run aparte).
+import { ExternalLink, ImageOff, Pencil } from "lucide-react";
+import { bundleAmounts, buysAfterCreate, delayTimeline, fmtAfter, fmtMc, fmtMs, planAmounts, sellList, toLamports, useDraft } from "@/lib/draft";
 import { fmtLamports } from "@/lib/chain";
 import { SectionTitle } from "./ui";
 import { useLaunchData } from "./use-launch-data";
+import { LaunchTimeline } from "./launch-timeline";
+import { LaunchCostBreakdown, LaunchEstimates, LaunchPanel } from "./summary";
 
-export function StepReview({ goto }: { goto: (step: number) => void }) {
+const MODE = { quick: "Quick", pro: "Pro", manual: "Manual" } as const;
+
+function Edit({ onClick, what, label = "Editar" }: { onClick: () => void; what: string; label?: string }) {
+  return (
+    <button onClick={onClick} className="btn btn-ghost h-8 shrink-0 gap-1.5 px-2.5 text-[12px] text-accent-b" aria-label={`Editar ${what}`}>
+      <Pencil className="size-3" aria-hidden /> {label}
+    </button>
+  );
+}
+
+function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
+  return (
+    <div className="rounded-[var(--radius-md)] border border-line bg-surface-2/40 px-3.5 py-3">
+      <p className="telemetry">{label}</p>
+      <p className={`num mt-1 text-[17px] leading-tight font-medium ${tone ?? ""}`}>{value}</p>
+      {sub && <p className="mt-0.5 truncate text-[11.5px] text-muted">{sub}</p>}
+    </div>
+  );
+}
+
+export function StepReview({ goto }: { goto: (step: number, field?: string) => void }) {
   const d = useDraft((s) => s.draft);
   const { byId } = useLaunchData();
-  const view = useLaunchRun((s) => s.view);
-  const fp = useLaunchRun((s) => s.fp);
-  const busy = useLaunchRun((s) => s.busy);
-  const error = useLaunchRun((s) => s.error);
-  const runDry = useLaunchRun((s) => s.runDry);
-  const createAlt = useLaunchRun((s) => s.createAlt);
-  const pf = view?.preflight ?? null;
-  const launched = view && view.status !== "PREPARED" && view.status !== "FAILED";
-  const stale = !!pf && fp !== fingerprint(d) && !launched;
-  const holdersTotal = [...bundleAmounts(d), ...planAmounts(d)].reduce((a, l) => a + l, 0n);
-
-  const groups: { title: string; step: number; items: [string, string][] }[] = [
-    {
-      title: "Token",
-      step: 1,
-      items: [
-        ["Nombre", d.name || "—"],
-        ["Símbolo", d.symbol ? `$${d.symbol}` : "—"],
-        ["Imagen", d.upload.status === "done" ? "Subida" : "Pendiente"],
-        ["Enlaces", [d.links.x && "X", d.links.telegram && "Telegram", d.links.web && "Web"].filter(Boolean).join(" · ") || "Ninguno"],
-      ],
-    },
-    {
-      title: "Configuración",
-      step: 2,
-      items: [
-        ["Pad", `Pump.fun · ${d.mode === "classic" ? "Classic" : "Mayhem"}`],
-        ["Comisiones", d.feeMode === "creator" ? "Creator Fees" : "Holder Rewards"],
-        ["Wallet dev", byId.get(d.devWalletId)?.label ?? "—"],
-        ["Dev buy", fmtLamports(toLamports(d.devBuy), 3)],
-        ["Modo", d.launchMode === "quick" ? `Quick · ${d.bundle?.length ?? 0} bundle · ${d.plan.length} snipe` : d.launchMode === "pro" ? `Pro · ${d.bundle?.length ?? 0} bundle · ${d.plan.length} snipe · esperas ${fmtMs(delayTimeline(d).at(-1) ?? 0)}` : "Manual"],
-        ["Slippage", `${d.slippage} %`],
-      ],
-    },
-    {
-      title: "Financiación",
-      step: 3,
-      items: [
-        ["Compras holders", fmtLamports(holdersTotal, 3)],
-        ["Bundle / snipe", buysAfterCreate(d) ? `${d.bundle?.length ?? 0} / ${d.plan.length}` : "—"],
-        ["Transacciones", String(1 + (buysAfterCreate(d) ? (d.bundle?.length ?? 0) + d.plan.length : 0))],
-      ],
-    },
-  ];
+  const buys = buysAfterCreate(d);
+  const bundle = buys ? (d.bundle ?? []) : [];
+  const plan = buys ? d.plan : [];
+  const bTotal = bundleAmounts(d).reduce((a, l) => a + l, 0n);
+  const sTotal = planAmounts(d).reduce((a, l) => a + l, 0n);
+  const sells = sellList(d);
+  const sellTimes = sells.flatMap((s) => ("afterMs" in s && s.afterMs !== undefined ? [s.afterMs] : [])).sort((a, b) => a - b);
+  const sellMcs = sells.flatMap((s) => ("mcUsd" in s && s.mcUsd !== undefined ? [s.mcUsd] : [])).sort((a, b) => a - b);
+  const sellSub = [sellTimes.length ? (sellTimes.length === 1 ? `T+${fmtAfter(sellTimes[0])}` : `${sellTimes.length} de T+${fmtAfter(sellTimes[0])} a T+${fmtAfter(sellTimes.at(-1)!)}`) : "", sellMcs.length ? (sellMcs.length === 1 ? `a ${fmtMc(sellMcs[0])}` : `${sellMcs.length} de ${fmtMc(sellMcs[0])} a ${fmtMc(sellMcs.at(-1)!)}`) : ""].filter(Boolean).join(" · ");
+  const name = (id: string) => byId.get(id)?.label ?? "—";
+  const links = [
+    ["X", d.links.x],
+    ["Telegram", d.links.telegram],
+    ["Web", d.links.web],
+  ].filter(([, url]) => url) as [string, string][];
+  const video = d.image?.type.startsWith("video");
 
   return (
     <div className="rise">
-      <SectionTitle index="Paso 4 de 4 · Revisar y lanzar" title="Última comprobación" body="La creación con el dev buy se simula contra el RPC; las compras de holders se comprueban contra su saldo (aún no hay curva que simular). Un fallo bloquea el lanzamiento." />
-
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-        {groups.map((g) => (
-          <div key={g.title} className="panel p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <p className="telemetry">{g.title}</p>
-              <button onClick={() => goto(g.step)} className="text-[12px] text-accent-b hover:underline">
-                Editar
-              </button>
-            </div>
-            <dl className="space-y-1.5 text-[12.5px]">
-              {g.items.map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-3">
-                  <dt className="text-muted">{k}</dt>
-                  <dd className="num truncate text-right">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ))}
-      </div>
-
-      <section aria-labelledby="dry-title" className="panel reticle mt-5 overflow-hidden">
-        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
-          <FlaskConical className="size-4 text-accent-b" aria-hidden />
-          <h3 id="dry-title" className="text-[13.5px] font-medium">
-            Dry-run
-          </h3>
-          <span className="text-[12px] text-faint">nada se firma para enviar</span>
-          <button onClick={() => runDry(d)} disabled={busy !== null || !!launched} className="btn ml-auto h-8">
-            {busy === "dry" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
-            {!pf ? "Simular" : busy === "dry" ? "Simulando…" : "Volver a simular"}
-          </button>
-        </div>
-        <div aria-live="polite">
-          {error && <p className="border-b border-sell/25 bg-[var(--sell-soft)] px-4 py-2 text-[12.5px] text-sell">{error}</p>}
-          {!pf && !error && <p className="px-4 py-8 text-center text-[13px] text-muted">Aún no has simulado este lanzamiento.</p>}
-          {stale && <p className="border-b border-warn/25 bg-[var(--warn-soft)] px-4 py-2 text-[12.5px] text-warn">Has cambiado el borrador después de simular. Vuelve a simular.</p>}
-          <ul>
-            {pf?.checks.map((c, i) => (
-              <li key={i} className="row-in flex flex-wrap items-center gap-3 border-b border-line/50 px-4 py-2.5 text-[12.5px] last:border-0">
-                {c.ok ? <CheckCircle2 className="size-4 text-buy" aria-hidden /> : c.kind === "setup" ? <CircleDashed className="size-4 text-warn" aria-hidden /> : <XCircle className="size-4 text-sell" aria-hidden />}
-                <span className="sr-only">{c.ok ? "correcto" : "pendiente"}</span>
-                <span className="flex-1">{c.label}</span>
-                <span className="chip h-5 px-1.5 text-[10.5px]">{c.kind === "simulated" ? "simulada" : c.kind === "checked" ? "comprobada" : "preparación"}</span>
-                {c.units ? <span className="num text-faint">{c.units.toLocaleString("es-ES")} CU</span> : null}
-                {c.note && <span className="basis-full pl-7 text-faint">{c.note}</span>}
-                {c.reason && (
-                  <span className={`basis-full pl-7 ${c.kind === "setup" ? "text-warn" : "text-sell"}`}>
-                    {c.reason}{" "}
-                    {c.action === "create-alt" ? (
-                      <button onClick={() => createAlt(d.devWalletId, d)} disabled={busy !== null} className="btn ml-2 h-7 px-2.5 text-[12px]">
-                        {busy === "alt" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Table2 className="size-3.5" aria-hidden />}
-                        Crear la tabla ahora
-                      </button>
-                    ) : c.kind === "checked" ? (
-                      <button onClick={() => goto(3)} className="ml-1 text-accent-b underline-offset-2 hover:underline">
-                        Corregir
-                      </button>
-                    ) : null}
+      <SectionTitle index="Paso 5 de 5 · Revisar y lanzar" title="Todo a la vista" body="Así saldrá. Un clic en Lanzar comprueba saldos, metadatos y la creación, y lanza en el mismo paso. Si algo no cuadra no se envía nada y verás qué corregir." />
+      <div className="space-y-6">
+        {/* ── El token, como se verá, junto al botón de lanzar */}
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+          <section aria-labelledby="review-token" className="panel reticle p-5">
+            <div className="flex items-start gap-5">
+              <div className="relative grid size-[132px] shrink-0 place-items-center overflow-hidden rounded-[22px] border border-line-strong bg-surface-2">
+                {d.image?.url ? (
+                  video ? (
+                    <video src={d.image.url} className="size-full object-cover" muted loop autoPlay playsInline aria-label={`Vídeo de ${d.name || "el token"}`} />
+                  ) : (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={d.image.url} alt={`Imagen de ${d.name || "el token"}`} className="size-full object-cover" />
+                  )
+                ) : (
+                  <span className="flex flex-col items-center gap-1.5 px-3 text-center text-[11.5px] text-faint">
+                    <ImageOff className="size-6" aria-hidden />
+                    {d.image ? (d.upload.status === "done" ? "Subida. La vista previa no se guardó en este equipo." : d.image.name) : "Sin imagen"}
                   </span>
                 )}
-              </li>
-            ))}
-          </ul>
-          {pf?.ok && !stale && !launched && <p className="bg-[var(--buy-soft)] px-4 py-2 text-[12.5px] text-buy">Todo en verde. Ya puedes lanzar.</p>}
-          {pf && !pf.ok && !stale && <p className="bg-[var(--sell-soft)] px-4 py-2 text-[12.5px] text-sell">Hay comprobaciones pendientes. El lanzamiento queda bloqueado.</p>}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="telemetry">Tu token</p>
+                    <h2 id="review-token" className="font-display mt-1 truncate text-[26px] leading-tight">
+                      {d.name || <span className="text-faint">Sin nombre</span>}
+                    </h2>
+                    <p className="num mt-0.5 text-[14px] text-accent-b">${d.symbol || "—"}</p>
+                  </div>
+                  <Edit onClick={() => goto(1)} what="los metadatos" />
+                </div>
+                <p className={`mt-2.5 line-clamp-3 max-w-[60ch] text-[13px] leading-relaxed ${d.description ? "text-muted" : "text-faint"}`}>{d.description || "Sin descripción."}</p>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="chip h-6 text-[11px]">{d.mode === "classic" ? "Classic" : "Mayhem"}</span>
+                  <span className="chip h-6 text-[11px]">{d.feeMode === "creator" ? "Creator Fees" : "Holder Rewards"}</span>
+                  <span className={`chip h-6 text-[11px] ${d.upload.status === "done" ? "border-buy/30 text-buy" : "border-warn/35 text-warn"}`}>{d.upload.status === "done" ? "Imagen subida" : "Imagen pendiente"}</span>
+                  {links.map(([label, url]) => (
+                    <a key={label} href={url} target="_blank" rel="noreferrer noopener" className="chip h-6 gap-1 text-[11px] hover:text-fg" title={url}>
+                      {label} <ExternalLink className="size-3" aria-hidden />
+                    </a>
+                  ))}
+                  {links.length === 0 && <span className="text-[11.5px] text-faint">Sin enlaces</span>}
+                </div>
+              </div>
+            </div>
+          </section>
+          <LaunchPanel goto={goto} />
         </div>
-      </section>
+
+        {/* ── El plan */}
+        <section aria-labelledby="review-plan" className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="review-plan" className="text-[15px] font-semibold">
+              El plan
+            </h2>
+            <span className="chip h-6 border-accent-a/40 text-[11px] text-accent-a">Modo {MODE[d.launchMode]}</span>
+            <span className="chip h-6 text-[11px]">{buys && d.guardEnabled ? `Launch Guard · ${d.guardSol} SOL en ${d.guardSec} s` : "Sin Launch Guard"}</span>
+            <span className="chip h-6 text-[11px]">Slippage {d.slippage} %</span>
+            <span className="ml-auto flex gap-1">
+              <Edit onClick={() => goto(2)} what="el modo" label="Modo" />
+              <Edit onClick={() => goto(3)} what="las wallets" label="Wallets" />
+              <Edit onClick={() => goto(4)} what="los parámetros" label="Parámetros" />
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="Dev" value={fmtLamports(toLamports(d.devBuy), 3)} sub={d.devWalletId ? `${name(d.devWalletId)} · crea el token` : "Falta elegir la wallet dev"} tone="text-accent-a" />
+            <Stat label="Bundle" value={bundle.length ? fmtLamports(bTotal, 3) : "—"} sub={bundle.length ? `${bundle.length} wallet${bundle.length === 1 ? "" : "s"} · mismo bloque que la creación` : "Sin wallets"} tone={bundle.length ? "text-accent-b" : "text-faint"} />
+            <Stat label="Snipe" value={plan.length ? fmtLamports(sTotal, 3) : "—"} sub={plan.length ? `${plan.length} wallet${plan.length === 1 ? "" : "s"}${d.launchMode === "pro" ? ` · última en T+${fmtMs(delayTimeline(d).at(-1) ?? 0)}` : " · una tras otra"}` : d.launchMode === "manual" ? "Manual: solo el dev" : "Sin wallets"} tone={plan.length ? "text-buy" : "text-faint"} />
+            <Stat label="Ventas programadas" value={sells.length ? String(sells.length) : "—"} sub={sells.length ? sellSub : "Ninguna wallet vende sola"} tone={sells.length ? "text-sell" : "text-faint"} />
+          </div>
+          <LaunchTimeline readOnly />
+        </section>
+
+        {/* ── Lo que cuesta y lo que resulta */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <LaunchCostBreakdown />
+          <LaunchEstimates />
+        </div>
+      </div>
     </div>
   );
 }

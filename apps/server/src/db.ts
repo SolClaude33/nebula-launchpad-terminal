@@ -289,6 +289,26 @@ const MIGRATIONS: string[] = [
   -- Bundle de lanzamiento frente a snipe. Las filas anteriores son snipe (compras tras crear).
   ALTER TABLE launch_buy ADD COLUMN role TEXT NOT NULL DEFAULT 'snipe';
   `,
+  `
+  -- Ventas programadas del lanzamiento: una por wallet de bundle o de snipe (nunca la dev), a una hora fija contada
+  -- desde que la creación entra en un bloque. due_at se fija al confirmarse la creación.
+  CREATE TABLE launch_sell (
+    launch_id TEXT NOT NULL,
+    wallet_id TEXT NOT NULL,
+    after_ms INTEGER NOT NULL,
+    pct REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    due_at INTEGER,
+    order_id TEXT,
+    reason TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (launch_id, wallet_id)
+  );
+  `,
+  `
+  -- Venta programada por market cap: mc_usd es el objetivo en USD (NULL = por tiempo, con after_ms)
+  ALTER TABLE launch_sell ADD COLUMN mc_usd REAL;
+  `,
 ];
 
 export function openDb(dir: string): DB {

@@ -255,7 +255,8 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
   assertProfileRpc(opts.profile, opts.endpoints);
   const pool = new RpcPool(opts.endpoints, undefined, opts.limits);
   pool.start();
-  const sender = new SolanaSender(pool, opts.db, opts.sign, { computeUnitLimit: 400_000, priorityMicroLamports: opts.priorityMicroLamports, jito: opts.jito, fetch: opts.fetch });
+  // jitoFanout: cada compra o venta suelta sale también por hasta 3 regiones más de Jito con cupo libre
+  const sender = new SolanaSender(pool, opts.db, opts.sign, { computeUnitLimit: 400_000, priorityMicroLamports: opts.priorityMicroLamports, jito: opts.jito, fetch: opts.fetch, jitoFanout: 3 });
   let rentMin: bigint | null = null;
   let alt: AddressLookupTableAccount | null = null;
   let staticKeys: string[] | null = null;

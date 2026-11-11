@@ -4,17 +4,17 @@
 // mientras el token no existe, «Creando $SYM…»; después, una tira con el estado y cada compra.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Loader2, PauseCircle, Play, Rocket, TriangleAlert, X } from "lucide-react";
+import { Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, TriangleAlert, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { fmtMs } from "@/lib/draft";
 import type { LaunchView } from "@/lib/launch-run";
-import { LaunchBuys, buyState, useNow } from "@/components/launch/launch-buys";
+import { LaunchBuys, LaunchSells, buyState, sellState, sellsLive, useNow } from "@/components/launch/launch-buys";
 
 const ACTIVE = ["PREPARED", "CREATING", "CREATED", "BUYING"];
 const STATUS: Record<string, string> = { PREPARED: "Preparando", CREATING: "Creando el token", CREATED: "Token creado", BUYING: "Comprando", DONE: "Lanzado", FAILED: "Falló", PAUSED: "En pausa", CANCELLED: "Cancelado" };
 
-/** Sondea el lanzamiento mientras está en marcha (cada 700 ms) y se detiene al terminar. */
+/** Sondea el lanzamiento mientras está en marcha (200 ms hasta la creación, luego 700 ms) y se detiene al terminar. */
 export function useLaunchWatch(id: string | null) {
   const [view, setView] = useState<LaunchView | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -27,7 +27,10 @@ export function useLaunchWatch(id: string | null) {
         const v = await api<LaunchView>(`/launches/${encodeURIComponent(id)}`);
         if (!alive) return;
         setView(v);
-        if (ACTIVE.includes(v.status)) t = setTimeout(loop, 700);
+        // Hasta que la creación se confirma, cada 200 ms (lectura local de ~1 ms): el Live abre en cuanto existe el token.
+        // Con ventas programadas por salir se sigue mirando aunque el lanzamiento ya haya terminado.
+        if (ACTIVE.includes(v.status)) t = setTimeout(loop, v.createSignature ? 700 : 200);
+        else if (sellsLive(v)) t = setTimeout(loop, 700);
       } catch {
         if (alive) t = setTimeout(loop, 1500);
       }
@@ -39,6 +42,16 @@ export function useLaunchWatch(id: string | null) {
     };
   }, [id, nonce]);
   return { view, refresh: () => setNonce((n) => n + 1) };
+}
+
+async function cancelSells(id: string, refresh: () => void) {
+  try {
+    await api(`/launches/${encodeURIComponent(id)}/sells/cancel`, { method: "POST", body: {} });
+    toast({ tone: "info", title: "Ventas programadas canceladas", body: "Las que aún no habían salido ya no se ejecutan. Las wallets conservan sus tokens." });
+    refresh();
+  } catch (e) {
+    toast({ tone: "error", title: "No se pudieron cancelar", body: (e as ApiError).message });
+  }
 }
 
 async function resumeLaunch(id: string, refresh: () => void) {
@@ -64,6 +77,16 @@ export function LaunchPending({ view, refresh }: { view: LaunchView | null; refr
         <p className="mt-2 text-[13px] text-muted">
           {failed ? (view?.error ?? "No se creó ningún token.") : paused ? "Falta saber si la creación entró. Reanuda para comprobarlo en la cadena (nunca duplica)." : "Crear el token y el dev buy van en la misma transacción. El gráfico aparece aquí en cuanto se confirma."}
         </p>
+        {view && (view.sells ?? []).length > 0 && (
+          <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 px-3 pb-3">
+            <LaunchSells view={view} max="max-h-32" />
+            {(view.sells ?? []).some((s) => s.status === "PENDING") && (
+              <button onClick={() => cancelSells(view.id, refresh)} className="btn mt-3 h-8 gap-1.5 border-sell/40 px-2.5 text-[12px] text-sell">
+                <Ban className="size-3.5" aria-hidden /> Cancelar las ventas programadas
+              </button>
+            )}
+          </div>
+        )}
         <div className="mt-5 flex gap-2">
           {paused && view && (
             <button onClick={() => resumeLaunch(view.id, refresh)} className="btn h-9 px-3 text-[13px]">
@@ -82,9 +105,12 @@ export function LaunchPending({ view, refresh }: { view: LaunchView | null; refr
 /** Tira compacta sobre el Live con el estado del lanzamiento y sus compras; se despliega para ver detalles. */
 export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refresh: () => void; onClose: () => void }) {
   const [open, setOpen] = useState(false);
-  const active = ACTIVE.includes(view.status);
+  const selling = sellsLive(view);
+  const active = ACTIVE.includes(view.status) || selling;
   const now = useNow(active);
   const ok = view.buys.filter((b) => b.status === "OK").length;
+  const sells = view.sells ?? [];
+  const pendingSells = sells.filter((s) => s.status === "PENDING").length;
   return (
     <section aria-label="Lanzamiento en curso" className="panel shrink-0 px-3 py-2">
       <div className="flex items-center gap-3 text-[12.5px]">
@@ -104,7 +130,22 @@ export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refr
               </li>
             );
           })}
+          {sells.map((s) => {
+            const st = sellState(s, now);
+            return (
+              <li key={`sell-${s.walletId}`} className="chip h-6 shrink-0 gap-1.5 border-sell/30 px-2 text-[11px]" title={`${s.label ?? "Wallet"}: ${st.text}`}>
+                {st.icon}
+                <span className="max-w-[90px] truncate">{s.label ?? "—"}</span>
+                <span className={`num ${st.tone}`}>{st.short}</span>
+              </li>
+            );
+          })}
         </ul>
+        {pendingSells > 0 && (
+          <button onClick={() => cancelSells(view.id, refresh)} className="btn h-7 shrink-0 gap-1.5 border-sell/40 px-2.5 text-[12px] text-sell" title="Las ventas que aún no han salido dejan de ejecutarse">
+            <Ban className="size-3.5" aria-hidden /> Cancelar {pendingSells === 1 ? "la venta" : `${pendingSells} ventas`}
+          </button>
+        )}
         {view.status === "PAUSED" && (
           <button onClick={() => resumeLaunch(view.id, refresh)} className="btn h-7 shrink-0 px-2.5 text-[12px]">
             <Play className="size-3.5" aria-hidden /> Reanudar
@@ -124,6 +165,7 @@ export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refr
       {open && (
         <div className="mt-1 border-t border-line pt-1">
           <LaunchBuys view={view} max="max-h-40" />
+          <LaunchSells view={view} max="max-h-32" />
         </div>
       )}
     </section>

@@ -5,6 +5,9 @@
 import { create } from "zustand";
 import { api } from "@/lib/api";
 
+/** `sec` (segundos) es el formato anterior: se convierte a `ms` al cargar. */
+export type SellDraft = { on: boolean; by: "time" | "mc"; ms: string; mcK: string; pct: string; sec?: string };
+
 export type UploadState = { status: "idle" | "uploading" | "done" | "error"; progress: number; cid?: string; error?: string };
 export type SaveState = "unsaved" | "saving" | "saved" | "error";
 
@@ -38,6 +41,12 @@ export type Draft = {
   delaysMs: Record<string, string>;
   /** Monto «Por wallet»: SOL de cada wallet (por id); vacío = el monto fijo por defecto */
   amounts: Record<string, string>;
+  /**
+   * Venta programada de cada wallet de bundle o de snipe (por id), con UN disparador: por tiempo (`ms` desde la
+   * creación, T+0) o por market cap (`mcK`, miles de USD). `pct` es el porcentaje de su saldo. La dev nunca. Sin
+   * entrada o con `on` apagado, esa wallet no vende sola.
+   */
+  sells: Record<string, SellDraft>;
   /** Tras cargar un preset: lo que hay que revisar antes de lanzar (se resalta y se borra al tocarlo) */
   review: ("devWallet" | "feeAck" | "plan")[];
   /** REQ-LAUNCH-014: Launch Guard (solo modo Quick) */
@@ -71,6 +80,7 @@ export const emptyDraft = (): Draft => ({
   bundle: [],
   delaysMs: {},
   amounts: {},
+  sells: {},
   review: [],
   guardEnabled: false,
   guardSol: "1",
@@ -106,6 +116,73 @@ export function delayOf(d: Pick<Draft, "launchMode" | "delaysMs">, id: string): 
   return Number.isInteger(v) && v >= 0 && v <= MAX_DELAY_MS ? v : NaN;
 }
 
+/** Quick: separación orientativa entre compras (salen al confirmarse la anterior; ~1–2 slots). */
+export const QUICK_GAP_MS = 600;
+/** Una venta por tiempo va como pronto 1 s después de la compra de su wallet y como tarde 5 min tras la creación. */
+export const MIN_SELL_GAP_MS = 1_000;
+export const MAX_SELL_MS = 300_000;
+/** Una venta por market cap: objetivo entre 100 USD y 1.000 M USD (se escribe en miles: 50 = 50K USD). */
+export const MIN_SELL_MC_USD = 100;
+export const MAX_SELL_MC_USD = 1_000_000_000;
+export type SellPlan = { kind: "time"; afterMs: number; pct: number; minMs: number } | { kind: "mc"; mcUsd: number; pct: number; minMs: number };
+
+/** Momento (ms desde la creación) en que compra una wallet: el bundle en T+0; el snipe, a su hora. `null` si no compra. */
+export function buyAtMs(d: Draft, id: string): number | null {
+  if (!buysAfterCreate(d)) return null;
+  if ((d.bundle ?? []).includes(id)) return 0;
+  const i = d.plan.indexOf(id);
+  if (i < 0) return null;
+  return d.launchMode === "pro" ? delayTimeline(d)[i] : 0;
+}
+
+/**
+ * Venta programada de una wallet, ya en números: `null` si no vende sola; `afterMs` o `pct` en NaN si el texto no
+ * es válido. La hora mínima es 1 s después de su compra.
+ */
+export function sellOf(d: Draft, id: string): SellPlan | null {
+  const s = d.sells?.[id];
+  const at = buyAtMs(d, id);
+  if (!s?.on || at === null || id === d.devWalletId) return null;
+  const minMs = at + MIN_SELL_GAP_MS;
+  const p = num(s.pct);
+  const pct = p >= 1 && p <= 100 ? p : NaN;
+  if (s.by === "mc") {
+    const usd = num(s.mcK) * 1000;
+    return { kind: "mc", mcUsd: usd >= MIN_SELL_MC_USD && usd <= MAX_SELL_MC_USD ? Math.round(usd) : NaN, pct, minMs };
+  }
+  const raw = (s.ms ?? "").trim().replace(/\./g, "");
+  const ms = raw === "" ? NaN : Number(raw);
+  return { kind: "time", afterMs: Number.isInteger(ms) && ms >= minMs && ms <= MAX_SELL_MS ? ms : NaN, pct, minMs };
+}
+
+/** ¿La venta está completa y es válida? */
+export const sellOk = (s: SellPlan | null): s is SellPlan => !!s && !Number.isNaN(s.pct) && !Number.isNaN(s.kind === "time" ? s.afterMs : s.mcUsd);
+
+/** Ventas programadas válidas del borrador, en el orden bundle → snipe, como las espera el servidor. */
+export const sellList = (d: Draft) =>
+  [...(buysAfterCreate(d) ? (d.bundle ?? []) : []), ...(buysAfterCreate(d) ? d.plan : [])].flatMap((id) => {
+    const s = sellOf(d, id);
+    if (!sellOk(s)) return [];
+    return [s.kind === "time" ? { walletId: id, afterMs: s.afterMs, pct: s.pct } : { walletId: id, mcUsd: s.mcUsd, pct: s.pct }];
+  });
+
+/** Market cap en USD, compacto: $850 · $12,5K · $1,2M. */
+export const fmtMc = (usd: number) => {
+  const f = (v: number) => v.toLocaleString("es-ES", { maximumFractionDigits: v >= 100 ? 0 : 1 });
+  if (usd >= 1_000_000) return `$${f(usd / 1_000_000)}M`;
+  if (usd >= 1000) return `$${f(usd / 1000)}K`;
+  return `$${f(usd)}`;
+};
+
+/** Tiempo desde la creación, legible: 850 ms · 2,5 s · 1 min 30 s. */
+export const fmtAfter = (ms: number) => {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toLocaleString("es-ES", { maximumFractionDigits: 1 })} s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return s ? `${m} min ${s} s` : `${m} min`;
+};
+
 /** Milisegundos con separador de miles (1.500 ms). */
 export const fmtMs = (ms: number) => `${ms.toLocaleString("es-ES", { useGrouping: "always" } as Intl.NumberFormatOptions)} ms`;
 
@@ -136,7 +213,7 @@ export function bundleAmounts(d: Draft): bigint[] {
 }
 
 // ── Validación ─────────────────────────────────────────────────────
-export type Issue = { id: string; step: 1 | 2 | 3 | 4; field: string; message: string };
+export type Issue = { id: string; step: 1 | 2 | 3 | 4 | 5; field: string; message: string };
 
 const urlOk = (v: string, hosts?: string[]) => {
   if (!v) return true;
@@ -170,6 +247,15 @@ export function fieldErrors(d: Draft) {
   const slip = num(d.slippage);
   if (Number.isNaN(slip) || slip < 0.1 || slip > 50) e.slippage = "Entre 0,1 % y 50 %.";
   if (d.launchMode === "pro" && d.plan.some((id) => Number.isNaN(delayOf(d, id)))) e.delays = "Espera: milisegundos enteros entre 0 y 10.000 (10 s).";
+  if (buysAfterCreate(d)) {
+    const bad = [...(d.bundle ?? []), ...d.plan].map((id) => sellOf(d, id)).find((s) => s && !sellOk(s));
+    if (bad)
+      e.sells = Number.isNaN(bad.pct)
+        ? "Venta programada: el porcentaje va de 1 a 100."
+        : bad.kind === "mc"
+          ? "Venta por market cap: indica el objetivo en miles de USD (50 = 50K), entre 0,1K y 1.000.000K."
+          : `Venta por tiempo: milisegundos enteros, al menos 1.000 ms después de la compra de su wallet (desde ${fmtMs(bad.minMs)}) y como mucho ${fmtMs(MAX_SELL_MS)} (5 min).`;
+  }
   const bundle = d.bundle ?? [];
   const overlap = bundle.filter((id) => id === d.devWalletId || d.plan.includes(id));
   if (overlap.length) e.overlap = "Una wallet no puede estar en el bundle y en el snipe, ni ser la dev.";
@@ -194,6 +280,8 @@ export function fieldErrors(d: Draft) {
 
 /** Margen que necesita cada wallet además de su compra: fee de red + cuenta de token (estimado, el dry-run lo confirma). */
 export const HOLDER_BUFFER = 3_500_000n;
+/** Una venta programada es otra transacción de esa wallet: su fee tiene que quedar en saldo (estimado). */
+export const SELL_BUFFER = 200_000n;
 /** La wallet dev paga la creación: cuentas del mint y de la curva (estimado) + fees. */
 export const DEV_BUFFER = 30_000_000n;
 
@@ -208,15 +296,16 @@ export function issues(d: Draft, ctx: FundingCtx): Issue[] {
   else if (d.upload.status !== "done") out.push({ id: "upload", step: 1, field: "image", message: "Sube la imagen." });
   for (const [k, v] of Object.entries(fe)) {
     if (!v) continue;
-    out.push({ id: `fe-${k}`, step: ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 1 : k === "delays" || k === "amounts" || k === "overlap" || k === "bundle" ? 3 : 2, field: k, message: v });
+    const step = ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 1 : k.startsWith("guard") ? 2 : k === "overlap" || k === "bundle" ? 3 : 4;
+    out.push({ id: `fe-${k}`, step, field: k, message: v });
   }
-  if (!d.devWalletId) out.push({ id: "dev", step: 2, field: "devWallet", message: "Elige la wallet dev." });
-  if (!d.feeAck) out.push({ id: "feeAck", step: 2, field: "feeAck", message: "Confirma el destino de las comisiones (irreversible)." });
+  if (!d.devWalletId) out.push({ id: "dev", step: 3, field: "devWallet", message: "Elige la wallet dev." });
+  if (!d.feeAck) out.push({ id: "feeAck", step: 1, field: "feeAck", message: "Confirma el destino de las comisiones (irreversible)." });
   if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 3, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
   if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 3, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
   if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 3, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
   const short = fundingNeeds(d, ctx).filter((n) => n.short > 0n).length;
-  if (short > 0) out.push({ id: "funding", step: 3, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
+  if (short > 0) out.push({ id: "funding", step: 4, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
   return out;
 }
 
@@ -235,8 +324,10 @@ export function fundingNeeds(d: Draft, ctx: FundingCtx) {
   };
   if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + (bundle.length ? 0n : tip), true);
   const bTip = ctx.bundleTipLamports ?? tip;
-  bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? bTip : 0n), false));
-  planAmounts(d).forEach((l, i) => push(d.plan[i], l + HOLDER_BUFFER + tip, false));
+  // la wallet que además vende sola necesita la fee (y la propina) de esa venta
+  const sell = (id: string) => (sellOf(d, id) ? SELL_BUFFER + tip : 0n);
+  bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? bTip : 0n) + sell(bundle[i]), false));
+  planAmounts(d).forEach((l, i) => push(d.plan[i], l + HOLDER_BUFFER + tip + sell(d.plan[i]), false));
   return out;
 }
 
@@ -262,6 +353,7 @@ export function toConfig(d: Draft) {
     feeMode: d.feeMode,
     feeAck: d.feeAck,
     guard: buysAfterCreate(d) && d.guardEnabled ? { thresholdLamports: toLamports(d.guardSol).toString(), windowSec: Number(d.guardSec), whitelist: guardList(d) } : null,
+    sells: sellList(d),
   };
 }
 
@@ -289,8 +381,20 @@ const revive = (data: Partial<Draft>, id: string): Draft => {
   // Una subida en curso no sobrevive a un cierre
   const upload = data.upload?.status === "uploading" ? { status: "idle" as const, progress: 0 } : data.upload;
   const bundle = Array.isArray(data.bundle) ? data.bundle.filter((id) => typeof id === "string") : [];
-  return { ...emptyDraft(), ...data, draftId: id, bundle, upload: upload ?? { status: "idle", progress: 0 } };
+  return { ...emptyDraft(), ...data, draftId: id, bundle, sells: reviveSells(data.sells), upload: upload ?? { status: "idle", progress: 0 } };
 };
+
+/** Ventas guardadas (borrador o perfil) en el formato actual; las antiguas en segundos pasan a ms. */
+export function reviveSells(raw: unknown): Draft["sells"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Draft["sells"] = {};
+  for (const [id, v] of Object.entries(raw as Record<string, Partial<SellDraft>>)) {
+    if (!v || typeof v !== "object") continue;
+    const sec = num(String(v.sec ?? ""));
+    out[id] = { on: !!v.on, by: v.by === "mc" ? "mc" : "time", ms: v.ms ?? (Number.isNaN(sec) ? "30000" : String(Math.round(sec * 1000))), mcK: v.mcK ?? "50", pct: v.pct ?? "100" };
+  }
+  return out;
+}
 
 /** Lo que se guarda: la vista previa solo si es una imagen pequeña (un vídeo se vuelve a elegir). */
 const persistable = (d: Draft) => ({ ...d, image: d.image && d.image.url.length < 1_500_000 ? d.image : d.image ? { ...d.image, url: "" } : undefined });
@@ -339,7 +443,7 @@ export const useDraft = create<DraftStore>((set, get) => ({
       const touched = new Set<string>();
       if ("devWalletId" in p) touched.add("devWallet");
       if ("feeAck" in p) touched.add("feeAck");
-      if (["plan", "bundle", "delaysMs", "amounts", "amountMode", "fixedAmount", "rangeMin", "rangeMax"].some((k) => k in p)) touched.add("plan");
+      if (["plan", "bundle", "delaysMs", "amounts", "sells", "amountMode", "fixedAmount", "rangeMin", "rangeMax"].some((k) => k in p)) touched.add("plan");
       if (touched.size) next.review = next.review.filter((r) => !touched.has(r));
     }
     set({ draft: next, save: "unsaved" });

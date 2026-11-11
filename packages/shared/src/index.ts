@@ -101,6 +101,12 @@ export const SettingsDto = z.object({
   slippageBuyPct: z.number().min(0.1).max(50),
   slippageSellPct: z.number().min(0.1).max(50),
   priorityFeeSol: z.number().min(0).max(0.1),
+  /**
+   * Snipe anticipado (modo Pro, sin Launch Guard): las compras del snipe salen a su hora contada desde que la
+   * creación entra en un bloque, sin esperar a que esté confirmada (~0,3–0,5 s). Si ese bloque se descarta, la
+   * compra falla en la cadena y se paga su fee. Apagado: nada sale antes de la confirmación.
+   */
+  snipeEarly: z.boolean(),
   autoLockMin: z.number().int().min(0).max(240),
   keyboardLayout: z.enum(["qwerty", "azerty", "qwertz"]),
   theme: z.enum(["dark", "light"]),
