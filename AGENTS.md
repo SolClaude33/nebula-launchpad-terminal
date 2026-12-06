@@ -33,6 +33,7 @@ Nox (antes Nébula; el nombre visible vive en `apps/web/src/lib/brand.ts` y los 
 - `node scripts/js-budget.mjs`: presupuesto de JS, tras `pnpm build`.
 - `pnpm mainnet`: perfil mainnet.
 - Perfil `test`: `pnpm surfpool:install` (Surfpool 1.6.1 en `.tools/`, SHA-256 verificado) y luego `pnpm surfpool` (fork perezoso de mainnet en `127.0.0.1:8899`/`8900`, airdrop local).
+- Worktrees de Orca: `orca.yaml` copia `.tools/` desde la copia principal y ejecuta `pnpm install --frozen-lockfile` en cada worktree nuevo.
 
 ## Diseño «Cristal negro» (2026-11-11)
 - **Dirección:** Apple en modo negro para un terminal de operador (petición de Nicol: «tipo Apple pero en black mode», vanguardista). Negro puro; la profundidad sale de bloques de superficie y de rellenos translúcidos, nunca de sombras. Botones en cápsula, un solo azul para lo interactivo, colores de sistema para comprar, vender y avisar, tipografía apretada. Evitar: degradados decorativos, cuadrículas, mono en mayúsculas como estilo, más de un color de acento por pantalla. La distribución de las pantallas viene de la dirección anterior («Terminal», referencia bndl.me, capturas en `.design-refs/`, fuera de git): de bndl solo se toman patrones de interfaz, nunca funciones que disimulen wallets (warm-up, «no bundling», spam, vamp).
