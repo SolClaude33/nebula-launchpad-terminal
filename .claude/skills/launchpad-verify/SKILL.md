@@ -35,7 +35,8 @@ En la raíz del worktree, en este orden, anotando el resultado de cada uno:
 `pnpm test:e2e` ya usa el perfil `test` y una carpeta temporal (`scripts/e2e.mjs`). Con Surfpool recién arrancado la primera petición puede pasar de 20 s y tumbar `03-launch`, así que:
 
 1. Arranca Surfpool en una terminal aparte (`pnpm surfpool`) y espera a que `getHealth` responda en 127.0.0.1:8899.
-2. Lanza la suite completa (`pnpm test:e2e`) o, para un cambio acotado, solo los specs afectados (`pnpm test:e2e e2e/03-launch.spec.ts`).
+2. Lanza la suite completa (`pnpm test:e2e`) o, para un cambio acotado, solo los specs afectados **precedidos de `01-first-run`**, que es el que crea la bóveda de prueba (el lanzador vacía los datos en cada ejecución): `pnpm test:e2e e2e/01-first-run.spec.ts e2e/03-launch.spec.ts`.
+3. Si `03-launch` cae en E2E-06 por `Timeout 20000ms` en `POST /launches/alt`, es el arranque en frío de Surfpool: repite `01` + `03` con Surfpool ya caliente antes de darlo por fallo real.
 
 ## 4. Capturas en el navegador de Orca
 
