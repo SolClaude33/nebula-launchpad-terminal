@@ -63,7 +63,8 @@ export const LaunchConfig = z.object({
     .nullable()
     .default(null),
   /**
-   * Ventas programadas: como mucho una por wallet de bundle o de snipe (nunca la dev), con UN disparador:
+   * Ventas programadas: como mucho una por wallet —de bundle, de snipe o la dev (desde el 2026-11-12, a petición de
+   * Nicol; la dev compra en T+0 con la creación)—, con UN disparador:
    * - `afterMs`: hora fija en ms desde que la creación entra en un bloque (el mismo T+0 que las compras). Si a su
    *   hora el lanzamiento está en pausa o la bóveda bloqueada, se omite: nunca se ejecuta con retraso.
    * - `mcUsd`: cuando el market cap del token llega a ese valor en USD (o lo supera). Sigue armada hasta 24 h.
@@ -80,7 +81,8 @@ export const LaunchConfig = z.object({
         })
         .refine((x) => (x.afterMs === undefined) !== (x.mcUsd === undefined), "Cada venta programada lleva un disparador: tiempo (afterMs) o market cap (mcUsd), no los dos."),
     )
-    .max(44)
+    // 40 de snipe + 4 de bundle + la dev
+    .max(45)
     .default([]),
 }).superRefine((c, ctx) => {
   const msg = launchRoleError(c) ?? launchSellError(c);
@@ -88,21 +90,23 @@ export const LaunchConfig = z.object({
 });
 export type LaunchConfig = z.infer<typeof LaunchConfig>;
 
-/** Una venta programada: de una wallet del bundle o del snipe, una sola por wallet y después de su compra. */
-export function launchSellError(c: { mode: LaunchConfig["mode"]; devWalletId: string; holders: { walletId: string; delayMs?: number }[]; bundle?: { walletId: string }[]; sells?: { walletId: string; afterMs?: number; mcUsd?: number }[] }): string | null {
+/**
+ * Una venta programada: de la wallet dev, del bundle o del snipe, una sola por wallet y después de su compra. En
+ * Manual la única wallet es la dev, así que solo ella puede llevar una.
+ */
+export function launchSellError(c: { mode: LaunchConfig["mode"]; devWalletId: string; devBuyLamports?: string; holders: { walletId: string; delayMs?: number }[]; bundle?: { walletId: string }[]; sells?: { walletId: string; afterMs?: number; mcUsd?: number }[] }): string | null {
   const sells = c.sells ?? [];
   if (!sells.length) return null;
-  if (c.mode === "manual") return "El modo Manual no admite ventas programadas.";
   const ids = sells.map((x) => x.walletId);
   if (new Set(ids).size !== ids.length) return "Cada wallet admite una sola venta programada.";
-  if (ids.includes(c.devWalletId)) return "La wallet dev no admite ventas programadas: solo se vende a mano.";
-  // Momento de la compra de cada wallet: el bundle en T+0; el snipe, sus esperas acumuladas (solo en Pro)
-  const buyAt = new Map<string, number>((c.bundle ?? []).map((b) => [b.walletId, 0]));
+  if (ids.includes(c.devWalletId) && c.devBuyLamports !== undefined && BigInt(c.devBuyLamports) <= 0n) return "La wallet dev no compra nada (dev buy 0): no tiene nada que vender.";
+  // Momento de la compra de cada wallet: la dev y el bundle en T+0; el snipe, sus esperas acumuladas (solo en Pro)
+  const buyAt = new Map<string, number>([[c.devWalletId, 0], ...(c.mode === "manual" ? [] : (c.bundle ?? []).map((b): [string, number] => [b.walletId, 0]))]);
   let acc = 0;
-  for (const h of c.holders) buyAt.set(h.walletId, (acc += c.mode === "pro" ? (h.delayMs ?? 0) : 0));
+  if (c.mode !== "manual") for (const h of c.holders) buyAt.set(h.walletId, (acc += c.mode === "pro" ? (h.delayMs ?? 0) : 0));
   for (const x of sells) {
     const at = buyAt.get(x.walletId);
-    if (at === undefined) return "Una venta programada es de una wallet que no está en el bundle ni en el snipe.";
+    if (at === undefined) return c.mode === "manual" ? "En Manual solo compra la wallet dev: es la única que puede llevar una venta programada." : "Una venta programada es de una wallet que no es la dev ni está en el bundle ni en el snipe.";
     if (x.afterMs !== undefined && x.afterMs < at + MIN_SELL_AFTER_MS) return `Una venta por tiempo tiene que ir al menos ${MIN_SELL_AFTER_MS.toLocaleString("es-ES")} ms después de la compra de su wallet.`;
   }
   return null;
@@ -209,8 +213,9 @@ export class Launches {
   private marks = new Map<string, Promise<void>>();
 
   // ── Ventas programadas ──────────────────────────────────────────────
-  // Cada wallet de bundle o de snipe puede llevar UNA venta a una hora fija desde que la creación entra en un bloque.
-  // Reglas: la dev nunca; solo se dispara con el lanzamiento en marcha o terminado y la bóveda abierta; si a su hora
+  // Cada wallet (dev, bundle o snipe) puede llevar UNA venta, por tiempo desde que la creación entra en un bloque o por
+  // market cap. La de la dev solo existe si el operador la programa (nunca por defecto); su compra es el dev buy, que
+  // va en la creación. Reglas: solo se dispara con el lanzamiento en marcha o terminado y la bóveda abierta; si a su hora
   // el lanzamiento está en pausa, la bóveda bloqueada o la app se reinició, la venta se omite (no hay ventas con
   // retraso ni acumuladas); se pueden cancelar todas mientras estén pendientes.
   private seller: { create: (o: { id: string; mint: string; side: "sell"; walletIds: string[]; pct: number; slippagePct: number; mode: "parallel"; source: "launch"; label: string }) => Promise<unknown>; view: (id: string) => { items: { status: string; result: string | null; signature: string | null; reason: string | null }[] } } | null = null;
@@ -271,8 +276,9 @@ export class Launches {
         else if (!["CREATED", "BUYING", "DONE"].includes(r.launch_status)) skip(`El lanzamiento estaba ${r.launch_status === "PAUSED" ? "en pausa" : "parado"} a su hora. Pausar nunca vende.`);
         else if (!byMc && now - r.due_at > SELL_LATE_MS) skip(r.buy_status === "PENDING" ? "La compra de esta wallet no se confirmó a tiempo." : "Se pasó su hora (más de 10 s). Una venta programada no se ejecuta con retraso.");
         else if (byMc && now - r.due_at > MC_SELL_MAX_MS) skip("Caducó: el market cap no llegó al objetivo en 24 h.");
-        else if (r.buy_status === "PENDING") continue;
-        else if (r.buy_status !== "OK") skip("La compra de esta wallet no entró: no hay nada que vender.");
+        // la dev no tiene fila de compra: su compra es el dev buy, dentro de la creación (ya confirmada en estos estados)
+        else if (r.wallet_id === (JSON.parse(r.config) as Stored).devWalletId ? false : r.buy_status === "PENDING") continue;
+        else if (r.wallet_id !== (JSON.parse(r.config) as Stored).devWalletId && r.buy_status !== "OK") skip("La compra de esta wallet no entró: no hay nada que vender.");
         else if (!this.seller) skip("El motor de órdenes no está disponible.");
         // por market cap: espera armada hasta que el market cap llegue al objetivo (sin precio vigente, no dispara)
         else if (byMc && !((mcs.get(r.mint) ?? null) !== null && mcs.get(r.mint)! >= r.mc_usd!)) continue;
@@ -324,8 +330,11 @@ export class Launches {
     const raw = db.prepare("SELECT s.wallet_id AS walletId, w.label, s.after_ms AS afterMs, s.mc_usd AS mcUsd, s.pct, s.status, s.due_at AS dueAt, s.order_id AS orderId, s.reason FROM launch_sell s LEFT JOIN wallet w ON w.id = s.wallet_id WHERE s.launch_id = ? ORDER BY s.mc_usd IS NOT NULL, s.after_ms, s.mc_usd, s.rowid").all(id) as { walletId: string; label: string | null; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; orderId: string | null; reason: string | null }[];
     // por market cap no hay hora: `afterMs` y `dueAt` van a null
     const rows = raw.map((r) => (r.mcUsd !== null ? { ...r, afterMs: null, dueAt: null } : r));
+    const row = raw.length ? this.row(id) : undefined;
+    const cfg = row ? (JSON.parse(row.config) as Stored) : null;
+    const roleOf = (walletId: string): "dev" | "bundle" | "snipe" => (walletId === cfg?.devWalletId ? "dev" : (cfg?.bundle ?? []).some((b) => b.walletId === walletId) ? "bundle" : "snipe");
     return rows.map((r) => {
-      let out = { ...r, signature: null as string | null, lamportsOut: null as string | null };
+      let out = { ...r, role: roleOf(r.walletId), signature: null as string | null, lamportsOut: null as string | null };
       if (r.status === "SENT" && r.orderId && this.seller) {
         try {
           const it = this.seller.view(r.orderId).items[0];
@@ -451,6 +460,38 @@ export class Launches {
 
   /** Borradores con «comprobar y lanzar» en curso: un doble clic nunca prepara ni lanza dos veces. */
   private launching = new Set<string>();
+
+  /**
+   * El mint de un borrador, decidido ANTES de comprobar nada: el asistente lo pide al llegar a «Revisar» para abrir el
+   * Live del token en el mismo clic de «Lanzar», sin esperar a la comprobación. Mismo orden de siempre: el vanity ligado
+   * al borrador mientras la creación no se haya enviado nunca; si no, el del lanzamiento ya preparado; si no, el
+   * reservado (kv `launchMint:<borrador>`); y si no hay ninguno se genera, se sella en la bóveda y queda reservado.
+   */
+  private minting = new Map<string, Promise<string>>();
+  private mintFor(draftId: string): Promise<string> {
+    const busy = this.minting.get(draftId);
+    if (busy) return busy;
+    const job = (async () => {
+      const db = this.db();
+      const existing = this.row(draftId);
+      const vanity = (JSON.parse(kvGet(db, `vanityMint:${draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
+      const neverSent = !db.prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(`launch:${draftId}:create`) && (!existing || existing.status === "PREPARED");
+      if (vanity && neverSent) return vanity;
+      if (existing?.mint) return existing.mint;
+      const kept = kvGet(db, `launchMint:${draftId}`);
+      if (kept) return kept;
+      const mint = await this.vault.createMintKey();
+      kvSet(db, `launchMint:${draftId}`, mint);
+      return mint;
+    })().finally(() => this.minting.delete(draftId));
+    this.minting.set(draftId, job);
+    return job;
+  }
+  /** Reserva (o devuelve) el mint del borrador. No prepara ni envía nada. */
+  async reserveMint(draftId: string) {
+    if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
+    return { mint: await this.mintFor(draftId) };
+  }
 
   /**
    * Un solo paso: comprueba (saldos, metadatos, simulación de la creación) y, si todo está en verde, lanza.
@@ -634,9 +675,7 @@ export class Launches {
 
     // Mint: se genera una sola vez por borrador y se sella antes de enviar nada (REQ-LAUNCH-006). Un mint vanity
     // ligado al borrador (vanity.ts) manda mientras la creación no se haya enviado nunca.
-    const vanity = (JSON.parse(kvGet(this.db(), `vanityMint:${cfg.draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
-    const neverSent = !this.db().prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(`launch:${cfg.draftId}:create`) && (!existing || existing.status === "PREPARED");
-    const mint = vanity && neverSent ? vanity : (existing?.mint ?? (await this.vault.createMintKey()));
+    const mint = await this.mintFor(cfg.draftId);
     // URI pública de la imagen ya subida: local en pruebas, pasarela + CID en mainnet
     const image = this.store.mediaUri(cfg.imageCid);
     const spenders = [
@@ -658,12 +697,12 @@ export class Launches {
     const checks: Check[] = [];
     // create_v2 + dev buy con una URI normal no cabe en 1.232 bytes sin la tabla de direcciones
     if (!alt.ready) {
-      checks.push({ label: "Tabla de direcciones de Nébula (una sola vez)", kind: "setup", ok: false, action: "create-alt", reason: `Falta crearla. Cuesta ~${(Number(alt.rentLamports) / 1e9).toFixed(4)} SOL de rent y la paga la wallet dev; se recupera cerrándola en Ajustes cuando ya no vayas a lanzar más.` });
+      checks.push({ label: "Tabla de direcciones propia (una sola vez)", kind: "setup", ok: false, action: "create-alt", reason: `Falta crearla. Cuesta ~${(Number(alt.rentLamports) / 1e9).toFixed(4)} SOL de rent y la paga la wallet dev; se recupera cerrándola en Ajustes cuando ya no vayas a lanzar más.` });
     }
     const tx = await timed("armar", chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" }));
     const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
     // Con compras en el bundle la propina única va en la última de esas compras, no en la creación.
-    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, simulateOnly: true, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
+    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
     const wantTip = this.chain.tipFor("create");
     const tipNote = bundle.length
       ? undefined
@@ -703,6 +742,11 @@ export class Launches {
         const name = h.role === "bundle" ? "Bundle" : "Snipe";
         checks.push(have >= need ? { label: `${name} · ${h.w.label}`, kind: "checked", ok: true } : { label: `${name} · ${h.w.label}`, kind: "checked", ok: false, reason: `Saldo insuficiente: tiene ${(Number(have) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (compra + fees${paysTip ? " + propina Jito" : ""} + cuenta de token)` });
       }
+    }
+    // La venta programada de la dev es otra transacción suya: tras la creación tiene que quedarle su fee (y propina)
+    if ((cfg.sells ?? []).some((x) => x.walletId === cfg.devWalletId) && sim.status === "simulated" && sim.postLamports !== undefined && sim.postLamports > 0n) {
+      const need = txFee(1, 400_000, this.priority()) + this.chain.tipFor("sell");
+      checks.push(sim.postLamports >= need ? { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: true } : { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: false, reason: `Saldo insuficiente: tras crear el token le quedarían ${(Number(sim.postLamports) / 1e9).toFixed(6)} SOL y la venta programada necesita ${(Number(need) / 1e9).toFixed(6)} (fee${this.chain.tipFor("sell") > 0n ? " + propina Jito" : ""}).` });
     }
     if (cfg.sells?.length) {
       const times = cfg.sells.flatMap((x) => (x.afterMs !== undefined ? [x.afterMs] : []));

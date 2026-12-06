@@ -33,7 +33,49 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     expect(c.json.image.preview).toMatch(/^data:image\/png;base64,/);
     expect((ctx.db().prepare("SELECT COUNT(*) AS n FROM launch").get() as { n: number }).n).toBe(launchesBefore);
     expect((await call("POST", "/api/launches/clone", { mint: "no-es-una-direccion" })).status).toBe(400);
+
+    // El Live pide la imagen del token a la API local (la web no carga imágenes de otros orígenes)
+    const img = await app.inject({ method: "GET", url: `/api/live/${mint}/image`, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token } });
+    expect(img.statusCode).toBe(200);
+    expect(img.headers["content-type"]).toBe("image/png");
+    expect(img.headers["x-content-type-options"]).toBe("nosniff");
+    expect(img.rawPayload.equals(Buffer.from(PNG, "base64"))).toBe(true);
     await app.close();
+  });
+
+  it("la imagen del Live: tipo por la firma del archivo, sin subir nada, y 404 si no es una imagen", async () => {
+    const fakeFor = (image: Buffer) =>
+      (async (u: URL) => (u.pathname.endsWith("meta.json") ? new Response(JSON.stringify({ name: "X", symbol: "X", image: "https://8.8.8.8/pic" }), { status: 200 }) : new Response(new Uint8Array(image), { status: 200, headers: { "content-type": "image/png" } }))) as unknown as typeof fetch;
+    let uploads = 0;
+    const store = { putMedia: async () => (uploads++, { cid: "c", uri: "u", size: 0, type: "image/png" }) };
+    const chain = { get: () => ({ reader: { tokenMetadata: async () => ({ name: "X", symbol: "X", uri: "https://8.8.8.8/meta.json" }) } }) };
+    const db = { prepare: () => ({ get: () => undefined }) };
+    const ok = new Cloner(() => db as never, chain as never, store as never, () => "https://8.8.8.8/ipfs/", fakeFor(Buffer.from(PNG, "base64")), []);
+    expect(await ok.image("FRTdwerLprNJMEu9Wr1YtMJHeJhxtRokgW8o454Hpump")).toMatchObject({ contentType: "image/png" });
+    // un HTML servido como «image/png» no pasa: el tipo se lee de los bytes
+    const bad = new Cloner(() => db as never, chain as never, store as never, () => "https://8.8.8.8/ipfs/", fakeFor(Buffer.from("<html><script>alert(1)</script></html>")), []);
+    expect(await bad.image("FRTdwerLprNJMEu9Wr1YtMJHeJhxtRokgW8o454Hpump")).toBeNull();
+    expect(uploads).toBe(0);
+  });
+
+  it("la foto se guarda en disco: otra instancia (la app reiniciada) la sirve sin volver a descargar nada", async () => {
+    const dir = tmpDir();
+    let hits = 0;
+    const fake = (async (u: URL) => (hits++, u.pathname.endsWith("meta.json") ? new Response(JSON.stringify({ image: "https://8.8.8.8/pic" }), { status: 200 }) : new Response(new Uint8Array(Buffer.from(PNG, "base64")), { status: 200 }))) as unknown as typeof fetch;
+    const store = { putMedia: async () => ({ cid: "c", uri: "u", size: 0, type: "image/png" }) };
+    const chain = { get: () => ({ reader: { tokenMetadata: async () => ({ name: "X", symbol: "X", uri: "https://8.8.8.8/meta.json" }) } }) };
+    const db = { prepare: () => ({ get: () => undefined }) };
+    const mk = (f: typeof fetch) => new Cloner(() => db as never, chain as never, store as never, () => "https://8.8.8.8/ipfs/", f, [], dir);
+    const mint = "FRTdwerLprNJMEu9Wr1YtMJHeJhxtRokgW8o454Hpump";
+    expect(await mk(fake).image(mint)).toMatchObject({ contentType: "image/png" });
+    expect(hits).toBe(2);
+    const offline = (async () => {
+      throw new Error("sin red");
+    }) as unknown as typeof fetch;
+    const again = await mk(offline).image(mint);
+    expect(again?.bytes.equals(Buffer.from(PNG, "base64"))).toBe(true);
+    // un mint que no es un nombre de archivo inofensivo nunca toca el disco
+    expect(await mk(offline).image("../../etc/passwd")).toBeNull();
   });
 
   it("si la pasarela responde 429, el mismo CID se pide por las de respaldo (JSON e imagen)", async () => {

@@ -48,11 +48,11 @@ export function ActivityView() {
   }, [kind, load]);
 
   return (
-    <div className="mx-auto max-w-[980px] p-6 pb-16">
+    <div className="mx-auto max-w-[980px] p-6 pb-16 min-[106rem]:max-w-[1240px]">
       <div className="flex items-end justify-between gap-4">
         <div>
           <p className="telemetry">Sistema</p>
-          <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Actividad</h1>
+          <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Actividad</h1>
           <p className="mt-1 max-w-[620px] text-[13px] text-muted">Registro local de lo que hiciste: exportaciones, retiros, lanzamientos, órdenes y cambios de ajustes. Nunca guarda claves ni secretos.</p>
         </div>
         <DiagnosticsButton className="shrink-0" />

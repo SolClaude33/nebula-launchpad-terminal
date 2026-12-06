@@ -4,11 +4,11 @@
 // mientras el token no existe, «Creando $SYM…»; después, una tira con el estado y cada compra.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, TriangleAlert, X, XCircle } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { fmtMs } from "@/lib/draft";
-import type { LaunchView } from "@/lib/launch-run";
+import { useLaunchRun, type LaunchView, type PendingLaunch } from "@/lib/launch-run";
 import { LaunchBuys, LaunchSells, buyState, sellState, sellsLive, useNow } from "@/components/launch/launch-buys";
 
 const ACTIVE = ["PREPARED", "CREATING", "CREATED", "BUYING"];
@@ -32,7 +32,9 @@ export function useLaunchWatch(id: string | null) {
         if (ACTIVE.includes(v.status)) t = setTimeout(loop, v.createSignature ? 700 : 200);
         else if (sellsLive(v)) t = setTimeout(loop, 700);
       } catch {
-        if (alive) t = setTimeout(loop, 1500);
+        // recién pulsado «Lanzar» el lanzamiento aún no existe en el servidor (se está comprobando): se insiste rápido
+        const p = useLaunchRun.getState().pending;
+        if (alive) t = setTimeout(loop, p?.id === id && p.phase !== "rejected" && p.phase !== "error" ? 200 : 1500);
       }
     };
     void loop();
@@ -63,19 +65,79 @@ async function resumeLaunch(id: string, refresh: () => void) {
   }
 }
 
-/** Pantalla mientras el token aún no existe en cadena (o si la creación falló). */
-export function LaunchPending({ view, refresh }: { view: LaunchView | null; refresh: () => void }) {
-  const failed = view?.status === "FAILED";
-  const paused = view?.status === "PAUSED";
+/**
+ * La comprobación previa encontró algo (o la petición no llegó): no se envió nada. Dice qué falló y devuelve a
+ * «Revisar» con el borrador intacto.
+ */
+function LaunchRejected({ id, symbol, checks, message }: { id: string; symbol: string; checks: { label: string; reason?: string }[]; message: string | null }) {
   return (
-    <div className="grid h-[calc(100dvh-80px)] place-items-center p-6">
-      <div className="panel reticle w-full max-w-[460px] p-6" role="status" aria-live="polite">
+    <div className="app-fill grid place-items-center p-6">
+      <div className="panel w-full max-w-[520px] rounded-[var(--radius-xl)] p-6" role="alert">
         <div className="flex items-center gap-3">
-          {failed ? <TriangleAlert className="size-5 text-sell" aria-hidden /> : paused ? <PauseCircle className="size-5 text-warn" aria-hidden /> : <Loader2 className="size-5 animate-spin text-accent-b" aria-hidden />}
-          <h1 className="text-[16px] font-semibold">{failed ? "La creación falló" : paused ? "Lanzamiento en pausa" : `Creando ${view?.symbol ? `$${view.symbol}` : "el token"}…`}</h1>
+          <TriangleAlert className="size-5 shrink-0 text-warn" aria-hidden />
+          <h1 className="text-[19px] font-semibold tracking-[-0.022em]">{symbol ? `$${symbol} no se lanzó` : "No se lanzó"}</h1>
+        </div>
+        <p className="mt-2 text-[13px] text-muted">{checks.length ? "La comprobación previa encontró esto. No se envió nada y no se gastó nada; tu borrador sigue intacto." : "La petición no llegó a lanzarse. No se envió nada; tu borrador sigue intacto."}</p>
+        {checks.length > 0 && (
+          <ul className="mt-4 space-y-2 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px]">
+            {checks.map((c, i) => (
+              <li key={i} className="flex items-start gap-2">
+                <XCircle className="mt-0.5 size-3.5 shrink-0 text-sell" aria-hidden />
+                <span className="min-w-0">
+                  <span className="block font-medium">{c.label}</span>
+                  {c.reason && <span className="block text-muted">{c.reason}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {message && <p className="mt-4 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px] text-sell">{message}</p>}
+        <div className="mt-5 flex gap-2">
+          <Link href={`/launch/new?draft=${encodeURIComponent(id)}&step=6`} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
+            <ArrowLeft className="size-4" aria-hidden /> Volver a Revisar
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Pantalla mientras el token aún no existe en cadena: «Lanzando…» en el mismo clic (la comprobación aún viaja),
+ * «Creando…» cuando ya salió, y lo que pasó si la comprobación o la creación fallaron. `pending` es la ficha del
+ * clic (en memoria); sin ella (p. ej. tras recargar) manda la vista del servidor.
+ */
+export function LaunchPending({ view, refresh, pending = null, id = null }: { view: LaunchView | null; refresh: () => void; pending?: PendingLaunch | null; id?: string | null }) {
+  const symbol = view?.symbol ?? pending?.symbol ?? "";
+  if (pending?.phase === "rejected" || pending?.phase === "error") return <LaunchRejected id={pending.id} symbol={symbol} checks={pending.checks} message={pending.message} />;
+  // La vista del servidor puede ser la de un intento anterior mientras el clic de ahora se comprueba: manda la ficha
+  const checking = pending?.phase === "checking" || (!!pending && view?.status === "PREPARED");
+  if (!checking && view?.status === "PREPARED" && view.preflight && !view.preflight.ok) return <LaunchRejected id={view.id} symbol={symbol} checks={view.preflight.checks.filter((c) => !c.ok)} message={null} />;
+  const failed = !checking && view?.status === "FAILED";
+  const paused = !checking && view?.status === "PAUSED";
+  // sin ficha y aún sin enviar (recarga a media comprobación, o un programado): no está «creando» nada todavía
+  const idle = !pending && view?.status === "PREPARED";
+  const draftId = view?.id ?? pending?.id ?? id;
+  return (
+    <div className="app-fill grid place-items-center p-6">
+      {/* mientras se crea, la corona gira en el borde: es lo único de la pantalla que se mueve */}
+      <div className={`panel w-full max-w-[460px] rounded-[var(--radius-xl)] p-6 ${failed || paused || idle ? "" : "corona"}`} role="status" aria-live="polite">
+        <div className="flex items-center gap-3">
+          {failed ? <TriangleAlert className="size-5 text-sell" aria-hidden /> : paused || idle ? <PauseCircle className="size-5 text-warn" aria-hidden /> : <Loader2 className="size-5 animate-spin text-accent" aria-hidden />}
+          <h1 className="text-[19px] font-semibold tracking-[-0.022em]">{failed ? "La creación falló" : paused ? "Lanzamiento en pausa" : idle ? `${symbol ? `$${symbol}` : "El token"} aún no se ha lanzado` : `${checking ? "Lanzando" : "Creando"} ${symbol ? `$${symbol}` : "el token"}…`}</h1>
         </div>
         <p className="mt-2 text-[13px] text-muted">
-          {failed ? (view?.error ?? "No se creó ningún token.") : paused ? "Falta saber si la creación entró. Reanuda para comprobarlo en la cadena (nunca duplica)." : "Crear el token y el dev buy van en la misma transacción. El gráfico aparece aquí en cuanto se confirma."}
+          {failed
+            ? (view?.error ?? "No se creó ningún token.")
+            : paused
+              ? "Falta saber si la creación entró. Reanuda para comprobarlo en la cadena (nunca duplica)."
+              : idle
+                ? view?.schedule
+                  ? "Está programado: se lanzará a su hora y este Live se abrirá solo cuando el token exista."
+                  : "La comprobación está en marcha o quedó sin lanzar. Vuelve al asistente para verlo."
+                : checking
+                  ? "Comprobando saldos, metadatos y la simulación. Si todo está en verde la creación sale sola; si no, no se envía nada. Aquí podrás operar en cuanto el token exista."
+                  : "Crear el token y el dev buy van en la misma transacción. El gráfico aparece aquí en cuanto se confirma."}
         </p>
         {view && (view.sells ?? []).length > 0 && (
           <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 px-3 pb-3">
@@ -93,8 +155,8 @@ export function LaunchPending({ view, refresh }: { view: LaunchView | null; refr
               <Play className="size-3.5" aria-hidden /> Reanudar
             </button>
           )}
-          <Link href={failed && view ? `/launch/new?draft=${encodeURIComponent(view.id)}` : "/launches"} className="btn h-9 px-3 text-[13px]">
-            {failed ? "Volver al asistente" : "Ver lanzamientos"}
+          <Link href={(failed || idle) && draftId ? `/launch/new?draft=${encodeURIComponent(draftId)}&step=6` : "/launches"} className="btn h-9 px-3 text-[13px]">
+            {failed || idle ? "Volver al asistente" : "Ver lanzamientos"}
           </Link>
         </div>
       </div>
@@ -112,7 +174,7 @@ export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refr
   const sells = view.sells ?? [];
   const pendingSells = sells.filter((s) => s.status === "PENDING").length;
   return (
-    <section aria-label="Lanzamiento en curso" className="panel shrink-0 px-3 py-2">
+    <section aria-label="Lanzamiento en curso" className="isle shrink-0 px-3 py-1.5">
       <div className="flex items-center gap-3 text-[12.5px]">
         {view.status === "DONE" ? <CheckCircle2 className="size-4 shrink-0 text-buy" aria-hidden /> : view.status === "PAUSED" ? <PauseCircle className="size-4 shrink-0 text-warn" aria-hidden /> : view.status === "FAILED" ? <TriangleAlert className="size-4 shrink-0 text-sell" aria-hidden /> : <Rocket className="size-4 shrink-0 animate-pulse text-accent-b" aria-hidden />}
         <span className="shrink-0 font-medium">
@@ -133,8 +195,9 @@ export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refr
           {sells.map((s) => {
             const st = sellState(s, now);
             return (
-              <li key={`sell-${s.walletId}`} className="chip h-6 shrink-0 gap-1.5 border-sell/30 px-2 text-[11px]" title={`${s.label ?? "Wallet"}: ${st.text}`}>
+              <li key={`sell-${s.walletId}`} className="chip h-6 shrink-0 gap-1.5 border-sell/30 px-2 text-[11px]" title={`${s.role === "dev" ? "Dev · " : ""}${s.label ?? "Wallet"}: ${st.text}`}>
                 {st.icon}
+                {s.role === "dev" && <span className="font-semibold text-[var(--c-purple)]">dev</span>}
                 <span className="max-w-[90px] truncate">{s.label ?? "—"}</span>
                 <span className={`num ${st.tone}`}>{st.short}</span>
               </li>

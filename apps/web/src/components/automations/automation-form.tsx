@@ -208,7 +208,7 @@ function AutomationFormInner({ initial, mint: presetMint, onClose, onSaved, seed
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="auto-form-title" className="fixed inset-0 z-[90] grid place-items-center bg-black/55 backdrop-blur-sm">
-      <div className="glass rise flex max-h-[92dvh] w-[720px] max-w-[calc(100vw-32px)] flex-col rounded-[var(--radius-lg)] shadow-[var(--shadow-float)]">
+      <div className="glass rise flex max-h-[calc(var(--vh100)*0.92)] w-[720px] max-w-[calc(100vw-32px)] flex-col rounded-[var(--radius-lg)] shadow-[var(--shadow-float)]">
         <div className="flex items-center gap-2 border-b border-line px-5 py-4">
           <Bot className="size-5 text-accent" aria-hidden />
           <h3 id="auto-form-title" className="flex-1 text-[16px] font-semibold">
@@ -560,7 +560,7 @@ function AutomationFormInner({ initial, mint: presetMint, onClose, onSaved, seed
             <button onClick={() => submit(false)} disabled={!!busy} className="btn h-9 px-4 text-[13px]">
               {busy === "save" && <Loader2 className="size-4 animate-spin" aria-hidden />} {editing ? "Guardar cambios" : "Guardar sin iniciar"}
             </button>
-            <button onClick={() => submit(true)} disabled={!!busy} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+            <button onClick={() => submit(true)} disabled={!!busy} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
               {busy === "start" && <Loader2 className="size-4 animate-spin" aria-hidden />} {editing ? (initial!.status === "PAUSED" ? "Guardar y reanudar" : "Guardar") : "Guardar e iniciar"}
             </button>
           </div>

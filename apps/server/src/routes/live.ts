@@ -24,6 +24,13 @@ export const liveRoutes =
     });
     app.get("/live/:mint/holders", async (req) => ctx.live.holders(Mint.parse(req.params).mint));
     app.get("/live/:mint/position", async (req) => ctx.live.position(Mint.parse(req.params).mint));
+    // La imagen del token: la descarga la API (acotada, como al clonar) y la sirve desde aquí; la web no carga
+    // imágenes de otros orígenes. El tipo sale de la firma del archivo, nunca de la cabecera ajena.
+    app.get("/live/:mint/image", async (req, reply) => {
+      const img = await ctx.cloner.image(Mint.parse(req.params).mint);
+      if (!img) return reply.code(404).send({ code: "NO_IMAGE", message: "Este token no tiene imagen o no se pudo leer." });
+      return reply.header("content-type", img.contentType).header("x-content-type-options", "nosniff").header("cache-control", "private, max-age=3600").send(img.bytes);
+    });
 
     // REQ-LIVE-002 / REQ-COST-001: vista previa con desglose de costes por wallet
     app.post("/trade/quote", async (req) => ctx.trading.quote(QuoteInput.parse(req.body)));

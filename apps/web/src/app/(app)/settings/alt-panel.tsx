@@ -8,6 +8,7 @@ import { Loader2, Table2 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fmtLamports } from "@/lib/chain";
 import { toast } from "@/lib/toast";
+import { BRAND } from "@/lib/brand";
 
 type Own = { id: string; label: string; address: string } | null;
 type Alt = { address: string; authority: string | null; lamports: string; authorityWallet: Own };
@@ -67,7 +68,7 @@ export function AltPanel() {
       <h2 id="alt-t" className="mt-0.5 flex items-center gap-2 text-[16px] font-semibold">
         <Table2 className="size-4 text-accent-b" aria-hidden /> Tabla de direcciones
       </h2>
-      <p className="mt-2 max-w-[640px] text-[12.5px] text-muted">Nébula usa una tabla propia para que la creación con dev buy quepa en una transacción. Cerrarla devuelve su rent, pero solo compensa si ya no vas a lanzar más: el siguiente lanzamiento la vuelve a crear y paga el rent de nuevo.</p>
+      <p className="mt-2 max-w-[640px] text-[12.5px] text-muted">{BRAND} usa una tabla propia para que la creación con dev buy quepa en una transacción. Cerrarla devuelve su rent, pero solo compensa si ya no vas a lanzar más: el siguiente lanzamiento la vuelve a crear y paga el rent de nuevo.</p>
       {error && <p className="mt-3 text-[12.5px] text-sell">{error}</p>}
       {!info ? (
         !error && <div className="skeleton mt-4 h-16" aria-busy="true" />
@@ -93,7 +94,7 @@ export function AltPanel() {
                   ))}
                 </select>
               </label>
-              <button onClick={() => act("close")} disabled={!to || busy !== null} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+              <button onClick={() => act("close")} disabled={!to || busy !== null} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
                 {busy === "close" && <Loader2 className="size-4 animate-spin" aria-hidden />} Cerrar y recuperar
               </button>
             </div>

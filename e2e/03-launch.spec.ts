@@ -1,5 +1,6 @@
 // E2E-06 IPFS fallido bloquea el lanzamiento · E2E-08 borrador y reanudación tras reiniciar la app ·
-// E2E-09 lanzamiento programado tras un reinicio (y cancelar otro)
+// E2E-09 lanzamiento programado tras un reinicio (y cancelar otro) · E2E-25 «Lanzar» abre el Live en el mismo clic
+// (sin esperar al servidor), una comprobación que falla devuelve a Revisar y la venta programada de la dev se ejecuta
 import { expect, test, type Page } from "@playwright/test";
 import { restartApi } from "./harness";
 import { json, makeWallets, PNG, shared, unlockApi, unlockUi } from "./helpers";
@@ -22,6 +23,7 @@ test.beforeAll(async () => {
 
 test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el motivo; volver a subir lo habilita", async ({ page }) => {
   await unlockUi(page, "/launch/new?new=1");
+  await step(page, "Metadatos"); // el asistente abre en «Cadena»
   await page.locator("#name").fill("Ipfs Roto");
   await page.locator("#symbol").fill("IPFS");
   // fallo forzado de la subida (la API local responde 502 como si Pinata hubiera caído)
@@ -43,6 +45,7 @@ test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el
 
 test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar desde Borradores sin perder nada", async ({ page }) => {
   await unlockUi(page, "/launch/new?new=1");
+  await step(page, "Metadatos");
   await page.locator("#name").fill("Medio Hecho");
   await page.locator("#symbol").fill("HALF");
   await page.locator("#description").fill("Borrador que sobrevive a un reinicio");
@@ -57,6 +60,7 @@ test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar d
   const card = page.getByRole("listitem").filter({ hasText: "Medio Hecho" });
   await card.getByRole("button", { name: "Continuar" }).click();
   await page.waitForURL(/\/launch\/new\?draft=/);
+  await step(page, "Metadatos");
   await expect(page.locator("#name")).toHaveValue("Medio Hecho");
   await expect(page.locator("#symbol")).toHaveValue("HALF");
   await expect(page.locator("#description")).toHaveValue("Borrador que sobrevive a un reinicio");
@@ -67,17 +71,18 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   test.setTimeout(420_000);
   const dev = shared.get().devL;
   await unlockUi(page, "/launch/new?new=1");
+  // la confirmación de comisiones (irreversible) está en el primer paso, «Cadena»
+  await page.locator("#feeAck input[type=checkbox]").check();
+  await step(page, "Metadatos");
   await page.locator("#name").fill("Reloj Programado");
   await page.locator("#symbol").fill("CLOCK");
   await page.locator('input[type="file"]').setInputFiles(PNG_FILE);
   await expect(page.getByText(/Subida/).first()).toBeVisible();
-  await page.locator("#feeAck input[type=checkbox]").check();
   await step(page, "Modo");
   await page.getByRole("radio", { name: /Manual/ }).click();
   await step(page, "Wallets");
   await page.getByRole("radiogroup", { name: `Papel de ${dev.label}` }).getByRole("radio", { name: "Dev", exact: true }).click();
-  await step(page, "Parámetros");
-  await page.locator("#devBuy").fill("0,05");
+  await page.locator("#devBuy").fill("0,05"); // los montos se ponen en el mismo paso Wallets
   await step(page, "Revisar y lanzar");
   await expect(page.getByText("Listo para lanzar")).toBeVisible();
   await page.getByRole("button", { name: "Programar para más tarde" }).click();
@@ -110,4 +115,99 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   await expect(page.getByRole("listitem").filter({ hasText: "$NOPE" })).toHaveCount(0);
   const drafts = (await json(await unlockApi(), "GET", "/drafts")).items.map((d: { id: string }) => d.id);
   expect(drafts).toContain(other);
+});
+
+test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la comprobación encuentra algo no se envía nada y se vuelve a Revisar; la venta programada de la dev sale sola", async ({ page }) => {
+  test.setTimeout(300_000);
+  const dev = shared.get().devL;
+  const a = await unlockApi();
+  const cid = (await json(a, "POST", "/launches/media", { fileB64: PNG, contentType: "image/png" })).cid;
+  const id = `e2e-jump-${Date.now()}`;
+  // un borrador completo (Manual: solo la dev, que además vende sola el 50 % a los 3 s)
+  await json(a, "PUT", `/drafts/${id}`, {
+    draftId: id,
+    name: "Salto Al Live",
+    symbol: "JUMP",
+    description: "",
+    image: { name: "logo.png", size: 70, type: "image/png", url: `data:image/png;base64,${PNG}` },
+    upload: { status: "done", progress: 100, cid },
+    links: { x: "", telegram: "", web: "" },
+    mode: "classic",
+    feeMode: "creator",
+    feeAck: true,
+    devWalletId: dev.id,
+    devBuy: "0,1",
+    launchMode: "manual",
+    amountMode: "fixed",
+    fixedAmount: "0,1",
+    rangeMin: "0,1",
+    rangeMax: "0,2",
+    slippage: "25",
+    plan: [],
+    bundle: [],
+    delaysMs: {},
+    amounts: {},
+    sells: {},
+    devSell: { on: true, by: "time", ms: "3000", mcK: "50", pct: "50" },
+    review: [],
+    guardEnabled: false,
+    guardSol: "1",
+    guardSec: "30",
+    guardWhitelist: "",
+  });
+  await unlockUi(page, `/launch/new?draft=${id}&step=6`);
+  // abre directamente en «Revisar» (?step=6), con la venta de la dev a la vista
+  await expect(page.getByRole("heading", { name: "Salto Al Live" })).toBeVisible();
+  await expect(page.getByText(/vende el 50 % en T\+3 s/).first()).toBeVisible();
+  const launch = page.getByRole("button", { name: "Lanzar", exact: true });
+  await expect(launch).toBeEnabled({ timeout: 30_000 });
+  const { mint } = await json<{ mint: string }>(a, "POST", `/launches/${id}/reserve`);
+
+  // 1) La comprobación encuentra algo (respuesta del servidor simulada): se está ya en el Live, que dice qué falló
+  await page.route("**/api/launches/launch", (r) =>
+    r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id, status: "PREPARED", pausedFrom: null, mint, createSignature: null, error: null, name: "Salto Al Live", symbol: "JUMP", mode: "manual", preflight: { ok: false, at: Date.now(), checks: [{ label: "Crear token + dev buy (una sola transacción)", kind: "simulated", ok: false, reason: "Fallo simulado de la comprobación" }] }, buys: [], sells: [], schedule: null }) }),
+  );
+  await launch.click();
+  await page.waitForURL(new RegExp(`/t/${mint}\\?launch=`), { timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: "$JUMP no se lanzó" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Fallo simulado de la comprobación")).toBeVisible();
+  // no se preparó ni se envió nada
+  expect((await a.fetch(`/api/launches/${id}`)).status()).toBe(404);
+  await page.getByRole("link", { name: "Volver a Revisar" }).click();
+  await page.waitForURL(/\/launch\/new\?draft=.*step=6/);
+  // el borrador sigue intacto y se puede volver a lanzar
+  await expect(page.getByRole("heading", { name: "Salto Al Live" })).toBeVisible();
+  await expect(page.getByText(/vende el 50 % en T\+3 s/).first()).toBeVisible();
+  await page.unroute("**/api/launches/launch");
+
+  // 2) De verdad, con la petición retenida: la pantalla cambia igual, sin ninguna respuesta del servidor
+  let release: () => void = () => {};
+  const gate = new Promise<void>((ok) => (release = ok));
+  let sent = 0;
+  await page.route("**/api/launches/launch", async (r) => {
+    sent++;
+    await gate;
+    await r.continue();
+  });
+  await expect(launch).toBeEnabled({ timeout: 30_000 });
+  await launch.dblclick(); // un doble clic no lanza dos veces
+  await page.waitForURL(new RegExp(`/t/${mint}\\?launch=`), { timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: /Lanzando \$JUMP/ })).toBeVisible({ timeout: 60_000 });
+  expect((await a.fetch(`/api/launches/${id}`)).status()).toBe(404); // el servidor aún no ha recibido nada
+  expect(sent).toBe(1);
+  release();
+  // en cuanto el token existe, el Live queda operable sin recargar
+  await expect(page.getByRole("complementary", { name: "Operar" })).toBeVisible({ timeout: 120_000 });
+  await expect(page.locator(".qcell-buy").first()).toBeEnabled();
+  expect(page.url()).toContain(`/t/${mint}?launch=`);
+  // la venta programada de la dev sale sola a su hora
+  await expect(page.getByRole("region", { name: "Lanzamiento en curso" })).toContainText("vendió", { timeout: 90_000 });
+  const v = await json(a, "GET", `/launches/${id}`);
+  expect(v).toMatchObject({ status: "DONE", mint });
+  expect(v.sells).toHaveLength(1);
+  expect(v.sells[0]).toMatchObject({ role: "dev", status: "OK", pct: 50 });
+  // volver atrás al asistente no permite lanzar otra vez: enseña el lanzamiento hecho
+  await page.goto(`/launch/new?draft=${id}&step=6`);
+  await expect(page.getByRole("link", { name: /Abrir en Live/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Lanzar", exact: true })).toHaveCount(0);
 });

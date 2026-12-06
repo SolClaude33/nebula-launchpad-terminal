@@ -82,7 +82,7 @@ export function SetupScreen() {
       </p>
       <Wordmark sub="Una contraseña maestra cifra todas tus claves en este equipo." />
 
-      <form onSubmit={submit} className="rise reticle glass mt-8 w-full space-y-4 rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]" style={{ animationDelay: "260ms" }}>
+      <form onSubmit={submit} className="rise glass mt-8 w-full space-y-4 rounded-[var(--radius-xl)] p-5" style={{ animationDelay: "260ms" }}>
         <div>
           <label htmlFor="pw" className="mb-1.5 block text-[13px] font-medium">
             Contraseña maestra
@@ -143,7 +143,7 @@ export function SetupScreen() {
         <p aria-live="polite" className="min-h-4 text-[12.5px] text-sell">
           {error || (apiError && !busy ? apiError.message : "")}
         </p>
-        <button type="submit" disabled={reasons.length > 0 || busy} aria-describedby="setup-why" className="cta cta-fill flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
+        <button type="submit" disabled={reasons.length > 0 || busy} aria-describedby="setup-why" className="cta flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
           {busy ? "Derivando la clave…" : "Crear bóveda"}
           {!busy && <ArrowRight className="size-4" aria-hidden />}
         </button>

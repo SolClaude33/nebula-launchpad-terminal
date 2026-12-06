@@ -257,7 +257,7 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
               <button
                 onClick={() => (withdraw ? setAskPw(true) : run())}
                 disabled={op.errors.length > 0 || busy || (withdraw && !!op.external?.newAddress && !ackNew)}
-                className="cta cta-fill h-9 px-4 text-[13px] font-semibold"
+                className="cta h-9 px-4 text-[13px] font-semibold"
               >
                 {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
                 Confirmar y enviar
@@ -363,7 +363,7 @@ export function TransferDialog({ from, own, onClose, onDone }: { from: WalletDto
             <button type="button" onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button type="submit" disabled={!valid} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button type="submit" disabled={!valid} className="cta h-9 px-4 text-[13px] font-semibold">
               Ver vista previa
             </button>
           </div>
@@ -434,7 +434,7 @@ export function DisperseDialog({ funders, targets, onClose, onDone, defaultAmoun
             <button type="button" onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button type="submit" disabled={!exactAmounts && !lam} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button type="submit" disabled={!exactAmounts && !lam} className="cta h-9 px-4 text-[13px] font-semibold">
               Ver vista previa
             </button>
           </div>
@@ -476,7 +476,7 @@ export function CollectDialog({ sources, destinations, onClose, onDone }: { sour
             <button type="button" onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button type="submit" disabled={!toId} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button type="submit" disabled={!toId} className="cta h-9 px-4 text-[13px] font-semibold">
               Ver vista previa
             </button>
           </div>

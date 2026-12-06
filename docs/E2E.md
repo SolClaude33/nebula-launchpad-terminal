@@ -82,6 +82,7 @@ Medido con `pnpm build && node scripts/js-budget.mjs`: build de producción y Ed
 | E2E-22 | Copia y restauración | API: `vault.test.ts`, `backups.test.ts` (también una copia automática, y la purga de copias al cambiar la contraseña — REVIEW-F1 P1-5) | ✅ |
 | E2E-23 | Dashboard | API · mock + Surfpool: `dashboard.test.ts` · UI: `04-live` | ✅ |
 | E2E-24 | Accesibilidad (axe a 1024 y 1440) | UI: `05-a11y`, 11 rutas + /unlock | ✅ |
+| E2E-25 | «Lanzar» abre el Live sin esperar al servidor; venta programada de la dev (2026-11-12, fuera de la numeración de `REQUERIMIENTOS.md`) | API: `launch-now.test.ts` (reserva del mint), `launch-sells.test.ts` (la dev vende en Pro y en Manual, se cancela, dev buy 0 rechazado) · UI: `03-launch` (con la petición retenida ya se ve «Lanzando…»; comprobación fallida → «no se lanzó» → Volver a Revisar con el borrador intacto; doble clic = un envío; el Live queda operable y la venta de la dev sale sola) | ✅ |
 | — | Prueba de humo en mainnet (Helius) | Manual, la ejecutó Nicol el 2026-11-07 con $BOB (`BD2sP62o5227iMQVdAnxVdQA99onA4DSTZJh82prqTac`). Verificado en cadena (solo lectura): creación + dev buy en una sola tx, 2 compras Pro, reclamo de comisiones (`CollectCreatorFee`, +0,00885 SOL netos a la dev) y 2 transferencias. **No se hizo una venta desde Nébula** (la venta está cubierta por E2E-11 y `test:chain`). | ✅ parcial |
 | — | Presupuesto de JS (§8.6) | `scripts/js-budget.mjs`: máximo 216,8 KB de 300 | ✅ |
 

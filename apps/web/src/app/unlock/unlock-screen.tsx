@@ -75,7 +75,7 @@ export function UnlockScreen() {
       </p>
       <Wordmark sub="Tu terminal de lanzamientos. Local, privada y solo tuya." />
 
-      <form onSubmit={submit} className="rise reticle glass mt-10 w-full rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]" style={{ animationDelay: "260ms" }}>
+      <form onSubmit={submit} className={`rise glass mt-9 w-full rounded-[var(--radius-xl)] p-5 ${phase === "deriving" || phase === "done" ? "corona" : ""}`} style={{ animationDelay: "260ms" }}>
         <label htmlFor="master" className="mb-2 flex items-center justify-between text-[13px] font-medium">
           Contraseña maestra
           <span className="telemetry">requerida</span>
@@ -98,9 +98,9 @@ export function UnlockScreen() {
             }}
             onKeyUp={(e) => setCaps(e.getModifierState("CapsLock"))}
             placeholder="••••••••••••"
-            className="field num h-12 pr-11 text-base tracking-wide"
+            className="field num h-12 rounded-[var(--radius-md)] pr-11 text-base tracking-wide"
           />
-          <button type="button" onClick={() => setShow((s) => !s)} aria-label={show ? "Ocultar contraseña" : "Mostrar contraseña"} className="btn-ghost absolute top-1/2 right-1.5 grid size-9 -translate-y-1/2 place-items-center rounded-md text-muted hover:text-fg">
+          <button type="button" onClick={() => setShow((s) => !s)} aria-label={show ? "Ocultar contraseña" : "Mostrar contraseña"} className="btn-ghost absolute top-1/2 right-1.5 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted hover:text-fg">
             {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
           </button>
         </div>
@@ -123,7 +123,7 @@ export function UnlockScreen() {
           <div className="h-full bg-gradient-to-r from-accent-a to-accent-b transition-[width] duration-[900ms] ease-[var(--ease)]" style={{ width: phase === "deriving" ? "82%" : phase === "done" ? "100%" : "0%" }} />
         </div>
 
-        <button type="submit" disabled={!canSubmit} className="cta cta-fill mt-5 flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
+        <button type="submit" disabled={!canSubmit} className="cta mt-5 flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
           {phase === "deriving" ? "Desbloqueando…" : "Desbloquear"}
           {phase !== "deriving" && <ArrowRight className="size-4" aria-hidden />}
         </button>

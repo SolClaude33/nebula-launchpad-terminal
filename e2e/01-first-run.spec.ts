@@ -20,7 +20,7 @@ test("E2E-01 · primer arranque: /setup crea la bóveda con el RPC local y en di
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Crear bóveda" }).click();
   await page.waitForURL((u) => u.pathname === "/", { timeout: 60_000 });
-  await expect(page.getByText("Tu observatorio está listo.")).toBeVisible();
+  await expect(page.getByText("Tu terminal está lista.")).toBeVisible();
 
   const a = await api();
   const s = await json(a, "GET", "/settings");

@@ -120,7 +120,7 @@ export const vaultRoutes =
       }
       if (!meta) {
         rmSync(tmp, { force: true });
-        throw Object.assign(new Error("El archivo no es una copia de Nébula válida."), { statusCode: 400 });
+        throw Object.assign(new Error("El archivo no es una copia de seguridad válida."), { statusCode: 400 });
       }
       const dek = meta ? await unwrapDek(meta, password) : null;
       if (!dek) {

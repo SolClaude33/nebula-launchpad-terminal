@@ -9,6 +9,7 @@ import { api, ApiError } from "@/lib/api";
 import { Address } from "@/components/address";
 import { trackToken, untrackToken, type Tracked } from "@/lib/tracker";
 import { fmtSol, fmtUsd, timeAgo } from "@/lib/format";
+import { TokenAvatar } from "@/components/token-avatar";
 
 const VENUE: Record<string, string> = { curve: "Curva", migrating: "Graduando", pumpswap: "PumpSwap" };
 
@@ -48,7 +49,7 @@ export function TrackerView() {
   return (
     <div className="mx-auto max-w-[1080px] p-6 pb-16">
       <p className="telemetry">Sistema</p>
-      <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Tracker</h1>
+      <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Tracker</h1>
       <p className="mt-1 max-w-[640px] text-[13px] text-muted">Tokens que sigues. Se actualizan cada 20 s; ábrelos en Live para ver sus trades en tiempo real. También puedes seguir un token con la estrella de su Live.</p>
 
       <form
@@ -98,6 +99,7 @@ export function TrackerView() {
                 <tr key={t.mint} className="border-t border-line/60 hover:bg-surface-2/50">
                   <td className="px-4 py-2.5">
                     <div className="flex items-center gap-2">
+                      <TokenAvatar mint={t.mint} symbol={t.symbol} size={24} />
                       <span className="font-medium">{t.symbol ? `$${t.symbol}` : "—"}</span>
                       <span className="max-w-[220px] truncate text-muted">{t.name ?? ""}</span>
                       {t.own && <span className="chip h-4.5 border-accent/30 px-1.5 text-[10px] text-accent">propio</span>}

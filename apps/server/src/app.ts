@@ -240,7 +240,7 @@ export async function buildApp(opts: { profile: Profile; dataDir: string; token?
   pnl = new Pnl(getDb, chainManager, live, vault, (m) => logger.info(m), opts.clock ?? Date.now);
   pnl.start();
   tokenOps = new TokenOps(getDb, chainManager, vault, live, (m) => logger.info(m));
-  cloner = new Cloner(getDb, chainManager, launches.store, () => storedSettings(getDb()).ipfsGateway, opts.ipfs?.fetch ?? fetch);
+  cloner = new Cloner(getDb, chainManager, launches.store, () => storedSettings(getDb()).ipfsGateway, opts.ipfs?.fetch ?? fetch, undefined, join(opts.dataDir, "cache", "token-images"));
   const app = Fastify({
     loggerInstance: logger,
     bodyLimit: 1024 * 1024,

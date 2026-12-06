@@ -1,6 +1,6 @@
-// Ventas programadas del lanzamiento: cada wallet de bundle o de snipe puede vender un % de su saldo a una hora
+// Ventas programadas del lanzamiento: cada wallet (dev, bundle o snipe) puede vender un % de su saldo a una hora
 // fija contada desde que la creación entra en un bloque (el mismo T+0 que las compras). Reglas que se fijan aquí:
-// la dev nunca; siempre después de su compra; pausar o bloquear nunca vende; se pueden cancelar.
+// la dev solo si se programa (2026-11-12); siempre después de su compra; pausar o bloquear nunca vende; se pueden cancelar.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../src/app";
@@ -10,7 +10,7 @@ import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 const SOL = 1_000_000_000n;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-type Sell = { walletId: string; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; reason: string | null; signature: string | null; lamportsOut: string | null };
+type Sell = { walletId: string; role?: "dev" | "bundle" | "snipe"; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; reason: string | null; signature: string | null; lamportsOut: string | null };
 
 describe("Ventas programadas del lanzamiento · mock", () => {
   let app: Awaited<ReturnType<typeof buildApp>>["app"];
@@ -123,18 +123,67 @@ describe("Ventas programadas del lanzamiento · mock", () => {
     expect(await tokens(v.mint, holders[0].address)).toBe(0n);
   });
 
-  it("rechaza la dev, una wallet fuera del plan, una venta antes de la compra, dos ventas de la misma wallet y el modo Manual", async () => {
+  it("la dev vende si se programa: por tiempo, en Pro y en Manual, y solo ella", async () => {
+    // Pro: la dev vende el 40 % en T+1.000 ms (compra en T+0 con la creación); las demás no venden
+    const c = cfg({ sells: [{ walletId: dev.id, afterMs: 1000, pct: 40 }] });
+    expect((await call("POST", "/api/launches/launch", c)).status).toBe(200);
+    let v = await done(c.draftId);
+    expect(v.status, JSON.stringify(v)).toBe("DONE");
+    expect(v.sells).toHaveLength(1);
+    expect(v.sells[0]).toMatchObject({ walletId: dev.id, role: "dev", status: "PENDING", pct: 40 });
+    expect(v.sells[0].dueAt - v.landedAt).toBe(1000);
+    const before = [await tokens(v.mint, dev.address), await tokens(v.mint, holders[0].address), await tokens(v.mint, holders[1].address)];
+    expect(before[0]).toBeGreaterThan(0n);
+    v = await settled(c.draftId);
+    expect(v.sells[0].status, JSON.stringify(v.sells)).toBe("OK");
+    expect(v.sells[0].signature).toBeTruthy();
+    const left = await tokens(v.mint, dev.address);
+    expect(Number(left) / Number(before[0])).toBeCloseTo(0.6, 2);
+    // las demás conservan todo
+    expect([await tokens(v.mint, holders[0].address), await tokens(v.mint, holders[1].address)]).toEqual(before.slice(1));
+
+    // Manual: la única wallet es la dev y puede llevar su venta
+    const m = cfg({ mode: "manual", holders: [], sells: [{ walletId: dev.id, afterMs: 1000, pct: 100 }] });
+    expect((await call("POST", "/api/launches/launch", m)).status).toBe(200);
+    let mv = await done(m.draftId);
+    expect(mv.status, JSON.stringify(mv)).toBe("DONE");
+    expect(mv.buys).toHaveLength(0);
+    expect(await tokens(mv.mint, dev.address)).toBeGreaterThan(0n);
+    mv = await settled(m.draftId);
+    expect(mv.sells[0]).toMatchObject({ role: "dev", status: "OK" });
+    expect(await tokens(mv.mint, dev.address)).toBe(0n);
+  });
+
+  it("la venta de la dev sigue las mismas reglas: se cancela, y sin dev buy no hay nada que vender", async () => {
+    const c = cfg({ sells: [{ walletId: dev.id, afterMs: 1200, pct: 100 }, { walletId: holders[0].id, afterMs: 1300, pct: 100 }] });
+    expect((await call("POST", "/api/launches/launch", c)).status).toBe(200);
+    const v = await done(c.draftId);
+    const had = await tokens(v.mint, dev.address);
+    const after = (await call("POST", `/api/launches/${c.draftId}/sells/cancel`, { walletId: dev.id })).json;
+    expect((after.sells as Sell[]).find((s) => s.walletId === dev.id)).toMatchObject({ status: "CANCELLED" });
+    const end = await settled(c.draftId);
+    expect((end.sells as Sell[]).find((s) => s.walletId === holders[0].id)).toMatchObject({ status: "OK" });
+    expect(await tokens(v.mint, dev.address)).toBe(had);
+    // sin dev buy la dev no tiene tokens: se rechaza antes de preparar nada
+    const r = await call("POST", "/api/launches/launch", cfg({ devBuyLamports: "0", sells: [{ walletId: dev.id, afterMs: 2000, pct: 100 }] }));
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.json)).toMatch(/no tiene nada que vender/);
+  });
+
+  it("rechaza una wallet fuera del plan, una venta antes de la compra, dos ventas de la misma wallet y, en Manual, la de otra wallet", async () => {
     const bad = async (over: Record<string, unknown>, re: RegExp) => {
       const r = await call("POST", "/api/launches/launch", cfg(over));
       expect(r.status, JSON.stringify(r.json)).toBe(400);
       expect(JSON.stringify(r.json)).toMatch(re);
     };
-    await bad({ sells: [{ walletId: dev.id, afterMs: 5000, pct: 100 }] }, /dev no admite ventas programadas/);
-    await bad({ sells: [{ walletId: holders[2].id, afterMs: 5000, pct: 100 }] }, /no está en el bundle ni en el snipe/);
+    await bad({ sells: [{ walletId: holders[2].id, afterMs: 5000, pct: 100 }] }, /ni está en el bundle ni en el snipe/);
+    // la dev compra en T+0: su venta tampoco puede ir antes de T+1.000 ms (lo corta el propio esquema)
+    await bad({ sells: [{ walletId: dev.id, afterMs: 900, pct: 100 }] }, /afterMs|1000/);
+    await bad({ sells: [{ walletId: dev.id, afterMs: 2000, pct: 50 }, { walletId: dev.id, mcUsd: 50_000, pct: 50 }] }, /una sola venta programada/);
     // holders[1] compra en T+100 ms (espera acumulada): su venta no puede ir antes de T+1.100 ms
     await bad({ sells: [{ walletId: holders[1].id, afterMs: 1050, pct: 100 }] }, /al menos 1\.?000 ms después de la compra/);
     await bad({ sells: [{ walletId: holders[0].id, afterMs: 2000, pct: 50 }, { walletId: holders[0].id, afterMs: 3000, pct: 50 }] }, /una sola venta programada/);
-    await bad({ mode: "manual", holders: [], sells: [{ walletId: holders[0].id, afterMs: 2000, pct: 50 }] }, /Manual no admite ventas programadas/);
+    await bad({ mode: "manual", holders: [], sells: [{ walletId: holders[0].id, afterMs: 2000, pct: 50 }] }, /En Manual solo compra la wallet dev/);
     await bad({ sells: [{ walletId: holders[0].id, afterMs: 500, pct: 100 }] }, /afterMs|1000/);
     // como mucho 5 minutos por tiempo
     await bad({ sells: [{ walletId: holders[0].id, afterMs: 300_001, pct: 100 }] }, /afterMs|300000/);

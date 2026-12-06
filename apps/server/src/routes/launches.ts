@@ -58,6 +58,9 @@ export const launchRoutes =
     app.post("/launches/alt/deactivate", async () => ctx.launches.deactivateAlt());
     app.post("/launches/alt/close", async (req) => ctx.launches.closeAlt(z.object({ recipientId: z.string() }).parse(req.body).recipientId));
 
+    // El mint del borrador, reservado antes de lanzar: el asistente abre el Live de ese mint en el mismo clic
+    app.post("/launches/:draftId/reserve", async (req) => ctx.launches.reserveMint(Draft.parse(req.params).draftId));
+
     // Un solo botón: comprueba y lanza (o programa) en la misma llamada; sin dry-run aparte
     app.post("/launches/launch", async (req) => ctx.launches.launchNow(req.body));
     app.post("/launches/schedule-now", async (req) => {

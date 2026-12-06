@@ -2,39 +2,35 @@
 
 import { useEffect } from "react";
 import { HardDrive, ShieldCheck, TriangleAlert } from "lucide-react";
-import { Starfield } from "@/components/starfield";
-import { NebulaMark, NebulaWordmark } from "@/components/brand";
+import { BrandMark, BrandWordmark } from "@/components/brand";
+import { BRAND } from "@/lib/brand";
 import { useVault } from "@/lib/vault";
 
-/** Marco de las pantallas de bóveda (/setup, /unlock): siempre en oscuro, con campo de estrellas. */
+/**
+ * Marco de las pantallas de bóveda (/setup, /unlock): siempre en oscuro. Negro, con el limbo de un planeta abajo
+ * (un arco de luz muy fino) y nada más. `warp` es el momento de abrir: el halo del logotipo se enciende y todo sale.
+ */
 export function VaultFrame({ children, warp = false, leaving = false }: { children: React.ReactNode; warp?: boolean; leaving?: boolean }) {
   const profile = useVault((s) => s.status?.profile);
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
   }, []);
   return (
-    <main className="relative min-h-dvh overflow-hidden bg-bg">
-      <div
-        aria-hidden
-        className="absolute inset-0"
-        style={{
-          background:
-            "radial-gradient(900px 520px at 50% 40%, color-mix(in oklab, var(--accent-a) 14%, transparent), transparent 70%), radial-gradient(700px 400px at 70% 80%, color-mix(in oklab, var(--accent-b) 8%, transparent), transparent 70%)",
-        }}
-      />
-      <Starfield className="absolute inset-0 h-full w-full" warp={warp} />
-      <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: "radial-gradient(ellipse at center, transparent 40%, rgba(3,4,8,.75) 100%)" }} />
+    <main data-warp={warp} className="vault relative min-h-[var(--vh100)] overflow-hidden bg-black text-fg">
+      <div aria-hidden className="vault-limb" />
 
       <header className="relative z-10 flex items-center justify-between px-8 py-6">
-        <div className="telemetry flex items-center gap-2.5">
-          <NebulaMark size={20} />
-          Nébula · terminal local · v0.2
+        <div className="flex items-center gap-2.5 text-[12.5px] text-faint">
+          <BrandMark size={22} />
+          <span>
+            <span className="font-semibold text-fg">{BRAND}</span> · terminal local · v0.3
+          </span>
         </div>
         <div className="flex items-center gap-2">
           {profile === "mainnet" ? (
-            <span className="chip border-sell/30 text-sell">Perfil mainnet · fondos reales</span>
+            <span className="chip chip-sell">Perfil mainnet · fondos reales</span>
           ) : (
-            <span className="chip border-warn/30 bg-[var(--warn-soft)] text-warn">
+            <span className="chip chip-warn">
               <TriangleAlert className="size-3" aria-hidden /> Perfil de pruebas
             </span>
           )}
@@ -44,7 +40,7 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
         </div>
       </header>
 
-      <section className={`relative z-10 mx-auto flex min-h-[calc(100dvh-160px)] max-w-[480px] flex-col items-center justify-center px-6 transition-[opacity,transform,filter] duration-500 ${leaving ? "scale-[1.04] opacity-0 blur-sm" : ""}`}>
+      <section className={`relative z-10 mx-auto flex min-h-[calc(var(--vh100)-160px)] max-w-[440px] flex-col items-center justify-center px-6 transition-[opacity,transform,filter] duration-500 ${leaving ? "scale-[1.04] opacity-0 blur-sm" : ""}`}>
         {children}
       </section>
 
@@ -62,19 +58,12 @@ export function Wordmark({ sub }: { sub: string }) {
   return (
     <>
       <div className="rise flex flex-col items-center" style={{ animationDelay: "120ms" }}>
-        <NebulaMark size={64} className="drop-shadow-[0_0_40px_rgba(124,92,255,0.55)]" />
-        <h1 className="mt-6 text-[64px]">
-          <NebulaWordmark />
+        <h1 className="text-[104px]">
+          <BrandWordmark halo />
         </h1>
-        <p className="telemetry mt-4 flex items-center gap-2 text-[10px]">
-          <span>Lanza</span>
-          <span aria-hidden className="size-1 rounded-full bg-accent-a" />
-          <span>Compra en el bloque</span>
-          <span aria-hidden className="size-1 rounded-full bg-accent-b" />
-          <span>Sal a tu hora</span>
-        </p>
+        <p className="mt-5 text-[12.5px] font-medium text-faint">Lanza · compra en el bloque · sal a tu hora</p>
       </div>
-      <p className="rise mt-5 text-center text-[15px] text-muted" style={{ animationDelay: "180ms" }}>
+      <p className="rise mt-3 max-w-[360px] text-center text-[17px] leading-[1.35] tracking-[-0.022em] text-muted" style={{ animationDelay: "180ms" }}>
         {sub}
       </p>
     </>

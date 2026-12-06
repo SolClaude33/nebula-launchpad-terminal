@@ -38,12 +38,12 @@ export function AutomationsView() {
       <div className="flex items-end justify-between gap-4">
         <div>
           <p className="telemetry">Sistema</p>
-          <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Automatizaciones</h1>
+          <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Automatizaciones</h1>
           <p className="mt-1 max-w-[620px] text-[13px] text-muted">
             DCA y órdenes límite sobre tu propia posición. Corren en el servidor local mientras la bóveda está abierta; al bloquear o reiniciar quedan en pausa y solo se reanudan si lo confirmas. Pausar o parar nunca vende nada.
           </p>
         </div>
-        <button onClick={() => setForm({ edit: null, mint })} className="cta cta-fill flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] font-semibold">
+        <button onClick={() => setForm({ edit: null, mint })} className="cta flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] font-semibold">
           <Plus className="size-4" aria-hidden /> Nueva automatización
         </button>
       </div>

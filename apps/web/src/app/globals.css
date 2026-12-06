@@ -1,77 +1,115 @@
 @import "tailwindcss";
 
-/* ───────────────────────── Nébula · tokens ─────────────────────────
-   Dirección «Observatorio · segunda luz» (2026-11-10): instrumentación espacial, calmada y premium, con superficies
-   más legibles, radios mayores, etiquetas en mono y un primario sólido. La marca es el cometa (el acento de «Nébula»):
-   cabeza de luz de estrella (--star) y cola violeta → cian. Oscuro por defecto; el tema claro usa los mismos tokens. */
+/* ───────────────────────── Nox · tokens ─────────────────────────
+   Dirección «Cristal negro» (2026-11-11, a petición de Nicol: «tipo Apple pero en black mode», vanguardista).
+   Negro puro; la profundidad sale de bloques de superficie y de rellenos translúcidos, nunca de sombras. Botones en
+   cápsula, un solo azul para lo interactivo, colores de sistema para comprar/vender/avisar, tipografía apretada
+   (Inter con tamaño óptico) y cristal (desenfoque + filo de luz) solo en el armazón y en lo que flota. La «corona»
+   (anillo de luz de varios tonos) es la firma: aparece solo cuando algo está en marcha. Oscuro por defecto; el tema
+   claro usa los mismos nombres. */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #07080d;
-  --bg-tint: #0a0c15;
-  --surface-1: #0e1018;
-  --surface-2: #151824;
-  --surface-3: #1d2130;
-  /* fondo de los campos: hundido respecto al panel */
-  --field: #0a0c13;
-  --glass: rgba(16, 19, 29, 0.62);
-  --glass-strong: rgba(18, 21, 33, 0.82);
-  --border: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.13);
-  --text: #eceef6;
-  --text-muted: #9aa1b8;
-  --text-faint: #858da6; /* ≥ 4,5:1 sobre bg y superficies 1-3 (axe, §8.5) */
-  --accent-a: #7c5cff;
-  --accent-b: #22d3ee;
-  --accent: #9b85ff;
-  --accent-ink: #0b0717;
-  /* primario sólido (botones) y luz de estrella (la cabeza del cometa) */
-  --primary: #6c55f2;
-  --primary-hi: #8470ff;
-  --star: #fff1d0;
-  --buy: #22c55e;
-  --buy-soft: rgba(34, 197, 94, 0.12);
-  --sell: #f43f5e;
-  --sell-soft: rgba(244, 63, 94, 0.12);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.12);
-  --glow: rgba(124, 92, 255, 0.18);
-  --shadow-panel: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 50px -24px rgba(0, 0, 0, 0.8);
-  --shadow-float: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 30px 80px -20px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --grid-line: rgba(255, 255, 255, 0.055);
+  --bg: #000000;
+  --bg-tint: #0a0a0b;
+  --surface-1: #141416;
+  --surface-2: #1c1c1e;
+  --surface-3: #262628;
+  /* rellenos translúcidos (los «fills» de iOS): campos, botones neutros, pistas de selector */
+  --field: rgba(120, 120, 128, 0.22);
+  --fill: rgba(120, 120, 128, 0.24);
+  --fill-hi: rgba(120, 120, 128, 0.38);
+  --seg-thumb: #48484d;
+  --glass: rgba(22, 22, 24, 0.72);
+  --glass-strong: rgba(28, 28, 30, 0.88);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --text: #f5f5f7;
+  --text-muted: #aeaeb4;
+  --text-faint: #98989e; /* ≥ 4,5:1 sobre el negro, las superficies 1-3 y los rellenos (axe, §8.5) */
+  /* azul: lo interactivo. --primary rellena botones (texto blanco ≥ 4,5:1); --accent es el azul de texto y enlaces */
+  --primary: #0071e3;
+  --primary-hi: #0a84ff;
+  --accent: #2997ff;
+  --accent-ink: #ffffff;
+  /* tonos de papel: violeta = wallet dev, menta = bundle */
+  --accent-a: #bf5af2;
+  --accent-b: #63e6e2;
+  --star: #ffffff;
+  --pick: #2997ff;
+  --buy: #30d158;
+  --buy-soft: rgba(48, 209, 88, 0.15);
+  --sell: #ff5f57;
+  --sell-soft: rgba(255, 95, 87, 0.15);
+  --warn: #ff9f0a;
+  --warn-soft: rgba(255, 159, 10, 0.15);
+  --glow: rgba(10, 132, 255, 0.22);
+  --shadow-panel: none;
+  --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 1px 0 rgba(255, 255, 255, 0.07) inset, 0 28px 70px -18px rgba(0, 0, 0, 0.9);
+  --grid-line: rgba(255, 255, 255, 0.06);
+  --corona: #ff9f0a, #ff375f, #bf5af2, #0a84ff, #63e6e2, #ff9f0a;
+  /* Colores de identidad: cada sección, opción y papel tiene el suyo (los de sistema de Apple en oscuro) */
+  --c-blue: #0a84ff;
+  --c-green: #30d158;
+  --c-mint: #40cfc4;
+  --c-teal: #32ade6;
+  --c-indigo: #5e5ce6;
+  --c-purple: #bf5af2;
+  --c-pink: #ff375f;
+  --c-red: #ff453a;
+  --c-orange: #ff9f0a;
+  --c-yellow: #ffcc00;
+  --c-gray: #8e8e93;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f4f5f9;
-  --bg-tint: #eceef6;
+  --bg: #f5f5f7;
+  --bg-tint: #ececef;
   --surface-1: #ffffff;
-  --surface-2: #f0f2f8;
-  --surface-3: #e6e9f2;
-  --field: #ffffff;
-  --primary: #5b3df5;
-  --primary-hi: #6f55ff;
-  --star: #5b3df5;
-  --glass: rgba(255, 255, 255, 0.72);
-  --glass-strong: rgba(255, 255, 255, 0.9);
-  --border: rgba(12, 16, 32, 0.08);
-  --border-strong: rgba(12, 16, 32, 0.14);
-  --text: #0d1020;
-  --text-muted: #525a72;
-  --text-faint: #5c637b; /* ≥ 4,5:1 sobre las superficies claras */
-  --accent: #5b3df5;
+  --surface-2: #f0f0f3;
+  --surface-3: #e4e4e9;
+  --field: rgba(120, 120, 128, 0.12);
+  --fill: rgba(120, 120, 128, 0.14);
+  --fill-hi: rgba(120, 120, 128, 0.24);
+  --seg-thumb: #ffffff;
+  --glass: rgba(250, 250, 252, 0.8);
+  --glass-strong: rgba(255, 255, 255, 0.92);
+  --border: rgba(0, 0, 0, 0.09);
+  --border-strong: rgba(0, 0, 0, 0.17);
+  --text: #1d1d1f;
+  --text-muted: #4c4c50;
+  --text-faint: #5e5e63; /* ≥ 4,5:1 sobre las superficies claras */
+  --primary: #0071e3;
+  --primary-hi: #0077ed;
+  --accent: #0066cc;
   --accent-ink: #ffffff;
-  --buy: #15803d;
-  --buy-soft: rgba(21, 128, 61, 0.1);
-  --sell: #e11d48;
-  --sell-soft: rgba(225, 29, 72, 0.1);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.1);
-  --glow: rgba(91, 61, 245, 0.12);
-  --shadow-panel: 0 1px 2px rgba(12, 16, 32, 0.04), 0 12px 32px -18px rgba(12, 16, 32, 0.18);
-  --shadow-float: 0 30px 70px -24px rgba(12, 16, 32, 0.35), 0 0 0 1px rgba(12, 16, 32, 0.08);
-  --grid-line: rgba(12, 16, 32, 0.07);
+  --accent-a: #8944ab;
+  --accent-b: #0c7c78;
+  --star: #1d1d1f;
+  --pick: #0066cc;
+  --buy: #1b7f37;
+  --buy-soft: rgba(27, 127, 55, 0.11);
+  --sell: #d70015;
+  --sell-soft: rgba(215, 0, 21, 0.09);
+  --warn: #a35200;
+  --warn-soft: rgba(163, 82, 0, 0.11);
+  --glow: rgba(0, 113, 227, 0.14);
+  --shadow-panel: none;
+  --shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 28px 70px -22px rgba(0, 0, 0, 0.32);
+  --grid-line: rgba(0, 0, 0, 0.07);
+  --c-blue: #007aff;
+  --c-green: #28a745;
+  --c-mint: #0f9f97;
+  --c-teal: #1c8fc4;
+  --c-indigo: #5856d6;
+  --c-purple: #a03fd6;
+  --c-pink: #e0284f;
+  --c-red: #d92d20;
+  --c-orange: #d97706;
+  --c-yellow: #b98900;
+  --c-gray: #6e6e73;
 }
 
 @theme inline {
@@ -79,6 +117,8 @@
   --color-surface-1: var(--surface-1);
   --color-surface-2: var(--surface-2);
   --color-surface-3: var(--surface-3);
+  --color-fill: var(--fill);
+  --color-fill-hi: var(--fill-hi);
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
   --color-fg: var(--text);
@@ -91,22 +131,24 @@
   --color-sell: var(--sell);
   --color-warn: var(--warn);
 
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
-  --font-display: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-brand: var(--font-brand-face), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", monospace;
+  --font-display: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --color-star: var(--star);
   --color-primary: var(--primary);
 
+  --color-pick: var(--pick);
+
+  /* Radios concéntricos: celda · control · tarjeta elegible · panel · lo que flota. Los botones van en cápsula. */
   --radius-xs: 7px;
   --radius-sm: 10px;
-  --radius-md: 13px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
 
   --ease-out-soft: cubic-bezier(0.2, 0.8, 0.2, 1);
   --text-micro: 10.5px;
-  --text-micro--letter-spacing: 0.14em;
+  --text-micro--letter-spacing: 0.05em;
 }
 
 :root {
@@ -117,9 +159,39 @@
   --dur-3: 220ms;
   --dur-page: 420ms;
   --sidebar-w: 232px;
+  /* Armazón: barra superior, barra de estado inferior y (solo en pruebas) el aviso del perfil */
+  --topbar-h: 44px;
+  --status-h: 26px;
+  --banner-h: 0px;
+  /* Escala de toda la interfaz: 1 salvo en pantallas grandes (ver la regla de abajo). Con `zoom` en la raíz las
+     unidades de ventana también se multiplican, así que el alto de ventana «de verdad» es 100dvh / escala: usar
+     siempre --vh100 en lugar de 100dvh (y `min-h-[var(--vh100)]` en lugar de `min-h-dvh`). */
+  --ui-zoom: 1;
+  --vh100: calc(100dvh / var(--ui-zoom));
 }
 
-@property --cta-angle {
+/* Pantallas de 1920 × 1080 (la de referencia de Nicol): toda la interfaz un 14 % más grande. La app está pensada
+   a tamaño 1 para ventanas medianas; aquí sobra sitio y la letra de 13 px se queda pequeña. Lo que mide con
+   coordenadas del ratón (gráfico, panel flotante) lee la escala con `uiZoom()` (lib/ui-zoom.ts). */
+@media (min-width: 1800px) and (min-height: 900px) {
+  :root {
+    --ui-zoom: 1.14;
+  }
+  html {
+    zoom: 1.14;
+  }
+}
+
+/* Luz ambiental: el color del resplandor del fondo. Azul por defecto; el Live lo cambia por el color dominante de
+   la foto del token (lib/token-image.ts). Registrado como color para que el cambio sea una transición. */
+@property --ambient {
+  syntax: "<color>";
+  initial-value: #0a84ff;
+  inherits: true;
+}
+
+/* Ángulo de la corona: registrado para poder animarlo dentro de un conic-gradient */
+@property --corona-angle {
   syntax: "<angle>";
   initial-value: 0deg;
   inherits: false;
@@ -138,19 +210,27 @@
     color: var(--text);
   }
 
+  html {
+    transition: --ambient 1200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
   body {
     font-family: var(--font-sans);
-    font-feature-settings: "ss01", "cv11";
+    /* Inter con el corte óptico automático (texto / display) y el apretado de SF: −0,011em en cuerpo */
+    font-optical-sizing: auto;
+    letter-spacing: -0.011em;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   ::selection {
-    background: color-mix(in oklab, var(--accent-a) 45%, transparent);
+    background: color-mix(in oklab, var(--primary-hi) 45%, transparent);
     color: var(--text);
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent-b);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
 
@@ -161,41 +241,244 @@
 }
 
 @layer components {
-  /* Títulos y marca: Geist en seminegrita, sin cursiva (más legible que la serif). */
+  /* Títulos: seminegrita muy apretada (el gesto de Apple). Sin cursiva. */
   .font-display {
     font-weight: 600;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.028em;
   }
-  /* Solo para la marca (logotipo y cifras de cabecera): Unbounded */
+  /* Logotipo: la misma familia, seminegrita y apretada; la «o» es el anillo (components/brand.tsx) */
   .font-brand {
-    font-family: var(--font-brand);
+    font-family: var(--font-sans);
     font-weight: 600;
     letter-spacing: -0.035em;
   }
 
+/* Cifras: la misma sans con números tabulares (como Bolsa de Apple), no monoespaciada */
 .num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums slashed-zero;
-  letter-spacing: -0.01em;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum", "cv01" 0;
+  letter-spacing: -0.012em;
 }
 
-/* Micro-etiqueta de telemetría */
+/* Micro-etiqueta: versalitas de sistema (sans en mayúsculas con algo de aire), para rótulos de 10–11 px */
 .telemetry {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10.5px;
-  letter-spacing: 0.14em;
+  font-weight: 600;
+  letter-spacing: 0.045em;
   text-transform: uppercase;
   color: var(--text-faint);
 }
 
-/* Superficies */
+/* Superficies: bloque de color sobre el negro, con un filo apenas visible */
 .panel {
-  background: linear-gradient(180deg, color-mix(in oklab, var(--surface-1) 92%, var(--surface-2)), var(--surface-1) 72px);
+  background: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-panel);
 }
-/* Cabecera de panel: etiqueta en mono sobre una línea */
+/* Sección reglada: sin caja, separada por una línea */
+.ruled {
+  border-top: 1px solid var(--border);
+}
+/* Azulejo de icono (los de Ajustes de macOS): un cuadrado redondeado del color --tc con el icono en blanco. Es
+   la forma de meter color con criterio: cada sección, opción o papel lleva el suyo. El tamaño lo da la clase size-*. */
+.tile {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 30%;
+  color: #fff;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--tc, var(--c-blue)) 84%, #fff), var(--tc, var(--c-blue)) 62%, color-mix(in oklab, var(--tc, var(--c-blue)) 88%, #000));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+/* apagado: el mismo azulejo en gris, con un toque de su color (opciones sin elegir) */
+.tile-off {
+  color: color-mix(in oklab, var(--tc, var(--c-blue)) 70%, var(--text));
+  background: color-mix(in oklab, var(--tc, var(--c-blue)) 16%, var(--surface-3));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tc, var(--c-blue)) 22%, transparent);
+}
+
+/* Tarjeta de campo (Metadatos, montos de Wallets): el lenguaje de .pick, pero para escribir en vez de elegir. Azulejo
+   del color del campo a la izquierda (apagado mientras está vacío) y, al escribir, anillo y velo de ese color. */
+.fcard {
+  --pc: var(--accent);
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  padding: 0.5rem 0.8rem 0.5rem 0.6rem;
+  transition:
+    background var(--dur-2) var(--ease),
+    border-color var(--dur-2) var(--ease),
+    box-shadow var(--dur-2) var(--ease);
+}
+.fcard:hover {
+  border-color: color-mix(in oklab, var(--text) 32%, transparent);
+}
+.fcard:focus-within {
+  border-color: var(--pc);
+  box-shadow: 0 0 0 1px var(--pc) inset;
+  background:
+    radial-gradient(120% 150% at 0% 0%, color-mix(in oklab, var(--pc) 18%, transparent), transparent 62%),
+    color-mix(in oklab, var(--pc) 5%, var(--surface-1));
+}
+.fcard[data-invalid="true"] {
+  border-color: var(--sell);
+  box-shadow: 0 0 0 1px var(--sell) inset;
+}
+/* el control de dentro no lleva caja: la caja es la tarjeta (y su anillo, el foco) */
+.fcard-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  line-height: 1.4;
+}
+.fcard-input::placeholder {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+.fcard-input:focus,
+.fcard-input:focus-visible {
+  outline: none;
+}
+/* Tarjeta de papel (Wallets): el grupo de un papel —dev, bundle, snipe— con el filo y el velo de su color --tc */
+.rcard {
+  --tc: var(--c-gray);
+  border: 1px solid color-mix(in oklab, var(--tc) 38%, var(--border));
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(130% 110% at 0% 0%, color-mix(in oklab, var(--tc) 15%, transparent), transparent 58%),
+    color-mix(in oklab, var(--tc) 4%, var(--surface-1));
+}
+/* Opción de papel dentro del selector de una fila: al elegirla se rellena con el color de ese papel */
+.ropt {
+  height: 26px;
+  flex: 1;
+  border-radius: calc(var(--radius-sm) - 2px);
+  padding: 0 0.45rem;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.ropt:hover:not(:disabled) {
+  color: var(--text);
+}
+.ropt:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+.ropt[aria-checked="true"] {
+  font-weight: 600;
+  color: color-mix(in oklab, var(--tc) 62%, var(--text));
+  background: color-mix(in oklab, var(--tc) 24%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tc) 55%, transparent);
+}
+/* Barra apilada de costes (Revisar): un tramo por concepto, del color de su papel */
+.costbar {
+  display: flex;
+  height: 14px;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill);
+}
+.costbar > span {
+  min-width: 5px;
+  background: var(--tc);
+  transition: flex-grow var(--dur-3) var(--ease);
+}
+
+/* Tarjeta elegible (cadena, launchpad, modo): cada una con su color --pc. Al elegirla: anillo, velo y una marca
+   redonda arriba a la derecha, todo en ese color. */
+.pick {
+  --pc: var(--accent);
+  position: relative;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  transition:
+    background var(--dur-2) var(--ease),
+    border-color var(--dur-2) var(--ease),
+    box-shadow var(--dur-2) var(--ease),
+    color var(--dur-2) var(--ease);
+}
+.pick:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--text) 38%, transparent);
+  color: var(--text);
+}
+.pick[aria-checked="true"],
+.pick[aria-pressed="true"],
+.pick[data-on="true"] {
+  color: var(--text);
+  border-color: var(--pc);
+  box-shadow:
+    0 0 0 1px var(--pc) inset,
+    0 14px 34px -22px var(--pc);
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--pc) 26%, transparent), transparent 62%),
+    color-mix(in oklab, var(--pc) 9%, var(--surface-1));
+}
+/* la marca de elegida */
+.pick[aria-checked="true"]::after,
+.pick[aria-pressed="true"]::after,
+.pick[data-on="true"]::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M5 9.4l2.7 2.7L13 6.6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px 18px no-repeat,
+    var(--pc);
+}
+
+/* Línea de tiempo del lanzamiento: el bloque de una wallet, de su compra a su venta (como un evento de calendario):
+   franja del color del papel a la izquierda, relleno de ese color, y hacia la venta el relleno pasa al rojo. */
+.tl-block {
+  position: absolute;
+  top: 8px;
+  display: flex;
+  height: 44px;
+  min-width: 96px;
+  align-items: center;
+  overflow: hidden;
+  border-left: 3px solid var(--tc);
+  border-radius: 10px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--tc) 30%, var(--surface-1)), color-mix(in oklab, var(--tc) 12%, var(--surface-1)) 60%, color-mix(in oklab, var(--tc) 5%, var(--surface-1)));
+}
+.tl-block[data-end="sell"] {
+  border-right: 3px solid var(--sell);
+  background: linear-gradient(90deg, color-mix(in oklab, var(--tc) 30%, var(--surface-1)), color-mix(in oklab, var(--tc) 11%, var(--surface-1)) 52%, color-mix(in oklab, var(--sell) 26%, var(--surface-1)));
+}
+.tl-block[data-end="mc"] {
+  border-radius: 10px 0 0 10px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--tc) 30%, var(--surface-1)), color-mix(in oklab, var(--tc) 11%, var(--surface-1)) 55%, color-mix(in oklab, var(--sell) 20%, var(--surface-1)));
+}
+.tl-block[data-end="open"] {
+  border-radius: 10px 0 0 10px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--tc) 30%, var(--surface-1)), color-mix(in oklab, var(--tc) 10%, var(--surface-1)) 55%, transparent);
+}
+/* Cabecera de panel */
 .panel-head {
   display: flex;
   align-items: center;
@@ -203,134 +486,204 @@
   padding: 0.8rem 1rem;
   border-bottom: 1px solid var(--border);
 }
-/* Fila de plan (wallet, compra, espera…): tarjeta baja que se enciende al pasar */
+/* Fila de plan (wallet, compra, espera…): bloque bajo que se aclara al pasar */
 .row-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--surface-2) 55%, transparent);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--fill);
+  transition: background var(--dur-2) var(--ease);
+}
+.row-card:hover {
+  background: var(--fill-hi);
+}
+/* Insignia numerada de los pasos (01, 02…) */
+.step-no {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+/* Cristal: lo que flota sobre el contenido (barras, paleta, Instant Trade). Desenfoque, velo y un filo de luz arriba. */
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  /* valor fijo: el compilador descarta backdrop-filter con var() */
+  backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* `.reticle` (esquinas en L de una dirección anterior) no dibuja nada. Se conserva para no tocar cada pantalla. */
+.reticle {
+  position: relative;
+}
+
+.hover-glow {
   transition:
     border-color var(--dur-2) var(--ease),
     background var(--dur-2) var(--ease);
 }
-.row-card:hover {
-  border-color: var(--border-strong);
-  background: color-mix(in oklab, var(--surface-2) 85%, transparent);
-}
-/* Insignia numerada de los pasos (01, 02…) */
-.step-no {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: var(--text-faint);
-}
-
-.glass {
-  background: var(--glass);
-  border: 1px solid var(--border-strong);
-  /* valor fijo: el compilador descarta backdrop-filter con var() */
-  backdrop-filter: blur(18px) saturate(140%);
-}
-
-/* Retícula: esquinas en L para paneles principales */
-.reticle {
-  position: relative;
-}
-.reticle::before,
-.reticle::after {
-  content: "";
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  pointer-events: none;
-  --reticle: color-mix(in oklab, var(--accent-b) 55%, transparent);
-  transition: opacity var(--dur-3) var(--ease);
-}
-.reticle::before {
-  top: -1px;
-  left: -1px;
-  border-top: 1px solid var(--reticle);
-  border-left: 1px solid var(--reticle);
-  border-top-left-radius: var(--radius-lg);
-}
-.reticle::after {
-  bottom: -1px;
-  right: -1px;
-  border-bottom: 1px solid var(--reticle);
-  border-right: 1px solid var(--reticle);
-  border-bottom-right-radius: var(--radius-lg);
-}
-
-/* Glow suave al pasar por tarjetas */
-.hover-glow {
-  transition:
-    border-color var(--dur-2) var(--ease),
-    box-shadow var(--dur-3) var(--ease);
-}
 .hover-glow:hover {
   border-color: var(--border-strong);
-  box-shadow:
-    var(--shadow-panel),
-    0 0 0 1px color-mix(in oklab, var(--accent-a) 14%, transparent),
-    0 18px 40px -22px var(--glow);
 }
 
-/* CTA principal con borde degradado animado */
-.cta {
-  --cta-angle: 0deg;
+/* Corona: la firma. Un anillo de luz de varios tonos que gira despacio en el borde.
+   Solo para lo que está en marcha (lanzando, desbloqueando). */
+@keyframes corona-spin {
+  to {
+    --corona-angle: 360deg;
+  }
+}
+.corona {
   position: relative;
   isolation: isolate;
-  border-radius: var(--radius-md);
-  background:
-    linear-gradient(var(--surface-2), var(--surface-2)) padding-box,
-    conic-gradient(from var(--cta-angle), var(--accent-a), var(--accent-b), #c4b5fd, var(--accent-a)) border-box;
+}
+.corona::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(from var(--corona-angle), var(--corona));
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: corona-spin 5s linear infinite;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Halo del logotipo en las pantallas de bóveda: la corona difusa detrás de la «o»; al abrir, se enciende. */
+.brand-halo {
+  position: absolute;
+  inset: -0.34em;
+  border-radius: 50%;
+  background: conic-gradient(from var(--corona-angle), var(--corona));
+  filter: blur(0.2em);
+  opacity: 0.5;
+  animation: corona-spin 16s linear infinite;
+  transition:
+    opacity 600ms var(--ease),
+    transform 700ms var(--ease);
+}
+.brand-halo::after {
+  /* el disco: tapa el centro para que solo se vea el borde de luz */
+  content: "";
+  position: absolute;
+  inset: 0.2em;
+  border-radius: 50%;
+  background: #000;
+  filter: blur(0.07em);
+}
+.vault[data-warp="true"] .brand-halo {
+  opacity: 1;
+  transform: scale(1.5);
+}
+/* Limbo: el borde de un planeta a oscuras asomando por abajo */
+.vault-limb {
+  position: absolute;
+  left: 50%;
+  bottom: calc(-2300px + 17vh);
+  width: 2400px;
+  height: 2400px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  background: radial-gradient(closest-side, #000 97.4%, rgba(10, 132, 255, 0.09) 99.2%, transparent 100%);
+  box-shadow:
+    0 -1px 30px -4px rgba(41, 151, 255, 0.4),
+    0 -60px 160px -60px rgba(41, 151, 255, 0.22);
+  pointer-events: none;
+}
+
+/* Reproducir la línea de tiempo del lanzamiento: un cabezal que recorre la pista y un destello en cada compra o
+   venta cuando el cabezal llega a su momento (el retardo de cada destello lo pone el componente). */
+@keyframes tl-sweep {
+  0% { left: 0; opacity: 1; }
+  96% { opacity: 1; }
+  100% { left: 100%; opacity: 0; }
+}
+.tl-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  box-shadow: 0 0 14px 2px color-mix(in oklab, var(--text) 50%, transparent);
+  animation: tl-sweep 3200ms linear forwards;
+  pointer-events: none;
+}
+@keyframes tl-flash {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.tl-flash {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in oklab, currentColor 62%, transparent);
+  opacity: 0;
+  animation: tl-flash 750ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  pointer-events: none;
+}
+
+/* CTA principal (Lanzar, abrir el Live): cápsula azul, más alta, con un halo azul debajo */
+.cta {
+  position: relative;
+  border-radius: 999px;
   border: 1px solid transparent;
-  color: var(--text);
-  animation: cta-spin 6s linear infinite;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  letter-spacing: -0.014em;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.22) inset,
+    0 10px 30px -10px color-mix(in oklab, var(--primary-hi) 85%, transparent);
   transition:
     transform var(--dur-1) var(--ease),
-    box-shadow var(--dur-3) var(--ease),
+    background var(--dur-2) var(--ease),
+    box-shadow var(--dur-2) var(--ease),
     opacity var(--dur-2) var(--ease);
 }
 .cta:hover:not(:disabled) {
-  box-shadow: 0 0 0 4px var(--glow), 0 12px 30px -12px color-mix(in oklab, var(--accent-a) 60%, transparent);
+  background: color-mix(in oklab, var(--primary) 82%, var(--primary-hi));
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.26) inset,
+    0 12px 36px -8px color-mix(in oklab, var(--primary-hi) 95%, transparent);
 }
 .cta:active:not(:disabled) {
-  transform: translateY(1px) scale(0.995);
+  transform: scale(0.985);
 }
 .cta:disabled {
-  animation: none;
-  background:
-    linear-gradient(var(--surface-2), var(--surface-2)) padding-box,
-    linear-gradient(var(--border-strong), var(--border-strong)) border-box;
+  background: var(--fill);
+  box-shadow: none;
   color: var(--text-faint);
   cursor: not-allowed;
-}
-.cta-fill {
-  background:
-    linear-gradient(135deg, var(--accent-a), color-mix(in oklab, var(--accent-a) 50%, var(--accent-b))) padding-box,
-    conic-gradient(from var(--cta-angle), var(--accent-a), var(--accent-b), #c4b5fd, var(--accent-a)) border-box;
-  color: #fff;
-}
-@keyframes cta-spin {
-  to {
-    --cta-angle: 360deg;
-  }
 }
 
 /* Destellos de cifras */
 @keyframes flash-up {
-  0% { color: var(--buy); text-shadow: 0 0 18px color-mix(in oklab, var(--buy) 60%, transparent); }
-  100% { color: inherit; text-shadow: none; }
+  0% { color: var(--buy); }
+  100% { color: inherit; }
 }
 @keyframes flash-down {
-  0% { color: var(--sell); text-shadow: 0 0 18px color-mix(in oklab, var(--sell) 60%, transparent); }
-  100% { color: inherit; text-shadow: none; }
+  0% { color: var(--sell); }
+  100% { color: inherit; }
 }
 .flash-up { animation: flash-up 700ms var(--ease); }
 .flash-down { animation: flash-down 700ms var(--ease); }
 
 @keyframes row-in {
-  from { opacity: 0; transform: translateY(-6px); background: color-mix(in oklab, var(--accent-a) 10%, transparent); }
+  from { opacity: 0; transform: translateY(-6px); background: color-mix(in oklab, var(--primary-hi) 12%, transparent); }
   to { opacity: 1; transform: none; background: transparent; }
 }
 .row-in { animation: row-in 420ms var(--ease); }
@@ -355,26 +708,50 @@
 }
 .skeleton {
   border-radius: var(--radius-sm);
-  background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%);
+  background: linear-gradient(90deg, var(--surface-1) 0%, var(--surface-3) 50%, var(--surface-1) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.6s linear infinite;
 }
 
-/* Fondo de la app: rejilla tenue + nebulosa */
+/* Fondo de la app: negro con luz ambiental. Dos resplandores muy suaves del color --ambient (uno que asoma por
+   arriba, otro por la esquina inferior derecha); lo que va encima son islas opacas, así que la luz se ve en los
+   márgenes, bajo la barra superior translúcida y en el velo de las islas iluminadas (.isle-lit). */
 .app-backdrop {
+  position: relative;
+  isolation: isolate;
+  background: var(--bg);
+}
+.app-backdrop::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background:
-    radial-gradient(1100px 620px at 88% -12%, color-mix(in oklab, var(--accent-a) 12%, transparent), transparent 62%),
-    radial-gradient(900px 560px at -8% 108%, color-mix(in oklab, var(--accent-b) 7%, transparent), transparent 60%),
-    radial-gradient(circle at 1px 1px, var(--grid-line) 1px, transparent 1.6px) 0 0 / 28px 28px,
-    var(--bg);
-  background-attachment: fixed;
+    radial-gradient(1200px 560px at 58% -200px, color-mix(in oklab, var(--ambient) 26%, transparent), transparent 70%),
+    radial-gradient(760px 520px at 104% 108%, color-mix(in oklab, var(--ambient) 11%, transparent), transparent 70%);
+}
+:root[data-theme="light"] .app-backdrop::before {
+  opacity: 0.45;
+}
+
+/* Isla: una pieza de la pantalla de trabajo (gráfico, tabla, columna), redondeada y separada de las demás por aire
+   en lugar de líneas. Iluminada (.isle-lit): un velo del color ambiental que cae desde arriba. */
+.isle {
+  background-color: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.isle-lit {
+  background-image: linear-gradient(180deg, color-mix(in oklab, var(--ambient) 15%, transparent), transparent 132px);
 }
 
 /* Controles base */
 .field {
   width: 100%;
   background: var(--field);
-  border: 1px solid color-mix(in oklab, var(--border-strong) 80%, transparent);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 0.55rem 0.75rem;
   color: var(--text);
@@ -385,21 +762,22 @@
     background var(--dur-2) var(--ease);
 }
 .field::placeholder { color: var(--text-faint); }
-.field:hover { border-color: var(--border-strong); }
-.field:focus { outline: none; border-color: color-mix(in oklab, var(--accent-a) 80%, transparent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent-a) 22%, transparent); }
-.field[aria-invalid="true"] { border-color: color-mix(in oklab, var(--sell) 70%, transparent); box-shadow: 0 0 0 3px var(--sell-soft); }
+.field:hover { background: var(--fill-hi); }
+.field:focus { outline: none; background: var(--field); border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary-hi) 32%, transparent); }
+.field[aria-invalid="true"] { border-color: color-mix(in oklab, var(--sell) 80%, transparent); box-shadow: 0 0 0 3px var(--sell-soft); }
 
+/* Botón: cápsula con relleno translúcido. El primario es el único azul macizo de cada pantalla. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   font-size: 0.8125rem;
   font-weight: 500;
-  padding: 0.5rem 0.8rem;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  padding: 0.5rem 0.9rem;
+  border: 1px solid transparent;
+  background: var(--fill);
   color: var(--text);
   transition:
     background var(--dur-1) var(--ease),
@@ -407,28 +785,23 @@
     transform var(--dur-1) var(--ease),
     color var(--dur-1) var(--ease);
 }
-.btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
-.btn:active:not(:disabled) { transform: translateY(1px); }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
-/* Primario sólido: la acción principal de cada pantalla (no el CTA de lanzar, que conserva su borde vivo) */
+.btn:hover:not(:disabled) { background: var(--fill-hi); }
+.btn:active:not(:disabled) { transform: scale(0.98); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-primary {
-  background: linear-gradient(180deg, var(--primary-hi), var(--primary));
-  border-color: color-mix(in oklab, #fff 18%, var(--primary));
+  background: var(--primary);
+  border-color: transparent;
   color: #fff;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.22) inset,
-    0 10px 24px -12px color-mix(in oklab, var(--primary) 80%, transparent);
 }
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, color-mix(in oklab, var(--primary-hi) 88%, #fff), var(--primary-hi));
-  border-color: color-mix(in oklab, #fff 28%, var(--primary));
+  background: color-mix(in oklab, var(--primary) 80%, var(--primary-hi));
 }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
-.btn-ghost:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
-.btn-buy { background: var(--buy-soft); border-color: color-mix(in oklab, var(--buy) 35%, transparent); color: var(--buy); }
-.btn-buy:hover:not(:disabled) { background: color-mix(in oklab, var(--buy) 20%, transparent); border-color: var(--buy); }
-.btn-sell { background: var(--sell-soft); border-color: color-mix(in oklab, var(--sell) 35%, transparent); color: var(--sell); }
-.btn-sell:hover:not(:disabled) { background: color-mix(in oklab, var(--sell) 20%, transparent); border-color: var(--sell); }
+.btn-ghost:hover:not(:disabled) { color: var(--text); background: var(--fill); }
+.btn-buy { background: var(--buy-soft); border-color: transparent; color: var(--buy); }
+.btn-buy:hover:not(:disabled) { background: color-mix(in oklab, var(--buy) 26%, transparent); }
+.btn-sell { background: var(--sell-soft); border-color: transparent; color: var(--sell); }
+.btn-sell:hover:not(:disabled) { background: color-mix(in oklab, var(--sell) 26%, transparent); }
 
 .chip {
   display: inline-flex;
@@ -438,28 +811,28 @@
   padding: 0.15rem 0.55rem;
   font-size: 11px;
   font-weight: 500;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
+  border: 1px solid transparent;
+  background: var(--fill);
   color: var(--text-muted);
   white-space: nowrap;
 }
 
-.chip-buy { background: var(--buy-soft); border-color: color-mix(in oklab, var(--buy) 30%, transparent); color: var(--buy); }
-.chip-sell { background: var(--sell-soft); border-color: color-mix(in oklab, var(--sell) 30%, transparent); color: var(--sell); }
-.chip-warn { background: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 30%, transparent); color: var(--warn); }
-.chip-violet { background: color-mix(in oklab, var(--accent-a) 14%, transparent); border-color: color-mix(in oklab, var(--accent-a) 38%, transparent); color: var(--accent); }
-.chip-cyan { background: color-mix(in oklab, var(--accent-b) 11%, transparent); border-color: color-mix(in oklab, var(--accent-b) 32%, transparent); color: var(--accent-b); }
+.chip-buy { background: var(--buy-soft); color: var(--buy); }
+.chip-sell { background: var(--sell-soft); color: var(--sell); }
+.chip-warn { background: var(--warn-soft); color: var(--warn); }
+.chip-violet { background: color-mix(in oklab, var(--accent-a) 18%, transparent); color: color-mix(in oklab, var(--accent-a) 72%, var(--text)); }
+.chip-cyan { background: color-mix(in oklab, var(--accent-b) 14%, transparent); color: var(--accent-b); }
 
-/* Selector segmentado (dos o tres opciones en una cápsula) */
+/* Selector segmentado (el de iOS): pista translúcida y un pulgar más claro */
 .seg {
   display: inline-flex;
   padding: 2px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--field);
+  background: var(--fill);
 }
 .seg > button {
-  border-radius: calc(var(--radius-sm) - 3px);
+  border-radius: calc(var(--radius-sm) - 2px);
   color: var(--text-muted);
   transition:
     background var(--dur-1) var(--ease),
@@ -467,25 +840,128 @@
 }
 .seg > button:hover { color: var(--text); }
 .seg > button[aria-checked="true"],
+.seg > button[aria-selected="true"],
 .seg > button[aria-pressed="true"] {
-  background: var(--surface-3);
+  background: var(--seg-thumb);
   color: var(--text);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.09) inset,
+    0 2px 6px rgba(0, 0, 0, 0.28);
 }
 
+/* El armazón (barra lateral, margen del contenido, barra de estado) solo anima su ancho DESPUÉS de la primera
+   colocación: así al abrir el Live la barra aparece ya plegada, sin un barrido de 232 a 68 px. */
+.shell-anim {
+  transition: none;
+}
+:root[data-shell="ready"] .shell-anim {
+  transition:
+    width var(--dur-3) var(--ease),
+    padding var(--dur-3) var(--ease),
+    left var(--dur-3) var(--ease);
+}
+
+/* Alto útil bajo la barra superior y sobre la de estado: las pantallas de trabajo (Live, Wallets) lo llenan entero */
+.app-fill {
+  height: calc(var(--vh100) - var(--topbar-h) - var(--status-h) - var(--banner-h));
+}
+
+/* Pestaña en cápsula (pasos del asistente, filtros del feed, marcos del gráfico): la activa se rellena */
+.mtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.008em;
+  white-space: nowrap;
+  color: var(--text-muted);
+  padding: 0.36rem 0.72rem;
+  border-radius: 999px;
+  transition:
+    background var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
+}
+.mtab:hover { color: var(--text); background: color-mix(in oklab, var(--fill) 55%, transparent); }
+.mtab[aria-current="step"],
+.mtab[aria-selected="true"],
+.mtab[aria-pressed="true"],
+.mtab[aria-checked="true"] {
+  background: var(--fill-hi);
+  color: var(--text);
+}
+
+/* Cabecera de sección reglada (Token, Imagen, Plan de compra…): rótulo en seminegrita sobre una línea */
+.sec-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 34px;
+  padding: 0 1.5rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+
+/* Celda de orden rápida (comprar X SOL, vender N %): teñida, sin borde, en rejilla apretada */
+.qcell {
+  display: inline-grid;
+  place-items: center;
+  height: 26px;
+  min-width: 34px;
+  padding: 0 0.3rem;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition:
+    background var(--dur-1) var(--ease),
+    transform var(--dur-1) var(--ease);
+}
+.qcell:active:not(:disabled) { transform: scale(0.96); }
+.qcell:disabled { opacity: 0.36; cursor: not-allowed; }
+.qcell-buy { background: var(--buy-soft); color: var(--buy); }
+.qcell-buy:hover:not(:disabled) { background: color-mix(in oklab, var(--buy) 30%, transparent); }
+.qcell-sell { background: var(--sell-soft); color: var(--sell); }
+.qcell-sell:hover:not(:disabled) { background: color-mix(in oklab, var(--sell) 30%, transparent); }
+
+/* Barra de estado inferior: una línea callada, sin celdas */
+.statusbar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  height: var(--status-h);
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.statusbar > * { display: inline-flex; align-items: center; gap: 0.4rem; height: 100%; padding: 0 0.7rem; white-space: nowrap; }
+.statusbar button:hover, .statusbar a:hover { color: var(--text); }
+
 .kbd {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10.5px;
+  font-weight: 500;
   min-width: 1.35rem;
   height: 1.35rem;
-  padding: 0 0.3rem;
+  padding: 0 0.32rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  background: var(--surface-2);
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--fill);
   color: var(--text-muted);
 }
 
@@ -500,5 +976,4 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
-  .cta { animation: none; }
 }

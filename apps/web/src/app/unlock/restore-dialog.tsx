@@ -36,7 +36,7 @@ export function RestoreDialog({ onClose, onDone }: { onClose: () => void; onDone
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="restore-title" className="fixed inset-0 z-[95] grid place-items-center bg-black/60 backdrop-blur-sm" onKeyDown={(e) => e.key === "Escape" && !busy && onClose()}>
-      <form onSubmit={restore} className="glass rise w-[440px] rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]">
+      <form onSubmit={restore} className="glass rise w-[440px] rounded-[var(--radius-xl)] p-5 shadow-[var(--shadow-float)]">
         <h3 id="restore-title" className="text-[16px] font-semibold">
           Restaurar copia de seguridad
         </h3>
@@ -69,7 +69,7 @@ export function RestoreDialog({ onClose, onDone }: { onClose: () => void; onDone
           <button type="button" onClick={onClose} disabled={busy} className="btn h-9">
             Cancelar
           </button>
-          <button type="submit" disabled={!file || !password || (initialized && !current) || busy} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+          <button type="submit" disabled={!file || !password || (initialized && !current) || busy} className="cta h-9 px-4 text-[13px] font-semibold">
             {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
             {busy ? "Restaurando…" : "Restaurar"}
           </button>

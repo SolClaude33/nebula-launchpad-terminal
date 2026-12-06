@@ -1,7 +1,5 @@
 "use client";
 
-import { Check } from "lucide-react";
-
 export function Field({
   id,
   label,
@@ -36,58 +34,61 @@ export function Field({
   );
 }
 
-export function RadioCard({
-  checked,
-  onSelect,
-  title,
-  body,
-  badge,
-  disabled,
-  name,
-  value,
-}: {
-  checked: boolean;
-  onSelect: () => void;
-  title: string;
-  body: string;
-  badge?: React.ReactNode;
-  disabled?: boolean;
-  name: string;
-  value: string;
-}) {
+/**
+ * Tarjeta de campo (`.fcard`): el lenguaje de las tarjetas elegibles de Cadena y Modo, pero para escribir. A la
+ * izquierda el azulejo del color del campo —apagado mientras está vacío, encendido cuando tiene valor— y, al escribir,
+ * el anillo de ese color. `children` es el control (un `<input className="fcard-input">`, o lo que haga falta).
+ */
+export function FieldCard({ id, label, hint, icon, tone, on, error, children, className = "", top = false }: { id: string; label: string; hint?: React.ReactNode; icon: React.ReactNode; tone: string; on: boolean; error?: string; children: React.ReactNode; className?: string; /** azulejo arriba (campos altos, p. ej. un área de texto) */ top?: boolean }) {
   return (
-    <label
-      className={`hover-glow relative flex cursor-pointer gap-3 rounded-[var(--radius-md)] border p-3.5 transition-colors ${
-        checked ? "border-accent/50 bg-[color-mix(in_oklab,var(--accent-a)_8%,var(--surface-1))]" : "border-line bg-surface-1"
-      } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
-    >
-      <input type="radio" name={name} value={value} checked={checked} onChange={onSelect} disabled={disabled} className="peer sr-only" />
-      <span
-        aria-hidden
-        className={`mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent-b ${
-          checked ? "border-accent bg-accent" : "border-line-strong"
-        }`}
-      >
-        {checked && <Check className="size-2.5 text-[var(--accent-ink)]" strokeWidth={3} />}
-      </span>
-      <span className="min-w-0">
-        <span className="flex items-center gap-2 text-[13.5px] font-medium">
-          {title}
-          {badge}
+    <div className={className}>
+      <div className={`fcard ${top ? "!items-start" : ""}`} data-invalid={error ? "true" : undefined} style={{ "--pc": tone, "--tc": tone } as React.CSSProperties}>
+        <span aria-hidden className={`tile size-9 ${on ? "" : "tile-off"} ${top ? "mt-0.5" : ""}`}>
+          {icon}
         </span>
-        <span className="mt-0.5 block text-[12.5px] leading-relaxed text-muted">{body}</span>
-      </span>
-    </label>
+        <div className="min-w-0 flex-1">
+          <label htmlFor={id} className="flex items-baseline gap-2 text-[12px] leading-tight font-semibold text-muted">
+            {label}
+            {hint && <span className="text-[11.5px] font-normal text-faint">{hint}</span>}
+          </label>
+          {children}
+        </div>
+      </div>
+      {error && (
+        <p id={`${id}-msg`} className="mt-1.5 text-[12px] text-sell">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
-export function SectionTitle({ index, title, body }: { index: string; title: string; body?: string }) {
+/** Etiqueta mono de un grupo de opciones (BLOCKCHAIN, LAUNCHPAD…). */
+export function GroupLabel({ children, id }: { children: React.ReactNode; id?: string }) {
   return (
-    <div className="mb-5">
-      <p className="telemetry">{index}</p>
-      <h2 className="font-display mt-1 text-[30px] leading-tight">{title}</h2>
-      {body && <p className="mt-1 max-w-xl text-[13.5px] text-muted">{body}</p>}
-    </div>
+    <p id={id} className="telemetry mb-1.5">
+      {children}
+    </p>
+  );
+}
+
+/**
+ * Tarjeta elegible (`.pick`). Cada opción tiene su color (`tone`): el del azulejo de su icono y, al elegirla, el de
+ * su anillo, su velo y su marca. Es un radio dentro de un radiogroup.
+ */
+export function PickCard({ on, onClick, title, sub, icon, tone = "var(--accent)", disabled, className = "" }: { on: boolean; onClick?: () => void; title: string; sub?: React.ReactNode; icon?: React.ReactNode; tone?: string; disabled?: boolean; className?: string }) {
+  return (
+    <button type="button" role="radio" aria-checked={on} onClick={onClick} disabled={disabled} style={{ "--pc": tone, "--tc": tone } as React.CSSProperties} className={`pick flex min-h-[68px] items-center gap-3 py-2.5 pr-9 pl-3 text-left ${disabled ? "cursor-not-allowed opacity-50" : ""} ${className}`}>
+      {icon && (
+        <span aria-hidden className={`tile size-10 ${on ? "" : "tile-off"}`}>
+          {icon}
+        </span>
+      )}
+      <span className="min-w-0">
+        <span className="block truncate text-[15px] leading-tight font-semibold">{title}</span>
+        {sub && <span className="mt-0.5 block text-[12.5px] leading-snug text-muted">{sub}</span>}
+      </span>
+    </button>
   );
 }
 

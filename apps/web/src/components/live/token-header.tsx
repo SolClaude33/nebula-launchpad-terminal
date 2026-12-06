@@ -1,19 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Globe, Send, Star } from "lucide-react";
 import { trackToken, untrackToken, useTracked } from "@/lib/tracker";
 import { Address } from "@/components/address";
 import { LiveNumber } from "@/components/live-number";
 import { GraduationOrbit } from "./graduation-orbit";
+import { useTokenImage } from "@/lib/token-image";
 import { fmtMoney, lamToSol, useLive } from "@/lib/live";
-import { fmtNum, fmtSol, fmtUsd, timeAgo } from "@/lib/format";
+import { fmtNum, fmtSol, timeAgo } from "@/lib/format";
+import { BRAND } from "@/lib/brand";
 
-export function TokenGlyph({ symbol, size = 52 }: { symbol: string; size?: number }) {
+export function TokenGlyph({ symbol, size = 52, mint }: { symbol: string; size?: number; mint?: string | null }) {
+  const src = useTokenImage(mint);
   return (
     <span
       aria-hidden
-      className="relative grid shrink-0 place-items-center overflow-hidden rounded-[14px] border border-line-strong"
+      className="relative grid shrink-0 place-items-center overflow-hidden rounded-[var(--radius-md)] border border-line-strong"
       style={{ width: size, height: size, background: "radial-gradient(circle at 30% 25%, #c4b5fd, var(--accent-a) 45%, #0b1030 100%)" }}
     >
       <span className="absolute inset-[18%] rounded-full border border-white/25" />
@@ -21,6 +24,9 @@ export function TokenGlyph({ symbol, size = 52 }: { symbol: string; size?: numbe
       <span className="font-display relative text-[22px] text-white" style={{ fontSize: size * 0.42 }}>
         {(symbol[0] ?? "?").toUpperCase()}
       </span>
+      {/* la foto del token, encima de la inicial cuando ya está descargada */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- blob: local, no pasa por el optimizador */}
+      {src && <img src={src} alt="" className="absolute inset-0 size-full object-cover" />}
     </span>
   );
 }
@@ -40,7 +46,7 @@ const VENUE = {
 } as const;
 
 /** REQ-LIVE-006: seguir o dejar de seguir el token en el tracker. */
-function TrackStar({ mint }: { mint: string }) {
+export function TrackStar({ mint }: { mint: string }) {
   const items = useTracked((s) => s.items);
   const refresh = useTracked((s) => s.refresh);
   const [busy, setBusy] = useState(false);
@@ -67,7 +73,11 @@ function TrackStar({ mint }: { mint: string }) {
   );
 }
 
-export function TokenHeader({ mint }: { mint: string }) {
+/**
+ * Bloque compacto del token, arriba de la columna derecha del Live: nombre, CA, market cap grande con su variación,
+ * la órbita de la curva y lo que tus wallets han comprado y vendido (suma de los trades propios indexados).
+ */
+export function TokenBlock({ mint }: { mint: string }) {
   const info = useLive((s) => s.info)!;
   const token = useLive((s) => s.token);
   const stats = useLive((s) => s.stats);
@@ -75,111 +85,96 @@ export function TokenHeader({ mint }: { mint: string }) {
   const trades = useLive((s) => s.trades);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
   const mc = Number(info.marketCapLamports);
-  // Variación respecto al primer trade de la última hora indexada
-  const [now, setNow] = useState(0);
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    const id = setInterval(tick, 10_000);
-    const first = setTimeout(tick, 0);
-    return () => (clearInterval(id), clearTimeout(first));
-  }, []);
-  const hourAgo = now - 3600_000;
-  const ref = trades.find((t) => t.ts >= hourAgo);
-  const base = ref ? Number(ref.mc) : 0;
-  const chg = base > 0 ? ((mc - base) / base) * 100 : null;
+  // P&L de las wallets propias en este token: realizado + lo que vale lo que queda − su coste
+  const total = useLive((s) => s.position?.total ?? null);
+  const pnl = total ? total.realizedLamports + total.valueLamports - total.costLamports : 0;
+  const traded = !!total && (total.costLamports > 0 || total.realizedLamports !== 0);
   const ath = trades.reduce((a, t) => Math.max(a, Number(t.mc)), mc);
+  const own = useMemo(() => {
+    let bought = 0;
+    let sold = 0;
+    for (const t of trades) {
+      if (!t.own) continue;
+      if (t.side === "buy") bought += Number(t.lamports);
+      else sold += Number(t.lamports);
+    }
+    return { bought, sold };
+  }, [trades]);
   const name = token?.name ?? info.metadata?.name ?? "Token sin nombre";
   const symbol = token?.symbol ?? info.metadata?.symbol ?? "";
   const links = token?.links;
   const venue = VENUE[info.venue];
+  const tags = [info.mayhem ? "Mayhem" : "Classic", token?.feeMode ? (token.feeMode === "holders" ? "Holder rewards" : "Creator fees") : null, token?.own ? BRAND : null].filter(Boolean);
 
-  const stats4 = [
-    { k: "Precio", v: <LiveNumber value={info.priceLamports} format={(x) => `${(x / 1e3).toLocaleString("es-ES", { maximumFractionDigits: 3 })} µSOL`} />, wide: true },
-    { k: "Volumen", v: <LiveNumber value={lamToSol(stats?.volumeLamports ?? 0)} format={(x) => fmtSol(x, 1)} />, wide: false },
-    { k: holders && !holders.complete ? "Holders (top)" : "Holders", v: <span className="num">{holders ? fmtNum(holders.count) : "—"}</span>, wide: false },
-    { k: "ATH indexado", v: <span className="num">{fmtMoney(ath, solUsd)}</span>, wide: true },
+  const mini = [
+    { k: "Precio", v: <LiveNumber value={info.priceLamports} format={(x) => `${(x / 1e3).toLocaleString("es-ES", { maximumFractionDigits: 2 })} µ`} />, t: "Precio por token, en µSOL" },
+    { k: "Volumen", v: <LiveNumber value={lamToSol(stats?.volumeLamports ?? 0)} format={(x) => fmtSol(x, 1)} />, t: "Volumen indexado" },
+    { k: holders && !holders.complete ? "Top" : "Holders", v: <span className="num">{holders ? fmtNum(holders.count) : "—"}</span>, t: holders && !holders.complete ? "El RPC solo da los mayores holders" : "Holders" },
+    { k: "ATH", v: <span className="num">{fmtMoney(ath, solUsd)}</span>, t: "Máximo indexado del market cap" },
   ];
 
   return (
-    <section aria-label="Resumen del token" className="panel reticle flex items-center gap-6 overflow-hidden px-5 py-4">
-      <div className="flex min-w-0 items-center gap-4">
-        <TokenGlyph symbol={symbol || name} />
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-[19px] font-semibold tracking-[-0.01em]">{name}</h1>
-            {symbol && <span className="num text-[13px] text-muted">${symbol}</span>}
+    <section aria-label="Resumen del token" className="isle isle-lit shrink-0">
+      <div className="flex items-center gap-3 px-3 pt-2.5 pb-1.5">
+        <TokenGlyph symbol={symbol || name} size={44} mint={mint} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            <h1 className="truncate text-[16.5px] leading-tight font-semibold tracking-[-0.02em]">{symbol || name}</h1>
             <TrackStar mint={mint} />
-            <span className="chip hidden h-5 px-1.5 text-[10.5px] xl:inline-flex">{info.mayhem ? "Mayhem" : "Classic"}</span>
-            {token?.feeMode && <span className="chip hidden h-5 px-1.5 text-[10.5px] xl:inline-flex">{token.feeMode === "holders" ? "Holder rewards" : "Creator fees"}</span>}
-            {token?.own && <span className="chip hidden h-5 border-accent/30 px-1.5 text-[10.5px] text-accent xl:inline-flex">lanzado con Nébula</span>}
           </div>
-          <div className="mt-1 flex items-center gap-3 text-[12px] whitespace-nowrap text-muted">
-            <Address value={mint} kind="token" head={6} tail={4} />
-            {token?.createdAt ? (
-              <>
-                <span className="hidden text-faint xl:inline">·</span>
-                <span className="hidden xl:inline">creado hace {timeAgo(token.createdAt)}</span>
-              </>
-            ) : null}
-            {links && (links.x || links.telegram || links.web) && (
-              <>
-                <span className="text-faint">·</span>
-                <span className="flex items-center gap-1.5">
-                  {links.x && (
-                    <a href={links.x} target="_blank" rel="noreferrer" aria-label="X del token" className="hover:text-fg">
-                      <XIcon className="size-3.5" />
-                    </a>
-                  )}
-                  {links.telegram && (
-                    <a href={links.telegram} target="_blank" rel="noreferrer" aria-label="Telegram del token" className="hover:text-fg">
-                      <Send className="size-3.5" />
-                    </a>
-                  )}
-                  {links.web && (
-                    <a href={links.web} target="_blank" rel="noreferrer" aria-label="Web del token" className="hover:text-fg">
-                      <Globe className="size-3.5" />
-                    </a>
-                  )}
-                </span>
-              </>
+          <div className="flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-muted">
+            <Address value={mint} kind="token" head={5} tail={4} className="text-faint" />
+            {links?.x && (
+              <a href={links.x} target="_blank" rel="noreferrer" aria-label="X del token" className="text-faint hover:text-fg">
+                <XIcon className="size-3" />
+              </a>
+            )}
+            {links?.telegram && (
+              <a href={links.telegram} target="_blank" rel="noreferrer" aria-label="Telegram del token" className="text-faint hover:text-fg">
+                <Send className="size-3" />
+              </a>
+            )}
+            {links?.web && (
+              <a href={links.web} target="_blank" rel="noreferrer" aria-label="Web del token" className="text-faint hover:text-fg">
+                <Globe className="size-3" />
+              </a>
             )}
           </div>
         </div>
+        <div className="shrink-0" title={`${venue.label} · ${venue.hint} · fee del pad ${(info.padFeeBps / 100).toLocaleString("es-ES")} %`}>
+          <GraduationOrbit pct={info.graduationPct} target={info.venue === "curve" ? fmtMoney(info.graduationMcLamports, solUsd) : info.venue === "pumpswap" ? "PumpSwap" : "migrando"} size={52} />
+        </div>
       </div>
+      <p className="telemetry truncate px-3 pb-1.5 text-[9.5px]" title={name}>
+        {name !== symbol && <span className="tracking-normal text-muted normal-case">{name} · </span>}
+        {tags.join(" · ")} · {venue.label}
+        {token?.createdAt ? ` · hace ${timeAgo(token.createdAt)}` : ""}
+      </p>
 
-      <div className="shrink-0 border-l border-line pl-6">
-        <p className="telemetry">Market cap</p>
-        <p className="mt-0.5 flex items-baseline gap-2 whitespace-nowrap">
-          <span className="text-[28px] leading-tight font-medium tracking-[-0.02em]">
-            <LiveNumber value={mc} format={(x) => (solUsd ? fmtUsd(lamToSol(x) * solUsd, false).replace(/,\d+$/, "") : fmtSol(lamToSol(x), 2))} />
-          </span>
-          {chg !== null && (
-            <span className={`num text-[12.5px] ${chg >= 0 ? "text-buy" : "text-sell"}`}>
-              {chg >= 0 ? "+" : ""}
-              {chg.toFixed(1).replace(".", ",")} % 1 h
-            </span>
-          )}
-        </p>
-        {solUsd && <p className="num text-[11.5px] text-faint">{fmtSol(lamToSol(mc), 2)}</p>}
-      </div>
+      <dl className="grid grid-cols-[1.3fr_1fr_1fr] border-t border-line text-center">
+        <div className="px-1 py-1.5" title="P&L de tus wallets en este token: realizado (ventas) + lo que vale lo que queda − su coste">
+          <dt className="telemetry text-[9px]">Tu P&L</dt>
+          <dd className={`num text-[19px] leading-tight font-semibold tracking-[-0.02em] ${!traded ? "text-faint" : pnl >= 0 ? "text-buy" : "text-sell"}`}>{traded ? `${pnl >= 0 ? "+" : "−"}${fmtSol(lamToSol(Math.abs(pnl)), 3)}` : "—"}</dd>
+          <dd className="num text-[10.5px] leading-tight text-faint">{traded && total && total.costLamports > 0 ? `${pnl >= 0 ? "+" : "−"}${Math.abs((pnl / total.costLamports) * 100).toFixed(1).replace(".", ",")} % sobre el coste` : "aún sin operar"}</dd>
+        </div>
+        <div className="flex flex-col justify-center border-l border-line px-1 py-1.5" title="Suma de las compras de tus wallets en este token (trades indexados)">
+          <dt className="telemetry text-[9px]">Comprado</dt>
+          <dd className="num text-[13px] text-buy">{fmtSol(lamToSol(own.bought), 2)}</dd>
+        </div>
+        <div className="flex flex-col justify-center border-l border-line px-1 py-1.5" title="Suma de las ventas de tus wallets en este token (trades indexados)">
+          <dt className="telemetry text-[9px]">Vendido</dt>
+          <dd className="num text-[13px] text-sell">{fmtSol(lamToSol(own.sold), 2)}</dd>
+        </div>
+      </dl>
 
-      <dl className="hidden min-w-0 flex-1 gap-6 overflow-hidden xl:flex">
-        {stats4.map((s) => (
-          <div key={s.k} className={`shrink-0 ${s.wide ? "hidden 2xl:block" : ""}`}>
-            <dt className="telemetry text-[9.5px]">{s.k}</dt>
-            <dd className="mt-1 text-[13.5px] whitespace-nowrap">{s.v}</dd>
+      <dl className="grid grid-cols-4 border-t border-line [@media(max-height:800px)]:hidden">
+        {mini.map((m, i) => (
+          <div key={m.k} title={m.t} className={`min-w-0 px-1 py-1.5 text-center ${i ? "border-l border-line" : ""}`}>
+            <dt className="telemetry text-[9px]">{m.k}</dt>
+            <dd className="truncate text-[11.5px]">{m.v}</dd>
           </div>
         ))}
       </dl>
-
-      <div className="ml-auto flex shrink-0 items-center gap-3 xl:ml-0">
-        <div className="hidden text-right xl:block">
-          <p className="telemetry">{venue.label}</p>
-          <p className="mt-1 text-[12px] whitespace-nowrap text-muted">{venue.hint}</p>
-          <p className="text-[11px] whitespace-nowrap text-faint">fee del pad {(info.padFeeBps / 100).toLocaleString("es-ES")} %</p>
-        </div>
-        <GraduationOrbit pct={info.graduationPct} target={info.venue === "curve" ? `de ${fmtMoney(info.graduationMcLamports, solUsd)}` : info.venue === "pumpswap" ? "PumpSwap" : "migrando"} size={96} />
-      </div>
     </section>
   );
 }

@@ -1,18 +1,17 @@
 "use client";
 
-// Raíl izquierdo del asistente (token, CA, pasos, coste por lanzamiento) y panel de lanzamiento de un solo botón:
-// al pulsar «Lanzar» el servidor comprueba saldos, metadatos y la simulación y lanza en la misma llamada.
-// Sin dry-run aparte: si algo falla, no se envía nada y aquí se ve qué y cómo corregirlo.
+// Costes, estimaciones y el panel de lanzamiento de un solo botón: al pulsar «Lanzar» se abre el Live del token en ese
+// mismo clic y el servidor comprueba saldos, metadatos y la simulación y lanza en la misma llamada. Sin dry-run aparte:
+// si algo falla, no se envía nada y se ve qué y cómo corregirlo. (La tira del token es ahora `LaunchHeader`.)
 import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Activity, AlertCircle, CalendarClock, Check, CheckCircle2, CircleDashed, CloudOff, Info, Loader2, PauseCircle, Rocket, Table2, XCircle } from "lucide-react";
 import { Address } from "@/components/address";
 import { api } from "@/lib/api";
-import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, useDraft, HOLDER_BUFFER, DEV_BUFFER, type Issue, sellList } from "@/lib/draft";
+import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, useDraft, HOLDER_BUFFER, DEV_BUFFER, sellList } from "@/lib/draft";
 import { useLaunchRun, type LaunchView } from "@/lib/launch-run";
 import { fmtLamports, useChain, useBundleTip, useJitoTip } from "@/lib/chain";
-import { TokenGlyph } from "@/components/live/token-header";
 import { useLaunchData } from "./use-launch-data";
 import { LaunchBuys, LaunchSells } from "./launch-buys";
 
@@ -86,129 +85,10 @@ export function useLaunchCosts() {
   return { devBuy, buys, extra, tips, total: devBuy + buys + extra, bundleCount: bAmounts.length, snipeCount: sAmounts.length, amounts: [...bAmounts, ...sAmounts] };
 }
 
-type D = ReturnType<typeof useDraft.getState>["draft"];
-const STEP_META: { n: number; title: string; sub: (d: D, devLabel?: string) => string }[] = [
-  { n: 1, title: "Metadatos", sub: (d) => (d.name && d.symbol ? `$${d.symbol} · ${d.mode === "mayhem" ? "Mayhem" : "Classic"}` : "Nombre, símbolo e imagen") },
-  { n: 2, title: "Modo", sub: (d) => (d.launchMode === "quick" ? "Quick" : d.launchMode === "pro" ? "Pro · esperas por wallet" : "Manual · solo crear") + (d.guardEnabled && d.launchMode !== "manual" ? " · Guard" : "") },
-  { n: 3, title: "Wallets", sub: (_d, devLabel) => devLabel ?? "Sin wallet dev" },
-  { n: 4, title: "Parámetros", sub: (d) => `Dev buy ${d.devBuy || "—"} SOL${d.launchMode === "manual" ? "" : ` · ${d.amountMode === "fixed" ? `${d.fixedAmount} por wallet` : d.amountMode === "range" ? `${d.rangeMin}–${d.rangeMax}` : "por wallet"}`}` },
-  { n: 5, title: "Revisar y lanzar", sub: () => "Un clic: comprueba y lanza" },
-];
-
-/** Raíl izquierdo: el token, su CA, los pasos y lo que cuesta cada lanzamiento. */
-export function LaunchRail({ step, goto, list }: { step: number; goto: (s: number, field?: string) => void; list: Issue[] }) {
-  const d = useDraft((s) => s.draft);
-  const view = useLaunchRun((s) => s.view);
-  const { byId } = useLaunchData();
-  const c = useLaunchCosts();
-  const [vanity, setVanity] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    api<{ bound: string | null }>(`/launches/${d.draftId}/vanity`).then((v) => alive && setVanity(v.bound), () => {});
-    return () => {
-      alive = false;
-    };
-  }, [d.draftId, step]);
-  const ca = view?.mint ?? vanity;
-  const dev = byId.get(d.devWalletId);
-  const devSub = dev ? `${dev.label}${buysAfterCreate(d) ? ` · ${c.bundleCount} bundle · ${c.snipeCount} snipe` : " · Manual"}` : undefined;
-  const pending = (n: number) => list.filter((i) => i.step === n).length;
-
-  return (
-    <aside aria-label="Lanzamiento" className="sticky top-[64px] flex h-[calc(100dvh-80px)] flex-col border-r border-line">
-      <div className="p-4">
-        <div className="flex items-center gap-3">
-          {d.image?.url && !d.image.type.startsWith("video") ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={d.image.url} alt="" className="size-12 shrink-0 rounded-[14px] border border-line-strong object-cover" />
-          ) : (
-            <TokenGlyph symbol={d.symbol || "?"} size={48} />
-          )}
-          <div className="min-w-0">
-            <p className={`truncate text-[15px] font-semibold ${d.name ? "" : "text-muted"}`}>{d.name || "Sin nombre"}</p>
-            <p className="num truncate text-[12px] text-muted">{d.symbol ? `$${d.symbol}` : "$—"} · Pump.fun</p>
-          </div>
-        </div>
-        <div className="mt-3 rounded-[var(--radius-sm)] border border-line bg-surface-1 px-3 py-2">
-          <div className="flex items-center justify-between gap-2 text-[12px]">
-            <span className="telemetry text-[9.5px]">CA</span>
-            {ca ? <Address value={ca} kind="token" head={6} tail={6} className="text-[12px]" /> : <span className="text-faint">se reserva al lanzar</span>}
-          </div>
-          <p className="mt-0.5 text-[11px] text-faint">{vanity ? "Mint personalizado reservado para ti" : ca ? "Reservado para este borrador" : "O elige uno personalizado en Metadatos"}</p>
-        </div>
-        <div className="mt-3">
-          <SaveChip />
-        </div>
-      </div>
-
-      <nav aria-label="Pasos del lanzamiento" className="px-2">
-        <ol className="relative space-y-1">
-          {/* línea de recorrido detrás de las insignias */}
-          <span aria-hidden className="absolute top-6 bottom-6 left-[25px] w-px bg-line-strong" />
-          {STEP_META.map((m) => {
-            const current = m.n === step;
-            const p = m.n < STEP_META.length ? pending(m.n) : 0;
-            const done = m.n < step && p === 0;
-            return (
-              <li key={m.n}>
-                <button
-                  onClick={() => goto(m.n)}
-                  aria-current={current ? "step" : undefined}
-                  className={`relative flex w-full items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-left transition-colors ${current ? "bg-surface-2 text-fg shadow-[0_0_0_1px_var(--border-strong)_inset]" : "text-muted hover:bg-surface-1 hover:text-fg"}`}
-                >
-                  <span
-                    className={`num grid size-7 shrink-0 place-items-center rounded-full border text-[12px] ${
-                      current ? "border-transparent bg-gradient-to-br from-accent-a to-accent-b text-white shadow-[0_0_0_4px_var(--glow)]" : done ? "border-buy/40 bg-[color-mix(in_oklab,var(--buy)_16%,var(--surface-1))] text-buy" : "border-line-strong bg-surface-1"
-                    }`}
-                  >
-                    {done ? <Check className="size-3.5" aria-hidden /> : m.n}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[13.5px] font-medium">{m.title}</span>
-                    <span className="block truncate text-[11.5px] text-faint">{m.sub(d, devSub)}</span>
-                  </span>
-                  {p > 0 && m.n !== step && (
-                    <span className="chip num h-5 border-warn/30 px-1.5 text-[10.5px] text-warn" aria-label={`${p} pendientes`}>
-                      {p}
-                    </span>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </nav>
-
-      <div className="mt-auto border-t border-line p-4">
-        <p className="telemetry mb-2 text-[9.5px]">Por lanzamiento</p>
-        <dl className="space-y-1.5 text-[12.5px]">
-          <div className="flex justify-between gap-2">
-            <dt className="text-muted">Dev buy</dt>
-            <dd className="num">{c.devBuy > 0n ? fmtLamports(c.devBuy, 3) : "Ninguno"}</dd>
-          </div>
-          <div className="flex justify-between gap-2">
-            <dt className="text-muted">Compras {buysAfterCreate(d) ? `(${c.bundleCount + c.snipeCount})` : ""}</dt>
-            <dd className="num">{fmtLamports(c.buys, 3)}</dd>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <dt className="flex items-center gap-1 text-muted">
-              Fees, propinas y rent <Tip text="Estimado: 5.000 lamports por firma, cuentas de token de cada comprador, rent de la creación (mint y curva) y las propinas de Jito si están activas. La priority fee sale de Ajustes." />
-            </dt>
-            <dd className="num">≈ {fmtLamports(c.extra, 4)}</dd>
-          </div>
-          <div className="!mt-2 flex justify-between gap-2 border-t border-line pt-2">
-            <dt className="font-medium">Total</dt>
-            <dd className="num text-[15px] font-medium">≈ {fmtLamports(c.total, 3)}</dd>
-          </div>
-        </dl>
-      </div>
-    </aside>
-  );
-}
-
 /**
- * Coste desglosado antes del clic único (sin dry-run aparte, esto es lo que se ve antes de mover dinero):
- * propina del bundle y de cada snipe por separado y la priority fee de Ajustes por transacción.
+ * Coste desglosado antes del clic único (sin dry-run aparte, esto es lo que se ve antes de mover dinero), como una
+ * barra apilada: un tramo por concepto, del color de su papel (dev violeta, bundle menta, snipe verde; propinas en
+ * naranja, priority fee en amarillo, firmas y rent en gris), con su leyenda debajo, que es a la vez la tabla de cifras.
  */
 export function LaunchCostBreakdown() {
   const d = useDraft((s) => s.draft);
@@ -223,33 +103,57 @@ export function LaunchCostBreakdown() {
   const sellCount = sellList(d).length;
   const txs = 1 + c.bundleCount + c.snipeCount + sellCount;
   const prio = prioSol === null ? null : BigInt(Math.round(prioSol * 1e9)) * BigInt(txs);
-  const rows: [string, bigint | null, string][] = [
-    ["Dev buy", c.devBuy, "Va en la misma transacción que la creación."],
-    ...(buysAfterCreate(d) ? ([[`Compras (${c.bundleCount} bundle · ${c.snipeCount} snipe)`, c.buys, "Suma de lo que compra cada wallet, en orden."]] as [string, bigint, string][]) : []),
-    ...(jitoTip > 0n && c.bundleCount > 0 ? ([["Propina del bundle", bundleTip, "Una sola, en la última compra del bundle. Se cambia en Ajustes › Jito. Solo se paga si el bundle aterriza."]] as [string, bigint, string][]) : []),
-    ...(jitoTip > 0n && c.snipeCount > 0 ? ([[`Propinas de snipe (${c.snipeCount} × ${fmtLamports(jitoTip, 6)})`, jitoTip * BigInt(c.snipeCount), "Cada compra del snipe lleva la propina general de Jito."]] as [string, bigint, string][]) : []),
-    ...(jitoTip > 0n && c.bundleCount === 0 ? ([["Propina de la creación", jitoTip, "La creación sale con la propina general si cabe en la transacción."]] as [string, bigint, string][]) : []),
-    ...(jitoTip > 0n && sellCount > 0 ? ([[`Propinas de las ventas (${sellCount} × ${fmtLamports(jitoTip, 6)})`, jitoTip * BigInt(sellCount), "Cada venta programada lleva la propina general de Jito, solo si esa venta entra."]] as [string, bigint, string][]) : []),
-    [`Priority fee (${txs} tx)`, prio, sellCount ? "La de Ajustes, por cada transacción (creación, compras y ventas programadas)." : "La de Ajustes, por cada transacción."],
-    ["Firmas y rent (estimado)", c.extra - c.tips, "5.000 lamports por firma, cuentas de token de cada comprador y rent de la creación (mint y curva). El rent de las cuentas de token se recupera al cerrarlas."],
+  const sumOf = (l: bigint[]) => l.reduce((a, x) => a + x, 0n);
+  const bundleBuys = sumOf(c.amounts.slice(0, c.bundleCount));
+  const snipeBuys = sumOf(c.amounts.slice(c.bundleCount));
+  const TIP = "var(--c-orange)";
+  type Row = { k: string; v: bigint | null; t: string; tone: string };
+  const rows: Row[] = [
+    { k: "Dev buy", v: c.devBuy, t: "Va en la misma transacción que la creación.", tone: "var(--c-purple)" },
+    ...(c.bundleCount > 0 ? [{ k: `Compras del bundle (${c.bundleCount})`, v: bundleBuys, t: "Lo que compran las wallets del bundle, en el mismo bloque que la creación.", tone: "var(--c-mint)" }] : []),
+    ...(c.snipeCount > 0 ? [{ k: `Compras del snipe (${c.snipeCount})`, v: snipeBuys, t: "Suma de lo que compra cada wallet del snipe, en orden.", tone: "var(--c-green)" }] : []),
+    ...(jitoTip > 0n && c.bundleCount > 0 ? [{ k: "Propina del bundle", v: bundleTip, t: "Una sola, en la última compra del bundle. Se cambia en Ajustes › Jito. Solo se paga si el bundle aterriza.", tone: TIP }] : []),
+    ...(jitoTip > 0n && c.snipeCount > 0 ? [{ k: `Propinas de snipe (${c.snipeCount} × ${fmtLamports(jitoTip, 6)})`, v: jitoTip * BigInt(c.snipeCount), t: "Cada compra del snipe lleva la propina general de Jito.", tone: TIP }] : []),
+    ...(jitoTip > 0n && c.bundleCount === 0 ? [{ k: "Propina de la creación", v: jitoTip, t: "La creación sale con la propina general si cabe en la transacción.", tone: TIP }] : []),
+    ...(jitoTip > 0n && sellCount > 0 ? [{ k: `Propinas de las ventas (${sellCount} × ${fmtLamports(jitoTip, 6)})`, v: jitoTip * BigInt(sellCount), t: "Cada venta programada lleva la propina general de Jito, solo si esa venta entra.", tone: TIP }] : []),
+    { k: `Priority fee (${txs} tx)`, v: prio, t: sellCount ? "La de Ajustes, por cada transacción (creación, compras y ventas programadas)." : "La de Ajustes, por cada transacción.", tone: "var(--c-yellow)" },
+    { k: "Firmas y rent (estimado)", v: c.extra - c.tips, t: "5.000 lamports por firma, cuentas de token de cada comprador y rent de la creación (mint y curva). El rent de las cuentas de token se recupera al cerrarlas.", tone: "var(--c-gray)" },
   ];
-  const total = rows.reduce((a, [, v]) => a + (v ?? 0n), 0n);
+  const total = rows.reduce((a, r) => a + (r.v ?? 0n), 0n);
+  const share = (v: bigint | null) => (v && total > 0n ? (Number(v) / Number(total)) * 100 : 0);
+  const pctText = (v: bigint | null) => {
+    const p = share(v);
+    return p === 0 ? "" : p < 0.1 ? "< 0,1 %" : `${p.toLocaleString("es-ES", { maximumFractionDigits: p < 10 ? 1 : 0 })} %`;
+  };
+  const compras = c.devBuy + bundleBuys + snipeBuys;
   return (
     <div className="panel p-4">
-      <p className="telemetry mb-2.5">Coste de este lanzamiento</p>
-      <dl className="space-y-1.5 text-[12.5px]">
-        {rows.map(([k, v, t]) => (
-          <div key={k} className="flex items-center justify-between gap-2">
-            <dt className="flex items-center gap-1 text-muted">
-              {k} <Tip text={t} />
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <p className="telemetry">Coste de este lanzamiento</p>
+          <p className="mt-1 text-[12px] text-muted">
+            <span className="num text-fg">{fmtLamports(compras, 3)}</span> en compras · <span className="num text-fg">≈ {fmtLamports(total - compras, 4)}</span> en fees, propinas y rent
+          </p>
+        </div>
+        <p className="font-display num text-[22px] leading-none">≈ {fmtLamports(total, 4)}</p>
+      </div>
+      {/* la barra: decorativa para lectores de pantalla, que tienen las mismas cifras en la lista de debajo */}
+      <div aria-hidden className="costbar mt-3">
+        {rows.map((r) => (r.v && r.v > 0n ? <span key={r.k} title={`${r.k}: ${fmtLamports(r.v, r.v < 10_000_000n ? 6 : 3)}`} style={{ flexGrow: Number(r.v), flexBasis: 0, "--tc": r.tone } as React.CSSProperties} /> : null))}
+      </div>
+      <dl className="mt-3 space-y-1.5 text-[12.5px]">
+        {rows.map((r) => (
+          <div key={r.k} className="flex items-center gap-2">
+            <span aria-hidden className="size-2.5 shrink-0 rounded-[3px]" style={{ background: r.tone }} />
+            <dt className="flex min-w-0 flex-1 items-center gap-1 text-muted">
+              <span className="truncate">{r.k}</span> <Tip text={r.t} />
             </dt>
-            <dd className="num">{v === null ? "—" : fmtLamports(v, v < 10_000_000n ? 6 : 3)}</dd>
+            <dd className="num flex items-baseline gap-2">
+              <span className="w-[52px] text-right text-[11.5px] text-faint">{pctText(r.v)}</span>
+              <span className="min-w-[92px] text-right">{r.v === null ? "—" : fmtLamports(r.v, r.v < 10_000_000n ? 6 : 3)}</span>
+            </dd>
           </div>
         ))}
-        <div className="!mt-2.5 flex items-center justify-between border-t border-line pt-2.5">
-          <dt className="font-medium">Total aproximado</dt>
-          <dd className="num text-[16px] font-medium">≈ {fmtLamports(total, 4)}</dd>
-        </div>
       </dl>
     </div>
   );
@@ -304,27 +208,73 @@ export function useLaunchBlockers() {
   return issues(d, { balances, addressOf, tipLamports: jitoTip, bundleTipLamports: bundleTip, bundleTransport });
 }
 
-/** Lanzar (un clic) y abrir el Live del mint. El gráfico se precarga al pulsar para que aparezca sin espera. */
+const liveHref = (mint: string, id: string) => `/t/${mint}?launch=${encodeURIComponent(id)}`;
+
+/**
+ * Lanzar (un clic) y estar en el Live del token en ese mismo clic, sin esperar al servidor: el mint del borrador se
+ * reserva al llegar a «Revisar» (`reserve`), así que al pulsar se abre `/t/<mint>?launch=<id>` y la petición de
+ * «comprobar y lanzar» viaja mientras tanto. El Live pinta «Lanzando…» hasta que el token existe; si la comprobación
+ * encuentra algo, no se envía nada y esa pantalla lo dice, con un botón que vuelve aquí. La ruta y el gráfico se
+ * precargan antes del clic.
+ */
 export function useLaunchAction() {
   const d = useDraft((s) => s.draft);
+  const flush = useDraft((s) => s.flush);
   const launch = useLaunchRun((s) => s.launch);
+  const reserve = useLaunchRun((s) => s.reserve);
   const busy = useLaunchRun((s) => s.busy);
   const view = useLaunchRun((s) => s.view);
+  const ready = useLaunchRun((s) => s.ready === d.draftId);
+  const reserved = useLaunchRun((s) => (s.mint?.draftId === d.draftId ? s.mint.mint : null));
+  // este borrador ya tiene un clic en vuelo (o aceptado): ni doble clic ni «atrás y otra vez». Si aquel lanzamiento
+  // acabó fallando en la cadena (FAILED), se puede volver a intentar.
+  const inFlight = useLaunchRun((s) => s.pending?.id === d.draftId && (s.pending.phase === "checking" || (s.pending.phase === "sent" && s.view?.status !== "FAILED")));
   const chainOff = useChain((s) => s.status?.mode === "off");
   const blockers = useLaunchBlockers();
   const router = useRouter();
   const launched = !!view && view.status !== "PREPARED" && view.status !== "FAILED";
-  const canLaunch = blockers.length === 0 && !launched && !chainOff && busy === null;
-  const run = async () => {
-    if (!canLaunch) return;
+  const canLaunch = blockers.length === 0 && ready && !launched && !inFlight && !chainOff && busy === null;
+
+  // Con todo listo: mint reservado, ruta del Live y gráfico precargados (el clic ya no espera a nada)
+  const armed = blockers.length === 0 && ready && !launched && !chainOff;
+  // se pide cada vez que se llega aquí con todo listo: el mint pudo cambiar en Cadena (vanity) desde la última vez
+  useEffect(() => {
+    if (armed) void reserve(d.draftId);
+  }, [armed, reserve, d.draftId]);
+  useEffect(() => {
+    if (!armed || !reserved) return;
+    router.prefetch(liveHref(reserved, d.draftId));
     void import("@/components/live/price-chart");
-    const v = await launch(d);
-    if (v && v.mint && v.status !== "FAILED" && v.status !== "PREPARED") router.push(`/t/${v.mint}?launch=${encodeURIComponent(v.id)}`);
+  }, [armed, reserved, router, d.draftId]);
+
+  const run = () => {
+    const st = useLaunchRun.getState();
+    // el estado del almacén, no el del último render: dos clics seguidos solo cuentan una vez
+    if (!canLaunch || st.busy !== null) return;
+    const go = (mint: string) => {
+      void launch(d, mint).then((v) => {
+        // el servidor manda: si el mint cambió entre la reserva y el clic (p. ej. un vanity recién ligado), se corrige
+        if (v && v.mint !== mint) router.replace(liveHref(v.mint, v.id));
+      });
+      router.push(liveHref(mint, d.draftId));
+      // el borrador queda guardado tal cual se lanzó (si hay que volver a Revisar, está intacto)
+      void flush();
+    };
+    if (reserved) return go(reserved);
+    // sin reserva todavía (clic inmediato al llegar): se pide y se sigue; el botón queda ocupado mientras
+    useLaunchRun.setState({ busy: "launch" });
+    void reserve(d.draftId).then((m) => {
+      useLaunchRun.setState({ busy: null });
+      if (m) go(m);
+    });
   };
-  return { run, canLaunch, busy: busy === "launch", launched, chainOff, blockers };
+  return { run, canLaunch, busy: busy === "launch" || inFlight, launched, chainOff, blockers };
 }
 
-/** Panel de lanzamiento del paso 3: lo que falta, lo que falló al comprobar, programar y el estado del lanzamiento. */
+/** Panel de lanzamiento del último paso: lo que falta, lo que falló al comprobar, programar y el estado del lanzamiento. */
+/** Los cinco pasos que se comprueban antes de lanzar (la numeración de `Issue.step`). */
+const PREFLIGHT = ["Cadena y comisiones", "Metadatos", "Modo", "Wallets", "Parámetros"];
+
 export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => void }) {
   const d = useDraft((s) => s.draft);
   const view = useLaunchRun((s) => s.view);
@@ -332,6 +282,7 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
   const busy = useLaunchRun((s) => s.busy);
   const createAlt = useLaunchRun((s) => s.createAlt);
   const { run, canLaunch, busy: launching, launched, chainOff, blockers } = useLaunchAction();
+  const costs = useLaunchCosts();
   const resume = async () => {
     if (!view) return;
     await api(`/launches/${view.id}/resume`, { method: "POST", body: {} });
@@ -340,27 +291,32 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
   // Comprobaciones del servidor que no pasaron en el último intento (no se envió nada)
   const failed = view && !launched && view.preflight && !view.preflight.ok ? view.preflight.checks.filter((c) => !c.ok) : [];
 
-  if (launched) return <div className="panel p-4">{<LaunchResult />}</div>;
+  if (launched) return <div className="isle p-4">{<LaunchResult />}</div>;
   return (
-    <div className="panel reticle p-4" aria-live="polite">
+    <div className="isle p-4" aria-live="polite">
+      {/* Prevuelo: los cinco pasos, cada uno con su marca; lo que falta, con su «Corregir» */}
       <p className="telemetry mb-2.5">{blockers.length ? `Falta para lanzar · ${blockers.length}` : "Listo para lanzar"}</p>
-      {blockers.length === 0 ? (
-        <p className="flex items-center gap-2 text-[12.5px] text-buy">
-          <CheckCircle2 className="size-4" aria-hidden /> Todo listo. Al pulsar Lanzar se comprueban saldos y la creación, y se lanza en el mismo paso.
-        </p>
-      ) : (
-        <ul className="space-y-1.5">
-          {blockers.map((b) => (
-            <li key={b.id} className="flex items-start gap-2 text-[12.5px]">
-              <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
-              <span className="flex-1 text-muted">{b.message}</span>
-              <button onClick={() => goto(b.step, b.field)} className="shrink-0 text-[12px] text-accent-b hover:underline">
-                Corregir
-              </button>
+      <ul className="space-y-1.5">
+        {PREFLIGHT.map((name, i) => {
+          const mine = blockers.filter((b) => b.step === i + 1);
+          return (
+            <li key={name} className="text-[12.5px]">
+              <p className="flex items-center gap-2">
+                {mine.length ? <AlertCircle className="size-4 shrink-0 text-warn" aria-hidden /> : <CheckCircle2 className="size-4 shrink-0 text-buy" aria-hidden />}
+                <span className={mine.length ? "font-medium" : "text-muted"}>{name}</span>
+              </p>
+              {mine.map((b) => (
+                <p key={b.id} className="mt-0.5 flex items-start gap-2 pl-6 text-[12px] text-muted">
+                  <span className="flex-1">{b.message}</span>
+                  <button onClick={() => goto(b.step, b.field)} className="shrink-0 text-accent hover:underline">
+                    Corregir
+                  </button>
+                </p>
+              ))}
             </li>
-          ))}
-        </ul>
-      )}
+          );
+        })}
+      </ul>
 
       {failed.length > 0 && (
         <div className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3">
@@ -389,7 +345,12 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
         <ScheduledCard />
       ) : (
         <>
-          <button onClick={run} disabled={!canLaunch} className="cta cta-fill mt-4 flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
+          <p className="mt-4 flex items-end justify-between gap-3 border-t border-line pt-3">
+            <span className="telemetry pb-0.5">Coste total</span>
+            <span className="font-display num text-[25px] leading-none">≈ {fmtLamports(costs.total, 3)}</span>
+          </p>
+          {/* con todo listo, la corona gira en el borde del botón: es el momento de la app */}
+          <button onClick={run} disabled={!canLaunch} className={`cta mt-3 flex h-12 w-full items-center justify-center gap-2 text-[15px] font-semibold ${canLaunch && !launching ? "corona" : ""}`}>
             {launching ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
             {launching ? "Comprobando y lanzando…" : "Lanzar"}
           </button>
@@ -435,7 +396,7 @@ export function LaunchResult() {
       {view.mode !== "manual" && <LaunchBuys view={view} />}
       <LaunchSells view={view} />
       {["CREATED", "BUYING", "DONE", "PAUSED"].includes(view.status) && view.createSignature && (
-        <Link href={`/t/${view.mint}?launch=${encodeURIComponent(view.id)}`} className="cta cta-fill mt-4 flex h-11 w-full items-center justify-center gap-2 text-[13.5px] font-semibold">
+        <Link href={`/t/${view.mint}?launch=${encodeURIComponent(view.id)}`} className="cta mt-4 flex h-11 w-full items-center justify-center gap-2 text-[13.5px] font-semibold">
           <Activity className="size-4" aria-hidden /> Abrir en Live
         </Link>
       )}
@@ -480,7 +441,7 @@ function ScheduleForm({ disabled }: { disabled: boolean }) {
         <button onClick={() => setOpen(false)} className="btn h-8 flex-1 text-[12px]">
           Cancelar
         </button>
-        <button onClick={() => schedule(d, at)} disabled={disabled || tooSoon || busy !== null} className="cta cta-fill flex h-8 flex-1 items-center justify-center gap-1.5 text-[12px] font-semibold">
+        <button onClick={() => schedule(d, at)} disabled={disabled || tooSoon || busy !== null} className="cta flex h-8 flex-1 items-center justify-center gap-1.5 text-[12px] font-semibold">
           {busy === "schedule" && <Loader2 className="size-3.5 animate-spin" aria-hidden />} Programar
         </button>
       </div>

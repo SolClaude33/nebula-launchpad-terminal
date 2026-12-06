@@ -17,6 +17,7 @@ import { AltPanel } from "./alt-panel";
 import Link from "next/link";
 import { ScrollText } from "lucide-react";
 import { DiagnosticsButton } from "@/components/settings/diagnostics-button";
+import { BRAND } from "@/lib/brand";
 
 type Patch = Partial<Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet">> & { ipfsKey?: string; rpcKey?: string; rpcBackupKey?: string };
 
@@ -48,9 +49,9 @@ export function SettingsView() {
   }, []);
 
   return (
-    <div className="mx-auto max-w-[980px] p-6 pb-20">
+    <div className="mx-auto max-w-[980px] p-6 pb-20 min-[106rem]:max-w-[1160px]">
       <p className="telemetry">Sistema</p>
-      <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Ajustes</h1>
+      <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Ajustes</h1>
       <p className="mt-1 max-w-[640px] text-[13px] text-muted">
         Todo se guarda en este equipo. Las claves de RPC y de Pinata van cifradas dentro de la bóveda (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse.
         {profile === "test" && " Perfil de pruebas: el RPC tiene que ser local y los metadatos se guardan en el almacén local."}
@@ -110,7 +111,7 @@ function Field({ id, label, hint, error, children }: { id: string; label: string
 
 function SaveBtn({ busy, disabled, onClick, label = "Guardar" }: { busy: boolean; disabled?: boolean; onClick: () => void; label?: string }) {
   return (
-    <button onClick={onClick} disabled={busy || disabled} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[12.5px] font-semibold disabled:opacity-50">
+    <button onClick={onClick} disabled={busy || disabled} className="cta flex h-9 items-center gap-2 px-4 text-[12.5px] font-semibold disabled:opacity-50">
       {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Save className="size-3.5" aria-hidden />}
       {label}
     </button>
@@ -251,7 +252,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
       </div>
       {unsplit.length > 0 && (
         <p role="note" className="mt-3 rounded-[var(--radius-sm)] border border-warn/30 bg-[var(--warn-soft)] p-2.5 text-[12px] text-warn">
-          {unsplit.length === 1 ? "Una URL remota no lleva" : `${unsplit.length} URL remotas no llevan`} <span className="num">{RPC_KEY_PLACEHOLDER}</span>. Si tu proveedor puso la clave dentro de la URL y Nébula no la detectó, sustitúyela por <span className="num">{RPC_KEY_PLACEHOLDER}</span> y pega la clave en su campo: si no, queda en claro en la base y en las copias. Una URL pública sin clave (p. ej. api.mainnet-beta.solana.com) está bien así.
+          {unsplit.length === 1 ? "Una URL remota no lleva" : `${unsplit.length} URL remotas no llevan`} <span className="num">{RPC_KEY_PLACEHOLDER}</span>. Si tu proveedor puso la clave dentro de la URL y {BRAND} no la detectó, sustitúyela por <span className="num">{RPC_KEY_PLACEHOLDER}</span> y pega la clave en su campo: si no, queda en claro en la base y en las copias. Una URL pública sin clave (p. ej. api.mainnet-beta.solana.com) está bien así.
         </p>
       )}
       <div className="mt-4 flex items-center justify-between gap-3">

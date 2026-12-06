@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Workspace, WorkspaceSkeleton } from "./workspace";
 
-export const metadata: Metadata = { title: "Live · Nébula" };
+export const metadata: Metadata = { title: "Live" };
 
 export default function LivePage() {
   return (

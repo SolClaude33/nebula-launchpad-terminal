@@ -4,25 +4,32 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { ArrowLeft, Loader2, Orbit, TriangleAlert, Zap } from "lucide-react";
+import { ArrowLeft, Loader2, Orbit, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import { useChain } from "@/lib/chain";
 import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
 import { toast } from "@/lib/toast";
-import { TokenHeader } from "@/components/live/token-header";
+import { useAmbient, useTokenTint } from "@/lib/token-image";
+import { TokenBlock } from "@/components/live/token-header";
+import { QuickPanel } from "@/components/live/quick-panel";
+import { TradeFeed } from "@/components/live/trade-feed";
 import { ActivityTabs } from "@/components/live/activity-tabs";
 import { TradeTicket } from "@/components/live/trade-ticket";
 import { PositionCard } from "@/components/live/position-card";
 import { InstantTrade } from "@/components/live/instant-trade";
 import { LaunchPending, LaunchStrip, useLaunchWatch } from "@/components/live/launch-strip";
 import { sellsLive } from "@/components/launch/launch-buys";
+import { useLaunchRun } from "@/lib/launch-run";
 
 const PriceChart = dynamic(() => import("@/components/live/price-chart").then((m) => m.PriceChart), {
   ssr: false,
-  loading: () => <div className="skeleton m-4 h-[calc(100%-2rem)]" />,
+  loading: () => <div className="skeleton m-3 h-[calc(100%-1.5rem)]" />,
 });
 
-const SPLIT_KEY = "nebula.live.split";
+// v2: el reparto guardado con la versión anterior (gráfico más bajo) no se hereda
+const SPLIT_KEY = "nebula.live.split.v2";
+const SIDE_KEY = "nebula.live.side";
+type Side = "quick" | "ticket";
 
 export function Workspace() {
   const { address } = useParams<{ address: string }>();
@@ -34,26 +41,41 @@ export function Workspace() {
   const launchId = launchParam ?? ownLaunchId;
   const { view: launchView, refresh: refreshLaunch } = useLaunchWatch(launchId);
   const launchHere = !!launchParam && (!launchView || launchView.mint === address);
+  // La ficha del clic en «Lanzar» (el asistente abre este Live sin esperar al servidor): mientras se comprueba, o si la
+  // comprobación encontró algo, la pantalla la pinta ella; la vista del servidor puede ser aún la de un intento anterior
+  const pending = useLaunchRun((s) => (s.pending && s.pending.id === launchParam && s.pending.mint === address ? s.pending : null));
+  const unsent = !!pending && pending.phase !== "sent";
   // Mientras la creación no esté confirmada el mint no existe: sondear el Live solo daría 404 cada segundo
-  // (solo con la vista ya cargada: si /launches/<id> no responde, el Live carga como siempre)
-  const awaitingCreate = launchHere && !!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status);
+  // (solo con la vista ya cargada o la ficha del clic: si /launches/<id> no responde, el Live carga como siempre)
+  const awaitingCreate = launchHere && (unsent || (!!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status)));
   useLiveFeed(address, !awaitingCreate, launchHere);
   useDefaultPicks(address);
   const ready = useLive((s) => !!s.info && s.mint === address);
   const error = useLive((s) => s.error);
   const venue = useLive((s) => s.info?.venue);
   const [launchClosed, setLaunchClosed] = useState(false);
-  const [split, setSplit] = useState(0.56);
+  const [split, setSplit] = useState(0.62);
+  const [side, setSideState] = useState<Side>("quick");
   const [showInstant, setShowInstant] = useState(true);
   const col = useRef<HTMLDivElement>(null);
+  // la luz ambiental de la app toma el color de la foto del token mientras su Live está abierto
+  const tint = useTokenTint(address);
+  useAmbient(ready ? tint : null);
 
   useEffect(() => {
     try {
       const v = Number(localStorage.getItem(SPLIT_KEY));
       // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar para no romper la hidratación
       if (v > 0.25 && v < 0.8) setSplit(v);
+      if (localStorage.getItem(SIDE_KEY) === "ticket") setSideState("ticket");
     } catch {}
   }, []);
+  const setSide = (v: Side) => {
+    setSideState(v);
+    try {
+      localStorage.setItem(SIDE_KEY, v);
+    } catch {}
+  };
 
   const startResize = (e: React.PointerEvent) => {
     const el = col.current;
@@ -91,21 +113,24 @@ export function Workspace() {
   };
 
   // El token aún no existe (se está creando): «Creando $SYM…» en lugar del error
-  if (!ready && launchHere && (!error || error.status === 404)) return <LaunchPending view={launchView} refresh={refreshLaunch} />;
+  if (!ready && launchHere && (!error || error.status === 404)) return <LaunchPending view={launchView} refresh={refreshLaunch} pending={pending} id={launchParam} />;
   if (!ready && error) return <WorkspaceError status={error.status} message={error.message} />;
   if (!ready) return <WorkspaceSkeleton />;
 
   return (
-    <div className="flex h-[calc(100dvh-80px)] min-h-[640px] flex-col gap-3 p-3">
-      {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
-      {venue === "migrating" && <MigratingNotice mint={address} />}
-      {error && <p role="status" className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn"><TriangleAlert className="size-3.5" aria-hidden /> Sin datos nuevos: {error.message} Se reintenta cada segundo.</p>}
-      <TokenHeader mint={address} />
-
-      <div className="flex min-h-0 flex-1 gap-3">
-        <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <section aria-label="Gráfico" className="panel overflow-hidden" style={{ height: `calc(${split * 100}% - 6px)` }}>
-            <PriceChart />
+    <div className="app-fill relative flex min-h-[480px] gap-2 overflow-hidden p-2">
+      {/* Izquierda: avisos, la isla del gráfico y, debajo, la de «Mis wallets» */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+        {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
+        {venue === "migrating" && <MigratingNotice mint={address} />}
+        {error && (
+          <p role="status" className="flex shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn">
+            <TriangleAlert className="size-3.5" aria-hidden /> Sin datos nuevos: {error.message} Se reintenta cada segundo.
+          </p>
+        )}
+        <div ref={col} className="flex min-h-0 flex-1 flex-col">
+          <section aria-label="Gráfico" className="isle isle-lit min-h-0" style={{ height: `${split * 100}%` }}>
+            <PriceChart sells={launchView && launchView.mint === address ? launchView.sells : undefined} />
           </section>
           <div
             role="separator"
@@ -117,26 +142,49 @@ export function Workspace() {
             tabIndex={0}
             onPointerDown={startResize}
             onKeyDown={onSplitKey}
-            className="group flex h-3 shrink-0 cursor-row-resize touch-none items-center justify-center"
+            className="group flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center"
           >
-            <span className="h-1 w-10 rounded-full bg-line-strong transition-colors group-hover:bg-accent-b/60 group-focus-visible:bg-accent-b" />
+            <span className="h-[3px] w-10 rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
           </div>
-          <section aria-label="Actividad" className="panel min-h-0 flex-1 overflow-hidden">
-            <ActivityTabs />
+          <section aria-label="Actividad" className="isle min-h-0 flex-1">
+            <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
           </section>
         </div>
-
-        <aside aria-label="Operar" className="scroll-thin flex w-[300px] shrink-0 flex-col gap-3 overflow-y-auto pr-0.5 xl:w-[340px]">
-          <TradeTicket />
-          <PositionCard />
-          <button onClick={() => setShowInstant((s) => !s)} aria-pressed={showInstant} className="btn h-10 justify-between px-3.5">
-            <span className="flex items-center gap-2">
-              <Zap className="size-4 text-accent" aria-hidden /> Instant Trade flotante
-            </span>
-            <span className="text-[12px] text-muted">{showInstant ? "Visible" : "Oculto"}</span>
-          </button>
-        </aside>
       </div>
+
+      {/* Derecha, fija: la isla del token y la de operar (rápido o ticket) con el feed */}
+      <aside aria-label="Operar" className="flex w-[300px] shrink-0 flex-col gap-2 xl:w-[320px] min-[94rem]:w-[380px] min-[112rem]:w-[420px]">
+        <TokenBlock mint={address} />
+        <div className="isle flex min-h-0 flex-1 flex-col">
+        <div className="shrink-0 border-b border-line px-2.5 py-2">
+        <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
+          {(
+            [
+              ["quick", "Rápido"],
+              ["ticket", "Ticket"],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} role="tab" id={`side-tab-${id}`} aria-selected={side === id} aria-controls="side-panel" onClick={() => setSide(id)} className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        </div>
+        <div role="tabpanel" id="side-panel" aria-labelledby={`side-tab-${side}`} className={`relative flex min-h-0 flex-1 flex-col ${side === "ticket" ? "scroll-thin overflow-y-auto" : ""}`}>
+          {side === "quick" ? (
+            <>
+              <QuickPanel />
+              <TradeFeed />
+            </>
+          ) : (
+            <>
+              <TradeTicket />
+              <PositionCard />
+            </>
+          )}
+        </div>
+        </div>
+      </aside>
 
       {showInstant && <InstantTrade />}
     </div>
@@ -162,7 +210,7 @@ function MigratingNotice({ mint }: { mint: string }) {
     setBusy(false);
   };
   return (
-    <div role="status" className="flex items-center gap-3 rounded-[var(--radius-sm)] border border-accent-b/25 bg-[color-mix(in_oklab,var(--accent-b)_8%,transparent)] px-3 py-2 text-[12.5px]">
+    <div role="status" className="flex shrink-0 items-center gap-3 rounded-[var(--radius-lg)] border border-accent-b/25 bg-[color-mix(in_oklab,var(--accent-b)_8%,transparent)] px-3 py-2 text-[12.5px]">
       <Orbit className="size-4 shrink-0 text-accent-b" aria-hidden />
       <span className="flex-1">
         <strong className="font-semibold">Curva completa.</strong> El token se está graduando: las órdenes se bloquean hasta que exista el pool de PumpSwap{profile === "mainnet" ? ", que crea Pump.fun." : "."}
@@ -178,8 +226,8 @@ function MigratingNotice({ mint }: { mint: string }) {
 
 function WorkspaceError({ status, message }: { status: number; message: string }) {
   return (
-    <div className="grid h-[calc(100dvh-80px)] place-items-center p-6">
-      <div className="panel reticle max-w-[460px] p-6 text-center">
+    <div className="app-fill grid place-items-center p-6">
+      <div className="panel max-w-[460px] p-6 text-center">
         <TriangleAlert className="mx-auto size-6 text-warn" aria-hidden />
         <h1 className="mt-3 text-[16px] font-semibold">{status === 404 ? "No se puede abrir este token" : "Sin conexión con la cadena"}</h1>
         <p className="mt-1.5 text-[13px] text-muted">{message}</p>
@@ -193,17 +241,14 @@ function WorkspaceError({ status, message }: { status: number; message: string }
 
 export function WorkspaceSkeleton() {
   return (
-    <div className="flex h-[calc(100dvh-80px)] flex-col gap-3 p-3" aria-busy="true" aria-label="Cargando workspace">
-      <div className="skeleton h-[112px]" />
-      <div className="flex flex-1 gap-3">
-        <div className="flex flex-1 flex-col gap-3">
-          <div className="skeleton flex-[1.3]" />
-          <div className="skeleton flex-1" />
-        </div>
-        <div className="flex w-[340px] flex-col gap-3">
-          <div className="skeleton h-[520px]" />
-          <div className="skeleton flex-1" />
-        </div>
+    <div className="app-fill flex gap-2 p-2" aria-busy="true" aria-label="Cargando workspace">
+      <div className="flex flex-1 flex-col gap-2">
+        <div className="skeleton flex-[1.6] rounded-[var(--radius-lg)]" />
+        <div className="skeleton flex-1 rounded-[var(--radius-lg)]" />
+      </div>
+      <div className="flex w-[300px] flex-col gap-2 xl:w-[320px] min-[94rem]:w-[380px] min-[112rem]:w-[420px]">
+        <div className="skeleton h-[150px] rounded-[var(--radius-lg)]" />
+        <div className="skeleton flex-1 rounded-[var(--radius-lg)]" />
       </div>
     </div>
   );

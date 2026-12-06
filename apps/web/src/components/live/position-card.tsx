@@ -14,7 +14,7 @@ const COLORS = ["var(--warn)", "var(--accent)", "var(--accent-b)", "var(--buy)",
 export function PositionCard() {
   const position = useLive((s) => s.position);
   const info = useLive((s) => s.info);
-  if (!position || !info) return <div className="skeleton h-[260px]" aria-busy="true" aria-label="Cargando posición" />;
+  if (!position || !info) return <div className="skeleton m-3.5 h-[260px]" aria-busy="true" aria-label="Cargando posición" />;
   const supply = Number(info.supply);
   const t = position.total;
   const pnl = t.valueLamports - t.costLamports;
@@ -28,9 +28,9 @@ export function PositionCard() {
   const holding = position.items.filter((i) => BigInt(i.tokens) > 0n).length;
 
   return (
-    <section aria-label="Posición agregada" className="panel p-4">
+    <section aria-label="Posición agregada" className="shrink-0 p-3.5">
       <div className="flex items-center justify-between">
-        <p className="telemetry">03 · Posición agregada</p>
+        <p className="telemetry">Posición agregada</p>
         <span className="num text-[11.5px] text-faint">{holding} wallets</span>
       </div>
       <div className="mt-3 flex items-end justify-between">

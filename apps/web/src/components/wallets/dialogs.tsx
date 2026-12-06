@@ -62,7 +62,7 @@ export function StepUpDialog({ action, title, body, danger, onToken, onClose }: 
           <button type="button" onClick={onClose} className="btn h-9">
             Cancelar
           </button>
-          <button type="submit" disabled={!pw || busy} className={`h-9 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${danger ? "bg-sell text-white hover:brightness-110" : "cta cta-fill"}`}>
+          <button type="submit" disabled={!pw || busy} className={`h-9 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${danger ? "bg-sell text-white hover:brightness-110" : "cta"}`}>
             {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
             Confirmar
           </button>
@@ -117,7 +117,7 @@ export function RevealDialog({ keys, onClose }: { keys: { label: string; address
         ))}
       </ul>
       <div className="mt-4 flex justify-end">
-        <button onClick={onClose} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+        <button onClick={onClose} className="cta h-9 px-4 text-[13px] font-semibold">
           Cerrar y olvidar
         </button>
       </div>

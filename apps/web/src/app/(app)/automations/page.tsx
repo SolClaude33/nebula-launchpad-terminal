@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AutomationsView } from "./automations-view";
 
-export const metadata: Metadata = { title: "Automatizaciones · Nébula" };
+export const metadata: Metadata = { title: "Automatizaciones" };
 
 export default function AutomationsPage() {
   return (

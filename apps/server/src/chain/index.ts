@@ -290,7 +290,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
             await new Promise((r) => setTimeout(r, 400 * (i + 1)));
           }
         }
-        if (lastErr) throw Object.assign(new Error(`No se pudo leer la tabla de direcciones de Nébula (RPC): ${(lastErr as Error).message}`), { statusCode: 503 });
+        if (lastErr) throw Object.assign(new Error(`No se pudo leer la tabla de direcciones propia (RPC): ${(lastErr as Error).message}`), { statusCode: 503 });
         if (alt && saved.fp !== fp) kvSet(opts.db(), `launchAlt:${opts.profile}`, JSON.stringify({ address: saved.address, fp }));
       }
       const rentLamports = BigInt(await pool.run((c) => c.getMinimumBalanceForRentExemption(56 + 32 * want.length)));

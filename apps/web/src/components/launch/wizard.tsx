@@ -1,27 +1,38 @@
 "use client";
 
-// Asistente de lanzamiento en 5 pasos (Metadatos · Modo · Wallets · Parámetros · Revisar y lanzar): raíl a la izquierda (token, CA, pasos y coste por lanzamiento),
-// el paso en el centro (en Metadatos, las opciones de Pump.fun a la derecha) y un pie fijo con la navegación.
+// Asistente de lanzamiento en 6 pasos: Cadena · Metadatos · Modo · Wallets · Parámetros · Revisar y lanzar.
+// Sin raíl: las pestañas de pasos van centradas arriba, cada una con su estado (marca verde si está completo, punto
+// naranja si le falta algo), y el paso ocupa una columna reglada bajo UNA sola cabecera (`LaunchHeader`: el paso, el
+// token, el coste y el contador de pendientes), con un pie fijo para la navegación.
 // «Lanzar» es un solo clic: el servidor comprueba y lanza en la misma llamada (sin dry-run aparte).
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, RotateCcw, Save, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Palette, Rocket, RotateCcw, Save, Send, Settings2, SlidersHorizontal, Wallet, X } from "lucide-react";
 import { useDraft } from "@/lib/draft";
-import { applyLaunchPreset, listPresets, REVIEW_LABEL } from "@/lib/presets";
+import { applyLaunchPreset, listPresets } from "@/lib/presets";
 import { toast } from "@/lib/toast";
+import { useAmbient, useImageTint } from "@/lib/token-image";
 import { PresetMenu } from "./preset-menu";
-import { TokenPreview } from "./token-preview";
 import { useLaunchRun } from "@/lib/launch-run";
 import { useLaunchData } from "./use-launch-data";
+import { StepChain } from "./step-chain";
 import { StepToken } from "./step-token";
 import { StepMode } from "./step-mode";
 import { StepWallets } from "./step-wallets";
 import { StepParams } from "./step-params";
 import { StepReview } from "./step-review";
-import { PumpOptions } from "./pump-options";
-import { LaunchRail, useLaunchBlockers } from "./summary";
+import { LaunchHeader, usePendings, type StepMeta } from "./launch-header";
 
-const STEPS = ["Metadatos", "Modo", "Wallets", "Parámetros", "Revisar y lanzar"];
+/** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono y color). */
+const STEP_META: StepMeta[] = [
+  { name: "Cadena", title: "Nuevo lanzamiento", lead: "La cadena, el launchpad y las opciones del pad.", icon: Rocket, tone: "var(--c-blue)" },
+  { name: "Metadatos", title: "Datos del token", lead: "Cómo se ve tu token en el launchpad, los exploradores y las wallets.", icon: Palette, tone: "var(--c-pink)" },
+  { name: "Modo", title: "Modo de lanzamiento", lead: "Cómo entran las compras de tus wallets respecto a la creación.", icon: Settings2, tone: "var(--c-purple)" },
+  { name: "Wallets", title: "Wallets", lead: "Un papel por wallet (dev, bundle o snipe) y cuánto compra cada una.", icon: Wallet, tone: "var(--c-teal)" },
+  { name: "Parámetros", title: "Parámetros", lead: "Cuándo entra cada wallet y, si quieres, cuándo vende.", icon: SlidersHorizontal, tone: "var(--c-orange)" },
+  { name: "Revisar y lanzar", title: "Revisar y lanzar", lead: "Un clic en Lanzar comprueba y lanza. Si algo no cuadra, no se envía nada.", icon: Send, tone: "var(--c-green)" },
+];
+const STEPS = STEP_META.map((s) => s.name);
 
 export function LaunchWizard() {
   const router = useRouter();
@@ -39,8 +50,12 @@ export function LaunchWizard() {
   const loadRun = useLaunchRun((s) => s.load);
   const { wallets, loaded } = useLaunchData();
   const set = useDraft((s) => s.set);
-  const [step, setStep] = useState(1);
-  const list = useLaunchBlockers();
+  // ?step=6: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
+  const stepParam = Number(params.get("step"));
+  const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 && stepParam <= STEPS.length ? stepParam : 1);
+  const { items: pendings } = usePendings();
+  // en cuanto el token tiene imagen, la luz de fondo del asistente toma su color (los vídeos no)
+  useAmbient(useImageTint(d.image?.url && !d.image.type.startsWith("video") ? d.image.url : null));
 
   useEffect(() => {
     void hydrate(draftParam, fresh);
@@ -98,76 +113,65 @@ export function LaunchWizard() {
 
   if (!hydrated) return <div className="skeleton m-6 h-[70vh]" aria-busy="true" />;
 
-  return (
-    <div className="grid min-h-[calc(100dvh-64px)] grid-cols-[264px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]">
-      <LaunchRail step={step} goto={goto} list={list} />
+  // Estado de cada pestaña: lo pendiente de ese paso; «Revisar y lanzar» no tiene pendientes propios y se da por
+  // completo cuando no falta nada en ningún paso
+  const pending = (n: number) => (n < STEPS.length ? pendings.filter((i) => i.step === n).length : pendings.length);
 
-      <div className="flex min-w-0 flex-col">
-        <header className="flex items-center gap-4 border-b border-line px-6 py-3">
-          <div className="shrink-0">
-            <h1 className="text-[15px] font-semibold whitespace-nowrap">Crear lanzamiento</h1>
-            <p className="text-[11.5px] whitespace-nowrap text-faint">El borrador se guarda solo</p>
-          </div>
-          {/* progreso: un tramo por paso (decorativo; la navegación es el raíl) */}
-          <div aria-hidden className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            {STEPS.map((name, i) => (
-              <span key={name} className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span className={`h-[3px] rounded-full ${i + 1 < step ? "bg-accent-a/70" : i + 1 === step ? "bg-gradient-to-r from-accent-a to-accent-b" : "bg-surface-3"}`} />
-                <span className={`telemetry truncate text-[9px] ${i + 1 === step ? "text-fg" : ""}`}>
-                  {String(i + 1).padStart(2, "0")} {name}
-                </span>
-              </span>
-            ))}
-          </div>
+  return (
+    <div className="flex min-h-[calc(var(--vh100)-var(--topbar-h)-var(--status-h)-var(--banner-h))] flex-col">
+      {/* Pestañas de pasos, centradas */}
+      <div className="sticky top-11 z-20 grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-line bg-bg px-4">
+        <span aria-hidden />
+        <nav aria-label="Pasos del lanzamiento">
+          <ol className="flex items-center gap-0.5">
+            {STEPS.map((name, i) => {
+              const n = i + 1;
+              const p = pending(n);
+              return (
+                <li key={name}>
+                  <button onClick={() => goto(n)} aria-current={n === step ? "step" : undefined} className="mtab pl-2">
+                    {/* estado del paso, en lugar del número: marca verde si está completo, punto naranja si le falta algo */}
+                    <span aria-hidden className="grid size-4 shrink-0 place-items-center">
+                      {p > 0 ? n < STEPS.length ? <span className="size-[7px] rounded-full bg-warn shadow-[0_0_0_3px_var(--warn-soft)]" /> : <span className="size-[7px] rounded-full border border-[var(--text-faint)]" /> : <span className="grid size-4 place-items-center rounded-full bg-buy text-[#04130a]"><Check className="size-2.5" strokeWidth={3.5} /></span>}
+                    </span>
+                    {name}
+                    <span className="sr-only">{n === STEPS.length ? (p > 0 ? " · aún faltan cosas en otros pasos" : " · todo listo") : p > 0 ? ` · ${p} pendiente${p === 1 ? "" : "s"}` : " · completo"}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
+        <div className="flex items-center justify-end gap-1">
           <PresetMenu />
-          <button onClick={() => router.push("/launches/drafts")} className="btn btn-ghost size-9 p-0" aria-label="Cerrar asistente (el borrador se conserva)" title="Cerrar · Esc">
+          <button onClick={() => router.push("/launches/drafts")} className="btn btn-ghost size-8 p-0" aria-label="Cerrar asistente (el borrador se conserva)" title="Cerrar · Esc">
             <X className="size-4" />
           </button>
-        </header>
+        </div>
+      </div>
 
-        <main className="flex-1 px-6 pt-6 pb-10">
-          {d.review?.length > 0 && (
-            <div role="status" className="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-sm)] border border-warn/30 bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] text-warn">
-              <TriangleAlert className="size-4 shrink-0" aria-hidden />
-              <span>Perfil cargado. Revisa antes de lanzar:</span>
-              {d.review.map((r, i) => (
-                <button key={r} onClick={() => goto(REVIEW_LABEL[r].step, r)} className="underline-offset-2 hover:underline">
-                  {REVIEW_LABEL[r].label}
-                  {i < d.review.length - 1 ? "," : ""}
-                </button>
-              ))}
-            </div>
-          )}
-          <div key={step} className="mx-auto max-w-[1180px]">
-            {step === 1 && (
-              <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-                <div className="panel reticle p-6">
-                  <StepToken />
-                </div>
-                <div className="space-y-6">
-                  <TokenPreview />
-                  <section aria-label="Opciones de Pump.fun">
-                    <PumpOptions />
-                  </section>
-                </div>
-              </div>
-            )}
-            {step === 2 && <StepMode />}
-            {step === 3 && <StepWallets />}
-            {step === 4 && <StepParams />}
-            {step === 5 && <StepReview goto={goto} />}
-          </div>
+      {/* Columna reglada */}
+      <div className="mx-auto flex w-full max-w-[1180px] flex-1 flex-col border-line min-[1420px]:border-x min-[106rem]:max-w-[1500px]">
+        <LaunchHeader step={step} meta={STEP_META[step - 1]} names={STEPS} goto={goto} />
+
+        <main key={step} className="flex-1">
+          {step === 1 && <StepChain goto={goto} />}
+          {step === 2 && <StepToken />}
+          {step === 3 && <StepMode />}
+          {step === 4 && <StepWallets />}
+          {step === 5 && <StepParams goto={goto} />}
+          {step === 6 && <StepReview goto={goto} />}
         </main>
 
-        <footer className="sticky bottom-0 z-20 flex items-center gap-2 border-t border-line bg-[color-mix(in_oklab,var(--bg)_88%,transparent)] px-6 py-3 backdrop-blur">
+        <footer className="sticky bottom-[var(--status-h)] z-20 flex items-center gap-2 border-t border-line bg-bg px-6 py-2">
           <button
             onClick={async () => {
               await flush();
               router.push("/launches/drafts");
             }}
-            className="btn h-10 px-4 text-[13px]"
+            className="btn h-8 px-3 text-[12.5px]"
           >
-            <Save className="size-4" aria-hidden /> Guardar y cerrar
+            <Save className="size-3.5" aria-hidden /> Guardar y cerrar
           </button>
           <button
             onClick={() => {
@@ -179,19 +183,17 @@ export function LaunchWizard() {
                 });
               }
             }}
-            className="btn btn-ghost h-10 text-[12.5px]"
+            className="btn btn-ghost h-8 text-[12.5px]"
           >
             <RotateCcw className="size-3.5" aria-hidden /> Descartar
           </button>
           <div className="ml-auto flex items-center gap-2">
-            <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn h-10 px-4">
-              <ArrowLeft className="size-4" aria-hidden /> Anterior
+            <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn btn-ghost h-8 px-3 text-[13px]">
+              <ArrowLeft className="size-4" aria-hidden /> Atrás
             </button>
             {step < STEPS.length && (
-              <button onClick={() => goto(step + 1)} className="btn btn-primary h-10 px-5 text-[13px]">
-                <span className="flex items-center gap-2">
-                  Siguiente: {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
-                </span>
+              <button onClick={() => goto(step + 1)} className="btn btn-primary h-8 px-5 text-[13px] font-semibold">
+                {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
               </button>
             )}
           </div>

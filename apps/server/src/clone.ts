@@ -4,7 +4,9 @@
 // Descargar una URI elegida por terceros es arriesgado: solo https, solo hosts públicos (se comprueba la IP
 // resuelta en cada salto de redirección), tiempo y tamaño limitados, y tipos de imagen admitidos.
 import { lookup } from "node:dns/promises";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { join } from "node:path";
 import type { DB } from "./db";
 import type { ChainManager } from "./chain-manager";
 import { LOCAL_URI_PREFIX, type MetadataStore } from "./ipfs";
@@ -12,6 +14,13 @@ import { LOCAL_URI_PREFIX, type MetadataStore } from "./ipfs";
 const JSON_MAX = 64 * 1024;
 const IMAGE_MAX = 2 * 1024 * 1024;
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/** Imágenes del Live guardadas en memoria (una por token abierto) y espera antes de reintentar una que falló. */
+const LIVE_IMAGES = 24;
+const LIVE_IMAGE_RETRY_MS = 60_000;
+export type TokenImage = { bytes: Buffer; contentType: string };
+/** Descargas de fotos a la vez: una lista de tokens no lanza veinte peticiones juntas a la misma pasarela. */
+const LIVE_IMAGE_PARALLEL = 3;
+const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
 /**
  * Pasarelas de respaldo para contenido IPFS. ipfs.io, dweb.link, w3s.link y nftstorage.link responden 429 casi
@@ -130,6 +139,8 @@ export class Cloner {
     private gateway: () => string,
     private fetchImpl: typeof fetch = fetch,
     private fallbacks: string[] = IPFS_FALLBACK_GATEWAYS,
+    /** Carpeta donde se guardan las fotos ya descargadas (dentro de los datos del perfil); sin ella, solo memoria. */
+    private imageDir: string | null = null,
   ) {}
 
   private async resolve(uri: string, maxBytes: number) {
@@ -151,14 +162,97 @@ export class Cloner {
     throw last;
   }
 
-  async clone(mint: string): Promise<CloneResult> {
-    const warnings: string[] = [];
+  /** Nombre, símbolo y URI de metadatos: del lanzamiento propio si lo hay; si no, de la cadena. */
+  private async base(mint: string): Promise<{ own: boolean; base: { name: string; symbol: string; uri: string } | null }> {
     const own = this.db().prepare("SELECT config FROM launch WHERE mint = ? LIMIT 1").get(mint) as { config: string } | undefined;
-    let base: { name: string; symbol: string; uri: string } | null = null;
     if (own) {
       const c = JSON.parse(own.config) as { name: string; symbol: string; uri: string };
-      base = { name: c.name, symbol: c.symbol, uri: c.uri };
-    } else base = await this.chain.get().reader.tokenMetadata(mint);
+      return { own: true, base: { name: c.name, symbol: c.symbol, uri: c.uri } };
+    }
+    return { own: false, base: await this.chain.get().reader.tokenMetadata(mint) };
+  }
+
+  private images = new Map<string, { at: number; value: Promise<TokenImage | null> }>();
+
+  /**
+   * La imagen de un token (`GET /live/:mint/image`): el Live y las listas de tokens. Misma descarga acotada que
+   * clonar (https, IP pública, 2 MB, tipo comprobado por su firma), pero no se sube a ningún sitio: se sirve desde
+   * la API local porque la política de contenido de la web no admite imágenes de otros orígenes. Una vez bajada
+   * queda en disco (la foto de un token no cambia) y no se vuelve a pedir fuera; si falla, no se reintenta hasta
+   * pasado un minuto. Sin imagen o sin poder leerla: `null`.
+   */
+  image(mint: string): Promise<TokenImage | null> {
+    const hit = this.images.get(mint);
+    if (hit) return hit.value;
+    const value = (async () => this.fromDisk(mint) ?? (await this.slot(() => this.fetchImage(mint))))().catch(() => null);
+    this.images.set(mint, { at: Date.now(), value });
+    // un fallo no se queda para siempre; y nunca más de LIVE_IMAGES en memoria (sale la más antigua)
+    void value.then((v) => {
+      if (!v) setTimeout(() => this.images.get(mint)?.value === value && this.images.delete(mint), LIVE_IMAGE_RETRY_MS).unref();
+    });
+    for (const k of this.images.keys()) {
+      if (this.images.size <= LIVE_IMAGES) break;
+      this.images.delete(k);
+    }
+    return value;
+  }
+
+  private diskPath(mint: string, ext: string) {
+    // el mint llega validado por la ruta; aun así, solo nombres de archivo inofensivos
+    return this.imageDir && /^[\w-]{8,64}$/.test(mint) ? join(this.imageDir, `${mint}.${ext}`) : null;
+  }
+
+  private fromDisk(mint: string): TokenImage | null {
+    for (const [contentType, ext] of Object.entries(IMAGE_EXT)) {
+      const p = this.diskPath(mint, ext);
+      if (p && existsSync(p)) return { bytes: readFileSync(p), contentType };
+    }
+    return null;
+  }
+
+  private toDisk(mint: string, img: TokenImage) {
+    const p = this.diskPath(mint, IMAGE_EXT[img.contentType]);
+    if (!p) return;
+    try {
+      mkdirSync(this.imageDir!, { recursive: true });
+      writeFileSync(`${p}.tmp`, img.bytes);
+      renameSync(`${p}.tmp`, p);
+    } catch {
+      // sin disco sigue habiendo foto: queda en memoria
+    }
+  }
+
+  private running = 0;
+  private waiting: (() => void)[] = [];
+  /** Como mucho LIVE_IMAGE_PARALLEL descargas a la vez; el resto espera su turno. */
+  private async slot<T>(job: () => Promise<T>): Promise<T> {
+    if (this.running >= LIVE_IMAGE_PARALLEL) await new Promise<void>((r) => this.waiting.push(r));
+    this.running++;
+    try {
+      return await job();
+    } finally {
+      this.running--;
+      this.waiting.shift()?.();
+    }
+  }
+
+  private async fetchImage(mint: string): Promise<TokenImage | null> {
+    const { base } = await this.base(mint);
+    if (!base?.uri) return null;
+    const meta = JSON.parse((await this.resolve(base.uri, JSON_MAX)).bytes.toString("utf8")) as Record<string, unknown>;
+    const img = clip(meta.image, 400);
+    if (!img) return null;
+    const got = await this.resolve(img, IMAGE_MAX);
+    const type = sniff(got.bytes);
+    if (!type || !IMAGE_TYPES.includes(type)) return null;
+    const found = { bytes: got.bytes, contentType: type };
+    this.toDisk(mint, found);
+    return found;
+  }
+
+  async clone(mint: string): Promise<CloneResult> {
+    const warnings: string[] = [];
+    const { own, base } = await this.base(mint);
     if (!base) throw new CloneError("Ese token no tiene metadatos en cadena.");
 
     let meta: Record<string, unknown> = {};

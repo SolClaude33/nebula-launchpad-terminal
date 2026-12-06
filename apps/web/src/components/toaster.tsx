@@ -15,7 +15,7 @@ export function Toaster() {
   const toasts = useToasts((s) => s.toasts);
   const dismiss = useToasts((s) => s.dismiss);
   return (
-    <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-[80] flex w-[360px] flex-col gap-2">
+    <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-11 z-[80] flex w-[360px] flex-col gap-2">
       {toasts.map((t) => (
         <div key={t.id} role="status" className="rise glass pointer-events-auto rounded-[var(--radius-md)] p-3.5 shadow-[var(--shadow-float)]">
           <div className="flex items-start gap-2.5">

@@ -2,7 +2,7 @@
 
 // Datos del Live Workspace (REQ-LIVE-001): la interfaz solo lee la API local, que indexa la cadena.
 // Trades con cursor cada segundo; holders y posición cada pocos segundos. Nunca se toca el RPC desde aquí.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import type { FolderDto, WalletDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
@@ -86,16 +86,18 @@ export const useLive = create<LiveState>((set, get) => ({
     try {
       const s = await api<Snapshot>(`/live/${mint}?after=${cursor}`);
       if (get().mint !== mint) return;
-      set((st) => ({
-        info: s.info,
-        token: s.token,
-        stats: s.stats,
-        solUsd: s.solUsd,
-        feed: s.live,
-        cursor: s.cursor,
-        trades: cursor === 0 ? s.trades : s.trades.length ? [...st.trades, ...s.trades].slice(-MAX_TRADES) : st.trades,
-        error: null,
-      }));
+      set((st) => {
+        // Dos lecturas pueden cruzarse (el sondeo y el refresco tras una orden piden con el mismo cursor): los trades
+        // se añaden por su clave (firma + posición), nunca dos veces, y el cursor no retrocede.
+        let trades = st.trades;
+        if (cursor === 0 && st.cursor === 0) trades = s.trades;
+        else if (s.trades.length) {
+          const seen = new Set(st.trades.map((t) => `${t.signature}-${t.seq}`));
+          const fresh = s.trades.filter((t) => !seen.has(`${t.signature}-${t.seq}`));
+          if (fresh.length) trades = [...st.trades, ...fresh].slice(-MAX_TRADES);
+        }
+        return { info: s.info, token: s.token, stats: s.stats, solUsd: s.solUsd, feed: s.live, cursor: Math.max(st.cursor, s.cursor), trades, error: null };
+      });
     } catch (e) {
       const err = e as ApiError;
       set({ error: { status: err.status, message: err.message } });
@@ -190,3 +192,19 @@ export function useMoney() {
 
 /** Importe en lamports como USD (si hay precio de SOL) o como SOL. */
 export const fmtMoney = (lamports: number | string, solUsd: number | null, compact = true) => (solUsd ? fmtUsd(lamToSol(lamports) * solUsd, compact) : fmtSol(lamToSol(lamports), compact ? 1 : 3));
+
+/** Market cap actual (lamports) y su variación (%) respecto al primer trade indexado de la última hora. */
+export function useHourChange() {
+  const mc = useLive((s) => Number(s.info?.marketCapLamports ?? 0));
+  const trades = useLive((s) => s.trades);
+  const [now, setNow] = useState(0);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = setInterval(tick, 10_000);
+    const first = setTimeout(tick, 0);
+    return () => (clearInterval(id), clearTimeout(first));
+  }, []);
+  const ref = trades.find((t) => t.ts >= now - 3600_000);
+  const base = ref ? Number(ref.mc) : 0;
+  return { mc, chg: base > 0 ? ((mc - base) / base) * 100 : null };
+}

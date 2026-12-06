@@ -8,11 +8,12 @@ import { api } from "@/lib/api";
 import { Address } from "@/components/address";
 import { TokenGlyph } from "@/components/live/token-header";
 import { timeAgo } from "@/lib/format";
+import { BRAND } from "@/lib/brand";
 
 type Launch = { id: string; status: string; mint: string; name: string; symbol: string; mode: string; createdAt: number };
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
-/** Abre el Live Workspace de un token: uno lanzado con Nébula o cualquier coin de Pump.fun por su mint. */
+/** Abre el Live Workspace de un token: uno lanzado desde aquí o cualquier coin de Pump.fun por su mint. */
 export function TokenPicker() {
   const router = useRouter();
   const [mint, setMint] = useState("");
@@ -32,7 +33,7 @@ export function TokenPicker() {
   return (
     <div className="mx-auto max-w-[720px] p-6">
       <p className="telemetry">Live Workspace</p>
-      <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Abrir un token</h1>
+      <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Abrir un token</h1>
       <p className="mt-1 text-[13px] text-muted">Curva, trades en vivo, holders y tu posición, leídos de la cadena. Funciona con cualquier coin de Pump.fun, en la curva o ya en PumpSwap.</p>
 
       <form onSubmit={open} className="panel reticle mt-5 flex items-end gap-2 p-4">
@@ -50,7 +51,7 @@ export function TokenPicker() {
         </button>
       </form>
 
-      <h2 className="mt-7 mb-2 text-[13px] font-medium">Lanzados con Nébula</h2>
+      <h2 className="mt-7 mb-2 text-[13px] font-medium">Lanzados con {BRAND}</h2>
       {launches === null ? (
         <div className="skeleton h-20" aria-busy="true" />
       ) : launches.length === 0 ? (
@@ -65,7 +66,7 @@ export function TokenPicker() {
         <ul className="panel divide-y divide-line">
           {launches.map((l) => (
             <li key={l.id} className="flex items-center gap-3 px-4 py-3">
-              <TokenGlyph symbol={l.symbol} size={34} />
+              <TokenGlyph symbol={l.symbol} size={34} mint={l.mint} />
               <div className="min-w-0 flex-1">
                 <p className="text-[13.5px] font-medium">
                   {l.name} <span className="num text-[12px] text-muted">${l.symbol}</span>

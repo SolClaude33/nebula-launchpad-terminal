@@ -64,11 +64,11 @@ export function PresetMenu() {
 
   return (
     <div ref={box} className="relative">
-      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" className="btn h-9 gap-2 px-3 text-[12.5px]">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" className="btn h-8 gap-2 px-3 text-[12.5px]">
         <Bookmark className="size-3.5" aria-hidden /> Perfiles
       </button>
       {open && (
-        <div role="dialog" aria-label="Perfiles de lanzamiento" className="glass absolute top-11 right-0 z-50 w-[320px] rounded-[var(--radius-md)] p-3 shadow-[var(--shadow-float)]">
+        <div role="dialog" aria-label="Perfiles de lanzamiento" className="glass absolute top-10 right-0 z-50 w-[320px] rounded-[var(--radius-md)] p-3 shadow-[var(--shadow-float)]">
           <p className="telemetry">Cargar</p>
           <ul className="scroll-thin mt-1.5 max-h-56 space-y-1 overflow-y-auto">
             {items === null && (

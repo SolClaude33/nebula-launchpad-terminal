@@ -18,7 +18,7 @@ export type LaunchView = {
   preflight: { ok: boolean; checks: Check[]; at: number } | null;
   buys: { ord: number; role?: "bundle" | "snipe" | string; walletId: string; label: string; lamports: number; status: "PENDING" | "OK" | "FAILED" | "SKIPPED"; tokens: string | null; signature: string | null; reason: string | null; delayMs?: number; sentAt?: number | null; sentAfterMs?: number | null; confirmedAfterMs?: number | null }[];
   /** Ventas programadas del lanzamiento (una por wallet como mucho); `dueAt` es su hora real una vez creado el token */
-  sells?: { walletId: string; label: string | null; /** por tiempo: ms desde la creación */ afterMs: number | null; /** por market cap: objetivo en USD */ mcUsd?: number | null; pct: number; status: "PENDING" | "SENT" | "OK" | "FAILED" | "SKIPPED" | "CANCELLED"; dueAt: number | null; orderId: string | null; reason: string | null; signature: string | null; lamportsOut: string | null }[];
+  sells?: { walletId: string; /** papel de la wallet en el lanzamiento */ role?: "dev" | "bundle" | "snipe"; label: string | null; /** por tiempo: ms desde la creación */ afterMs: number | null; /** por market cap: objetivo en USD */ mcUsd?: number | null; pct: number; status: "PENDING" | "SENT" | "OK" | "FAILED" | "SKIPPED" | "CANCELLED"; dueAt: number | null; orderId: string | null; reason: string | null; signature: string | null; lamportsOut: string | null }[];
   /** Cuándo entró la creación en un bloque (epoch ms): el T+0 de compras y ventas */
   landedAt?: number | null;
   bundleResult?: { transport: "simulated" | "block-engine"; bundleId: string | null; status: string; message?: string } | null;
@@ -29,15 +29,32 @@ export type LaunchView = {
 /** Huella de lo que se simuló: si cambia el borrador, el dry-run deja de valer. */
 export const fingerprint = (d: Draft) => JSON.stringify({ ...toConfig(d), draftId: undefined });
 
+/**
+ * El clic en «Lanzar», visto desde el Live: el asistente abre `/t/<mint>?launch=<id>` en el mismo clic, sin esperar al
+ * servidor, y esta ficha (que vive en memoria y sobrevive al cambio de pantalla) dice en qué va la petición:
+ * `checking` (comprobando; aún no hay nada enviado), `sent` (el servidor aceptó y ya está creando), `rejected` (la
+ * comprobación encontró algo: no se envió nada) o `error` (la petición falló antes de lanzar).
+ */
+export type PendingLaunch = { id: string; mint: string; name: string; symbol: string; at: number; phase: "checking" | "sent" | "rejected" | "error"; checks: Check[]; message: string | null };
+
 type RunStore = {
   view: LaunchView | null;
   fp: string | null;
   busy: "alt" | "launch" | "schedule" | null;
   error: string | null;
+  /** Borrador cuya vista ya se pidió al servidor (exista o no): hasta entonces no se sabe si ya se lanzó. */
+  ready: string | null;
+  /** Mint reservado para el borrador (se pide al llegar a «Revisar»): con él se abre el Live sin esperar. */
+  mint: { draftId: string; mint: string } | null;
+  pending: PendingLaunch | null;
   load: (id: string) => Promise<void>;
   createAlt: (payerWalletId: string) => Promise<void>;
-  /** Devuelve la vista aceptada por el servidor (o null si falló) para poder abrir el Live del mint. */
-  launch: (d: Draft) => Promise<LaunchView | null>;
+  reserve: (draftId: string) => Promise<string | null>;
+  /**
+   * Lanza sin esperar: deja la ficha `pending` al momento (para que el Live la pinte ya) y devuelve la promesa con la
+   * vista aceptada por el servidor (o null si la comprobación o la petición fallaron).
+   */
+  launch: (d: Draft, mint: string) => Promise<LaunchView | null>;
   schedule: (d: Draft, at: number) => Promise<void>;
   cancelSchedule: (id: string) => Promise<void>;
   reset: () => void;
@@ -62,13 +79,26 @@ export const useLaunchRun = create<RunStore>((set, get) => {
     fp: null,
     busy: null,
     error: null,
+    ready: null,
+    mint: null,
+    pending: null,
     load: async (id) => {
       try {
         const v = await api<LaunchView>(`/launches/${id}`);
-        set({ view: v, fp: null });
+        set({ view: v, fp: null, ready: id });
         if (active(v.status) || v.schedule?.state === "WAITING") watch(id);
       } catch {
-        set({ view: null });
+        set({ view: null, ready: id });
+      }
+    },
+    reserve: async (draftId) => {
+      try {
+        const r = await api<{ mint: string }>(`/launches/${encodeURIComponent(draftId)}/reserve`, { method: "POST", body: {} });
+        set({ mint: { draftId, mint: r.mint } });
+        return r.mint;
+      } catch (e) {
+        set({ error: (e as ApiError).message });
+        return null;
       }
     },
     // La tabla de direcciones propia (una sola vez, la paga la wallet dev); después se vuelve a pulsar Lanzar
@@ -84,21 +114,36 @@ export const useLaunchRun = create<RunStore>((set, get) => {
     },
     // Un solo botón: el servidor comprueba (saldos, metadatos, simulación) y lanza en la misma llamada.
     // Si algo falla no se envía nada y vuelve la vista con las comprobaciones. REQ-LAUNCH-016: un lanzamiento por borrador.
-    launch: async (d) => {
-      if (get().busy === "launch") return null;
-      set({ busy: "launch", error: null });
+    launch: async (d, mint) => {
+      const cur = get();
+      // un doble clic, o volver atrás y pulsar otra vez mientras la primera petición sigue viva: no hay segunda
+      if (cur.pending?.id === d.draftId && cur.pending.phase === "checking") return null;
+      const body = toConfig(d);
+      const mine: PendingLaunch = { id: d.draftId, mint, name: body.name, symbol: d.symbol, at: Date.now(), phase: "checking", checks: [], message: null };
+      // síncrono: quien abra el Live en este mismo clic ya encuentra la ficha
+      set({ busy: "launch", error: null, pending: mine });
+      const settle = (p: Partial<PendingLaunch>) => {
+        if (get().pending?.at === mine.at) set({ pending: { ...mine, ...p } });
+      };
       let out: LaunchView | null = null;
       try {
-        const v = await api<LaunchView>("/launches/launch", { method: "POST", body: toConfig(d) });
-        // Sin sondeo aquí: el asistente abre el Live del mint, que ya sigue el lanzamiento (useLaunchWatch).
-        // Antes este sondeo seguía vivo tras salir del asistente y duplicaba cada petición.
+        const v = await api<LaunchView>("/launches/launch", { method: "POST", body });
+        // Sin sondeo aquí: el Live del mint ya sigue el lanzamiento (useLaunchWatch).
         clearInterval(poll);
-        set({ view: v, fp: fingerprint(d) });
-        out = v;
+        set({ view: v, fp: fingerprint(d), ready: d.draftId });
+        if (v.status === "PREPARED") {
+          // la comprobación encontró algo: no se envió nada
+          settle({ phase: "rejected", checks: (v.preflight?.checks ?? []).filter((c) => !c.ok), mint: v.mint });
+        } else {
+          settle({ phase: "sent", mint: v.mint });
+          out = v;
+        }
       } catch (e) {
-        set({ error: (e as ApiError).message });
+        const message = (e as ApiError).message;
+        set({ error: message });
+        settle({ phase: "error", message });
       }
-      set({ busy: null });
+      if (get().busy === "launch") set({ busy: null });
       return out;
     },
     // REQ-LAUNCH-015: comprueba y programa; el servidor lo guarda en SQLite y lo vuelve a comprobar a su hora
@@ -122,9 +167,11 @@ export const useLaunchRun = create<RunStore>((set, get) => {
       }
       set({ busy: null });
     },
+    // Al abrir el asistente. La ficha `pending` no se toca (es del Live) y, si hay una comprobación en vuelo, el
+    // botón sigue ocupado: volver atrás no permite lanzar otra vez.
     reset: () => {
       clearInterval(poll);
-      set({ view: null, fp: null, busy: null, error: null });
+      set({ view: null, fp: null, busy: get().pending?.phase === "checking" ? "launch" : null, error: null, ready: null, mint: null });
     },
   };
 });

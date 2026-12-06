@@ -16,6 +16,7 @@ import {
   Pencil,
   Recycle,
   Plus,
+  QrCode,
   Search,
   Send,
   Split,
@@ -35,9 +36,10 @@ import { CollectDialog, DepositDialog, DisperseDialog, TransferDialog } from "./
 import { ReclaimDialog } from "./reclaim-dialog";
 import { WalletActivity } from "./wallet-activity";
 import { useVault } from "@/lib/vault";
+import { BRAND } from "@/lib/brand";
 
 type Kind = "wallet" | "funder";
-const ROW_H = 46;
+const ROW_H = 38;
 
 export function WalletsView({ kind }: { kind: Kind }) {
   const [wallets, setWallets] = useState<WalletDto[] | null>(null);
@@ -114,133 +116,135 @@ export function WalletsView({ kind }: { kind: Kind }) {
   const withBalance = selected.filter((w) => (balances[w.address] ?? 0n) > 0n);
   const ids = selected.map((w) => w.id);
 
+  const folderName = folder === "all" ? "Todas" : folder === "none" ? "Sin carpeta" : (folders.find((f) => f.id === folder)?.name ?? "Todas");
+  const one = selected.length === 1;
+  const none = selected.length === 0;
+
   return (
-    <div className="grid h-[calc(100dvh-80px)] min-h-[600px] grid-cols-[200px_minmax(0,1fr)_280px] gap-3 p-3 xl:grid-cols-[230px_minmax(0,1fr)_300px]">
+    <div className="app-fill relative flex min-h-[480px] overflow-hidden">
       {/* ── Carpetas ── */}
-      <FoldersColumn folders={folders} wallets={ofKind} current={folder} onPick={setFolder} reload={load} />
+      <FoldersColumn folders={folders} wallets={ofKind} current={folder} onPick={setFolder} reload={load} onDeposit={one && !chainOff ? () => setDialog("deposit") : undefined} />
 
-      {/* ── Tabla ── */}
-      <section aria-label={title} className="panel reticle flex min-h-0 flex-col overflow-hidden">
-        <div className="flex items-center gap-3 border-b border-line px-4 py-3">
-          <div>
-            <h1 className="font-display text-[26px] leading-none">{title}</h1>
-            <p className="num mt-1 text-[11.5px] text-faint">
-              {ofKind.length} en total · {list.length} visibles · {selected.length} seleccionadas · saldo {fmtLamports(totalLamports, 3)}
-            </p>
-          </div>
-          <div className="ml-auto flex items-center gap-2">
-            <button onClick={() => setDialog("import")} className="btn h-9">
-              <Upload className="size-3.5" aria-hidden /> Importar
-            </button>
-            <button onClick={() => setDialog("create")} className="cta cta-fill h-9 px-3.5 text-[13px] font-semibold">
-              <span className="flex items-center gap-1.5">
-                <Plus className="size-4" aria-hidden /> Crear
-              </span>
-            </button>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-          <div className="relative min-w-[180px] flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
-            <input aria-label="Buscar por nombre o dirección" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nombre o dirección" className="field h-8 pl-8 text-[12.5px]" />
-          </div>
-          <select aria-label="Filtrar por rol" value={role} onChange={(e) => setRole(e.target.value)} className="field h-8 w-auto py-0 text-[12.5px]">
-            <option value="all">Todos los roles</option>
-            <option value="none">Sin rol</option>
-            {roles.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-          <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
-            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="size-3.5 accent-[var(--accent-a)]" /> Archivadas
-          </label>
-          <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
-            <input type="checkbox" checked={hideEmpty} onChange={(e) => setHideEmpty(e.target.checked)} className="size-3.5 accent-[var(--accent-a)]" /> Ocultar vacías
-          </label>
-          <button onClick={copyAddresses} disabled={list.length === 0} className="btn h-8 text-[12px]">
-            <ClipboardCopy className="size-3.5" aria-hidden /> Copiar {selected.length ? "selección" : "todas"}
-          </button>
+      {/* ── Barra de acciones y tabla, a todo el ancho ── */}
+      <section aria-label={title} className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-10 shrink-0 items-center gap-3 border-b border-line px-4">
+          <h1 className="text-[15px] font-semibold">{title}</h1>
+          <p className="num truncate text-[11.5px] text-faint">
+            {ofKind.length} en total · {list.length} visibles · {selected.length} seleccionadas · saldo {fmtLamports(totalLamports, 3)}
+          </p>
+          <span className="ml-auto flex shrink-0 items-center gap-2 text-[13px] font-medium">
+            <FolderIcon className="size-4 text-muted" aria-hidden /> {folderName}
+          </span>
         </div>
 
-        {loadError ? (
-          <p className="p-8 text-center text-[13px] text-sell">{loadError}</p>
-        ) : wallets === null ? (
-          <div className="space-y-2 p-4">
-            {[0, 1, 2, 3, 4].map((i) => (
-              <div key={i} className="skeleton h-9" />
-            ))}
+        <div className="mx-3 mt-3 shrink-0 rounded-[var(--radius-md)] border border-line bg-surface-1">
+          {/* filtros */}
+          <div className="flex flex-wrap items-center gap-2 p-1.5">
+            <span className="chip num h-8 rounded-[var(--radius-sm)] bg-surface-2 px-2.5 text-[12px] text-fg">
+              <FolderIcon className="size-3.5" aria-hidden /> {list.length} {kind === "funder" ? "funders" : "wallets"}
+            </span>
+            <div className="relative min-w-[170px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
+              <input aria-label="Buscar por nombre o dirección" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por nombre o dirección…" className="field h-8 pl-8 text-[12.5px]" />
+            </div>
+            <select aria-label="Filtrar por rol" value={role} onChange={(e) => setRole(e.target.value)} className="field h-8 w-auto py-0 text-[12.5px]">
+              <option value="all">Todos los roles</option>
+              <option value="none">Sin rol</option>
+              {roles.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+            <label className="flex cursor-pointer items-center gap-1.5 px-1 text-[12px] text-muted">
+              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} className="size-3.5 accent-[var(--pick)]" /> Archivadas
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5 px-1 text-[12px] text-muted">
+              <input type="checkbox" checked={hideEmpty} onChange={(e) => setHideEmpty(e.target.checked)} className="size-3.5 accent-[var(--pick)]" /> Ocultar vacías
+            </label>
           </div>
-        ) : ofKind.length === 0 ? (
-          <EmptyState kind={kind} onCreate={() => setDialog("create")} onImport={() => setDialog("import")} />
-        ) : (
-          <VirtualTable balances={balances} balancesError={balancesError} list={list} folders={folders} sel={sel} toggle={toggle} allSel={allSel} toggleAll={() => setSel(allSel ? new Set() : new Set(list.map((w) => w.id)))} />
-        )}
-      </section>
-
-      {/* ── Acciones ── */}
-      <aside aria-label="Acciones" className="scroll-thin flex min-h-0 flex-col gap-3 overflow-y-auto">
-        <div className="panel p-4">
-          <p className="telemetry">Selección · {selected.length}</p>
-          {selected.length === 0 ? (
-            <p className="mt-2 text-[12.5px] text-muted">Marca wallets en la tabla para renombrarlas, asignar rol, moverlas, exportarlas o archivarlas.</p>
-          ) : (
-            <div className="mt-3 grid grid-cols-2 gap-1.5">
-              {selected.length === 1 && <ActionBtn icon={Pencil} label="Renombrar" onClick={() => setDialog("rename")} />}
-              <ActionBtn icon={Tag} label="Rol" onClick={() => setDialog("role")} />
-              <ActionBtn icon={FolderPlus} label="Carpeta" onClick={() => setDialog("folder")} />
-              {kind === "funder" && selected.length === 1 && !selected[0].isDefaultFunder && (
-                <ActionBtn icon={Star} label="Predeterminado" onClick={() => run(() => api("/funders/default", { method: "POST", body: { id: selected[0].id } }), "Funder predeterminado cambiado")} />
-              )}
+          {/* acciones: crear e importar, y los movimientos de fondos */}
+          <div className="flex flex-wrap items-center gap-0.5 border-t border-line px-1.5 py-1">
+            <ToolBtn icon={Plus} label="Crear" primary onClick={() => setDialog("create")} />
+            <ToolBtn icon={Upload} label="Importar" onClick={() => setDialog("import")} />
+            <span aria-hidden className="mx-1.5 h-5 w-px bg-line" />
+            <ToolBtn icon={ArrowDownToLine} label="Depositar" disabled={!one || chainOff} hint="Selecciona una wallet" onClick={() => setDialog("deposit")} />
+            <ToolBtn icon={Send} label="Transferir" disabled={!one || chainOff} hint="Selecciona una wallet" onClick={() => setDialog("transfer")} />
+            {kind === "wallet" && <ToolBtn icon={Split} label="Dispersar" disabled={none || chainOff} hint="Selecciona las wallets de destino" onClick={() => setDialog("disperse")} />}
+            <ToolBtn icon={Layers} label="Recolectar" disabled={none || chainOff} hint="Selecciona las wallets de origen" onClick={() => setDialog("collect")} />
+            <ToolBtn icon={Recycle} label="Recuperar rent" disabled={none || chainOff} hint="Selecciona wallets" onClick={() => setDialog("reclaim")} />
+            <span aria-hidden className="mx-1.5 h-5 w-px bg-line" />
+            <ToolBtn icon={ClipboardCopy} label={`Copiar ${selected.length ? "selección" : "todas"}`} disabled={list.length === 0} onClick={copyAddresses} />
+            {profile === "test" && chainStatus?.mode !== "off" && (
+              <button
+                disabled={none || airdropping}
+                onClick={async () => {
+                  setAirdropping(true);
+                  await run(() => api("/dev/airdrop", { method: "POST", body: { walletIds: ids, sol: 10 } }), `Airdrop de prueba: 10 SOL a ${ids.length} wallets`);
+                  await refreshBalances();
+                  setAirdropping(false);
+                }}
+                className="ml-auto flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12.5px] text-warn transition-colors hover:bg-[var(--warn-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                title="Solo en el perfil de pruebas, contra el validador local"
+              >
+                {airdropping ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowDownToLine className="size-3.5" aria-hidden />}
+                Airdrop de prueba · 10 SOL {selected.length ? `× ${selected.length}` : ""}
+              </button>
+            )}
+          </div>
+          {/* acciones sobre la selección */}
+          {!none && (
+            <div className="flex flex-wrap items-center gap-0.5 border-t border-line bg-[color-mix(in_oklab,var(--pick)_6%,transparent)] px-1.5 py-1">
+              <span className="telemetry px-2 text-[10px] text-pick">Selección · {selected.length}</span>
+              {one && <ToolBtn icon={Pencil} label="Renombrar" onClick={() => setDialog("rename")} />}
+              <ToolBtn icon={Tag} label="Rol" onClick={() => setDialog("role")} />
+              <ToolBtn icon={FolderPlus} label="Carpeta" onClick={() => setDialog("folder")} />
+              {kind === "funder" && one && !selected[0].isDefaultFunder && <ToolBtn icon={Star} label="Predeterminado" onClick={() => run(() => api("/funders/default", { method: "POST", body: { id: selected[0].id } }), "Funder predeterminado cambiado")} />}
               {selected.every((w) => w.archived) ? (
-                <ActionBtn icon={ArchiveRestore} label="Restaurar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: false } }), "Restauradas")} />
+                <ToolBtn icon={ArchiveRestore} label="Restaurar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: false } }), "Restauradas")} />
               ) : (
-                <ActionBtn icon={Archive} label="Archivar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: true } }).then(() => setSel(new Set())), "Archivadas")} />
+                <ToolBtn icon={Archive} label="Archivar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: true } }).then(() => setSel(new Set())), "Archivadas")} />
               )}
-              <ActionBtn icon={KeyRound} label="Exportar" onClick={() => setDialog("export")} />
-              <ActionBtn icon={Trash2} label="Borrar" tone="sell" onClick={() => setDialog("delete")} />
+              <ToolBtn icon={KeyRound} label="Exportar" onClick={() => setDialog("export")} />
+              <ToolBtn icon={Trash2} label="Borrar" tone="sell" onClick={() => setDialog("delete")} />
+              <button onClick={() => setSel(new Set())} className="ml-auto flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12px] text-muted hover:bg-surface-2 hover:text-fg">
+                <X className="size-3.5" aria-hidden /> Quitar selección
+              </button>
             </div>
           )}
         </div>
-        {selected.length === 1 && <WalletActivity key={selected[0].id} walletId={selected[0].id} />}
-        <div className="panel p-4">
-          <p className="telemetry">Movimientos</p>
-          <div className="mt-3 grid grid-cols-2 gap-1.5">
-            <ActionBtn icon={ArrowDownToLine} label="Depositar" disabled={selected.length !== 1 || chainOff} onClick={() => setDialog("deposit")} />
-            <ActionBtn icon={Send} label="Transferir" disabled={selected.length !== 1 || chainOff} onClick={() => setDialog("transfer")} />
-            {kind === "wallet" && <ActionBtn icon={Split} label="Dispersar" disabled={selected.length === 0 || chainOff} onClick={() => setDialog("disperse")} />}
-            <ActionBtn icon={Layers} label="Recolectar" disabled={selected.length === 0 || chainOff} onClick={() => setDialog("collect")} />
-            <ActionBtn icon={Recycle} label="Recuperar rent" disabled={selected.length === 0 || chainOff} onClick={() => setDialog("reclaim")} />
-          </div>
-          <p className="mt-2.5 text-[11.5px] leading-relaxed text-faint">
-            {kind === "wallet" ? "Depositar y transferir: una wallet. Dispersar desde un funder y recolectar: varias." : "Para dispersar, selecciona las wallets de destino en Wallets."} Todo se ejecuta en el servidor con vista previa de fees.
-          </p>
-          {profile === "test" && chainStatus?.mode !== "off" && (
-            <button
-              disabled={selected.length === 0 || airdropping}
-              onClick={async () => {
-                setAirdropping(true);
-                await run(() => api("/dev/airdrop", { method: "POST", body: { walletIds: ids, sol: 10 } }), `Airdrop de prueba: 10 SOL a ${ids.length} wallets`);
-                await refreshBalances();
-                setAirdropping(false);
-              }}
-              className="btn mt-3 h-9 w-full border-warn/30 text-[12.5px] text-warn"
-              title="Solo en el perfil de pruebas, contra el validador local"
-            >
-              {airdropping ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowDownToLine className="size-3.5" aria-hidden />}
-              Airdrop de prueba · 10 SOL {selected.length ? `× ${selected.length}` : ""}
-            </button>
+
+        <div className="mx-3 mt-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-md)] border border-line">
+          {loadError ? (
+            <p className="p-8 text-center text-[13px] text-sell">{loadError}</p>
+          ) : wallets === null ? (
+            <div className="space-y-2 p-4">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="skeleton h-9" />
+              ))}
+            </div>
+          ) : ofKind.length === 0 ? (
+            <EmptyState kind={kind} onCreate={() => setDialog("create")} onImport={() => setDialog("import")} />
+          ) : (
+            <VirtualTable balances={balances} balancesError={balancesError} list={list} folders={folders} sel={sel} toggle={toggle} allSel={allSel} toggleAll={() => setSel(allSel ? new Set() : new Set(list.map((w) => w.id)))} />
           )}
-          {chainStatus?.mode === "off" && <p className="mt-2.5 text-[11.5px] text-warn">{chainStatus.error ?? "Sin RPC configurado."}</p>}
+          {one && <WalletActivity key={selected[0].id} walletId={selected[0].id} label={selected[0].label} />}
         </div>
-        {kind === "funder" && (
-          <div className="panel p-4 text-[12.5px] text-muted">
-            <p className="telemetry mb-2">Funder</p>
-            Siempre hay un funder predeterminado (<Star className="inline size-3 text-warn" aria-label="estrella" />). No se puede archivar ni borrar hasta elegir otro.
-          </div>
-        )}
-      </aside>
+
+        <p className="flex shrink-0 items-center gap-x-5 overflow-hidden px-4 py-1.5 text-[11.5px] whitespace-nowrap text-faint">
+          <span className="num text-muted">
+            {list.length} {kind === "funder" ? "funders" : "wallets"}
+          </span>
+          <span className="num text-muted">Total {fmtLamports(totalLamports, 3)}</span>
+          {chainStatus?.mode === "off" ? (
+            <span className="text-warn">{chainStatus.error ?? "Sin RPC configurado."}</span>
+          ) : (
+            <span className="min-w-0 truncate">
+              {kind === "wallet" ? "Depositar y transferir: una wallet. Dispersar desde un funder y recolectar: varias." : "Siempre hay un funder predeterminado (★): no se puede archivar ni borrar hasta elegir otro. Para dispersar, selecciona las wallets de destino en Wallets."} Todo se ejecuta en el servidor con vista previa de fees.
+            </span>
+          )}
+        </p>
+      </section>
 
       {dialog === "create" && <CreateDialog kind={kind} folders={folders} roles={roles} onClose={() => setDialog(null)} onDone={async () => (setDialog(null), await load())} />}
       {dialog === "import" && <ImportDialog kind={kind} folders={folders} onClose={() => setDialog(null)} onDone={load} />}
@@ -285,7 +289,7 @@ export function WalletsView({ kind }: { kind: Kind }) {
             <button onClick={() => setDialog(null)} className="btn h-9">
               Cancelar
             </button>
-            <button onClick={() => setDialog("collect")} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button onClick={() => setDialog("collect")} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
               Recolectar antes de borrar
             </button>
           </div>
@@ -309,9 +313,17 @@ export function WalletsView({ kind }: { kind: Kind }) {
   );
 }
 
-function ActionBtn({ icon: Icon, label, onClick, disabled, tone }: { icon: React.ComponentType<{ className?: string }>; label: string; onClick?: () => void; disabled?: boolean; tone?: "sell" }) {
+/** Botón de la barra de acciones: icono y texto, sin caja (la caja es la barra). */
+function ToolBtn({ icon: Icon, label, onClick, disabled, tone, primary, hint }: { icon: React.ComponentType<{ className?: string }>; label: string; onClick?: () => void; disabled?: boolean; tone?: "sell"; primary?: boolean; hint?: string }) {
   return (
-    <button onClick={onClick} disabled={disabled} className={`btn h-9 justify-start px-2.5 text-[12.5px] ${tone === "sell" ? "hover:!border-sell/50 hover:!text-sell" : ""}`}>
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={disabled ? hint : undefined}
+      className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12.5px] whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+        primary ? "bg-[var(--primary)] font-medium text-white hover:bg-[var(--primary-hi)]" : tone === "sell" ? "text-muted hover:bg-[var(--sell-soft)] hover:text-sell" : "text-muted hover:bg-surface-2 hover:text-fg"
+      }`}
+    >
       <Icon className="size-3.5" />
       {label}
     </button>
@@ -338,7 +350,7 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
     <div role="table" aria-label="Wallets" aria-rowcount={list.length + 1} className="flex min-h-0 flex-1 flex-col text-[12.5px]">
       <div role="row" aria-rowindex={1} className={`grid ${cols} items-center gap-2 border-b border-line bg-surface-1 px-4 py-2`}>
         <span role="columnheader" className="flex">
-          <input type="checkbox" checked={allSel} onChange={toggleAll} aria-label="Seleccionar todas las visibles" className="size-3.5 accent-[var(--accent-a)]" />
+          <input type="checkbox" checked={allSel} onChange={toggleAll} aria-label="Seleccionar todas las visibles" className="size-3.5 accent-[var(--pick)]" />
         </span>
         <span role="columnheader" className="telemetry">Nombre</span>
         <span role="columnheader" className="telemetry">Dirección</span>
@@ -358,11 +370,11 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
                   key={w.id}
                   role="row"
                   aria-rowindex={start + i + 2}
-                  className={`absolute inset-x-0 grid ${cols} items-center gap-2 border-b border-line/50 px-4 transition-colors ${checked ? "bg-[color-mix(in_oklab,var(--accent-a)_9%,transparent)]" : "hover:bg-surface-2/50"} ${w.archived ? "opacity-55" : ""}`}
+                  className={`absolute inset-x-0 grid ${cols} items-center gap-2 border-b border-line/50 px-4 transition-colors ${checked ? "bg-[color-mix(in_oklab,var(--pick)_7%,transparent)]" : "hover:bg-surface-1"} ${w.archived ? "opacity-55" : ""}`}
                   style={{ top: (start + i) * ROW_H, height: ROW_H }}
                 >
                   <span role="cell" className="flex">
-                    <input type="checkbox" checked={checked} onChange={() => toggle(w.id)} aria-label={`Seleccionar ${w.label}`} className="size-3.5 accent-[var(--accent-a)]" />
+                    <input type="checkbox" checked={checked} onChange={() => toggle(w.id)} aria-label={`Seleccionar ${w.label}`} className="size-3.5 accent-[var(--pick)]" />
                   </span>
                   <span role="cell" className="flex min-w-0 items-center gap-1.5 truncate font-medium">
                     {w.isDefaultFunder && <Star className="size-3 shrink-0 fill-warn text-warn" aria-label="predeterminado" />}
@@ -396,17 +408,16 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
 function EmptyState({ kind, onCreate, onImport }: { kind: Kind; onCreate: () => void; onImport: () => void }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
-      <div className="relative grid size-16 place-items-center rounded-full border border-line-strong">
-        <span className="absolute inset-2 rounded-full border border-dashed border-accent-b/40" />
-        <KeyRound className="size-6 text-accent" aria-hidden />
+      <div className="grid size-12 place-items-center rounded-[var(--radius-md)] border border-line bg-surface-2">
+        <KeyRound className="size-5 text-muted" aria-hidden />
       </div>
-      <h2 className="font-display mt-5 text-[26px]">{kind === "funder" ? "Aún no hay funder" : "Aún no hay wallets"}</h2>
+      <h2 className="font-display mt-5 text-[20px]">{kind === "funder" ? "Aún no hay funder" : "Aún no hay wallets"}</h2>
       <p className="mt-1.5 max-w-sm text-[13px] text-muted">{kind === "funder" ? "El funder es la wallet desde la que financias las demás. Crea uno o importa una clave existente." : "Crea de 1 a 100 de golpe o importa las que ya tienes. Las claves se cifran en la bóveda al instante."}</p>
       <div className="mt-5 flex gap-2">
         <button onClick={onImport} className="btn h-10 px-4">
           <Upload className="size-4" aria-hidden /> Importar
         </button>
-        <button onClick={onCreate} className="cta cta-fill h-10 px-4 text-[13px] font-semibold">
+        <button onClick={onCreate} className="btn btn-primary h-10 px-4 text-[13px] font-semibold">
           {kind === "funder" ? "Crear funder" : "Crear wallets"}
         </button>
       </div>
@@ -416,7 +427,7 @@ function EmptyState({ kind, onCreate, onImport }: { kind: Kind; onCreate: () => 
 
 function FolderItem({ id, label, n, icon, current, onPick }: { id: string; label: string; n: number; icon?: React.ReactNode; current: string; onPick: (id: string) => void }) {
   return (
-    <button onClick={() => onPick(id)} aria-current={current === id} className={`flex h-9 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] transition-colors ${current === id ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-2 hover:text-fg"}`}>
+    <button onClick={() => onPick(id)} aria-current={current === id} className={`flex h-8 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] transition-colors ${current === id ? "bg-surface-2 font-medium text-fg" : "text-muted hover:bg-surface-1 hover:text-fg"}`}>
       {icon ?? <FolderIcon className="size-3.5 shrink-0" aria-hidden />}
       <span className="flex-1 truncate">{label}</span>
       <span className="num text-[11px] text-faint">{n}</span>
@@ -424,7 +435,7 @@ function FolderItem({ id, label, n, icon, current, onPick }: { id: string; label
   );
 }
 
-function FoldersColumn({ folders, wallets, current, onPick, reload }: { folders: FolderDto[]; wallets: WalletDto[]; current: string; onPick: (id: string) => void; reload: () => Promise<void> }) {
+function FoldersColumn({ folders, wallets, current, onPick, reload, onDeposit }: { folders: FolderDto[]; wallets: WalletDto[]; current: string; onPick: (id: string) => void; reload: () => Promise<void>; onDeposit?: () => void }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -441,8 +452,8 @@ function FoldersColumn({ folders, wallets, current, onPick, reload }: { folders:
     }
   };
   return (
-    <nav aria-label="Carpetas" className="panel flex min-h-0 flex-col p-2.5">
-      <p className="telemetry px-2 pt-1 pb-2">Carpetas</p>
+    <nav aria-label="Carpetas" className="flex min-h-0 w-[196px] shrink-0 flex-col border-r border-line p-2.5 xl:w-[220px]">
+      <p className="telemetry px-2 pt-2 pb-2.5">Carpetas</p>
       <FolderItem current={current} onPick={onPick} id="all" label="Todas" n={wallets.length} icon={<Layers className="size-3.5 shrink-0" aria-hidden />} />
       <FolderItem current={current} onPick={onPick} id="none" label="Sin carpeta" n={wallets.filter((w) => w.folderIds.length === 0).length} icon={<FolderMinus className="size-3.5 shrink-0" aria-hidden />} />
       <div className="my-2 h-px bg-line" />
@@ -485,10 +496,13 @@ function FoldersColumn({ folders, wallets, current, onPick, reload }: { folders:
           <input autoFocus aria-label="Nombre de la carpeta" value={name} onChange={(e) => setName(e.target.value)} onBlur={save} maxLength={40} className="field h-8 text-[12.5px]" />
         </form>
       ) : (
-        <button onClick={() => setAdding(true)} className="btn btn-ghost mt-2 h-8 justify-start text-[12.5px]">
+        <button onClick={() => setAdding(true)} className="mt-2 flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-dashed border-line-strong text-[12.5px] text-muted transition-colors hover:border-pick/60 hover:text-fg">
           <FolderPlus className="size-3.5" aria-hidden /> Nueva carpeta
         </button>
       )}
+      <button onClick={onDeposit} disabled={!onDeposit} title={onDeposit ? "Dirección y QR de la wallet seleccionada" : "Selecciona una wallet para ver su dirección de depósito"} className="btn mt-2.5 h-9 w-full shrink-0 gap-2 text-[13px]">
+        <QrCode className="size-4" aria-hidden /> Depositar<span className="sr-only"> en la wallet seleccionada</span>
+      </button>
     </nav>
   );
 }
@@ -576,7 +590,7 @@ function CreateDialog({ kind, folders, roles, onClose, onDone }: { kind: Kind; f
           <button type="button" onClick={onClose} className="btn h-9">
             Cancelar
           </button>
-          <button type="submit" disabled={invalid || busy} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+          <button type="submit" disabled={invalid || busy} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
             {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
             Crear {invalid ? "" : n}
           </button>
@@ -628,7 +642,7 @@ function ImportDialog({ kind, folders, onClose, onDone }: { kind: Kind; folders:
             <button onClick={() => setRows(null)} className="btn h-9">
               Importar más
             </button>
-            <button onClick={onClose} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button onClick={onClose} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
               Listo
             </button>
           </div>
@@ -658,7 +672,7 @@ function ImportDialog({ kind, folders, onClose, onDone }: { kind: Kind; folders:
             <button onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button onClick={submit} disabled={lines === 0 || busy} className="cta cta-fill h-9 px-4 text-[13px] font-semibold">
+            <button onClick={submit} disabled={lines === 0 || busy} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
               {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
               Importar {lines || ""}
             </button>
@@ -691,7 +705,7 @@ function RenameWalletDialog({ current, onClose, onSave }: { current: string; onC
             Guardar
           </button>
         </div>
-        <p className="mt-1.5 text-[11.5px] text-faint">Hasta 40 caracteres. Solo cambia el nombre en Nébula; la dirección es la misma.</p>
+        <p className="mt-1.5 text-[11.5px] text-faint">Hasta 40 caracteres. Solo cambia el nombre en {BRAND}; la dirección es la misma.</p>
       </form>
     </Modal>
   );

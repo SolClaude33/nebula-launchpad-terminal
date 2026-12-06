@@ -90,7 +90,7 @@ export function ReclaimDialog({ owners, destinations, onClose, onDone }: { owner
             <button type="button" onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button type="submit" disabled={!toId || !!busy} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+            <button type="submit" disabled={!toId || !!busy} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
               {busy === "preview" && <Loader2 className="size-4 animate-spin" aria-hidden />} Ver vista previa
             </button>
           </div>
@@ -126,7 +126,7 @@ export function ReclaimDialog({ owners, destinations, onClose, onDone }: { owner
               {isPreview ? "Cancelar" : "Cerrar"}
             </button>
             {isPreview && (
-              <button onClick={execute} disabled={!!busy || pending.length === 0} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+              <button onClick={execute} disabled={!!busy || pending.length === 0} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
                 {busy === "run" && <Loader2 className="size-4 animate-spin" aria-hidden />} Cerrar {view.totals.accounts} {view.totals.accounts === 1 ? "cuenta" : "cuentas"}
               </button>
             )}

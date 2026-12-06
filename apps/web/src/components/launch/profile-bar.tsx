@@ -26,12 +26,14 @@ export function profileFacts(data: Record<string, unknown>): { label: string; to
   const amount = data.amountMode === "range" ? `${sol(data.rangeMin)}–${sol(data.rangeMax)} SOL` : data.amountMode === "custom" ? [...new Set([...(Array.isArray(data.bundle) ? (data.bundle as string[]) : []), ...plan].map((id) => sol(amounts[id] ?? data.fixedAmount)))].slice(0, 4).join(" · ") + " SOL" : `${sol(data.fixedAmount)} SOL c/u`;
   const waits = data.launchMode === "pro" ? [...new Set(plan.map((id) => Number(delays[id] ?? 0) || 0))].sort((a, b) => a - b) : [];
   const byMc = sells.filter((s) => s.by === "mc").length;
+  const devSell = !!(data.devSell as { on?: boolean } | undefined)?.on && !!data.devWalletId;
   return [
     { label: `Modo ${MODE[String(data.launchMode)] ?? "—"}`, tone: "chip-violet" },
     { label: `Dev buy ${sol(data.devBuy)} SOL` },
     ...(data.launchMode === "manual" ? [] : [{ label: `${n(data.bundle)} bundle`, tone: n(data.bundle) ? "chip-cyan" : undefined }, { label: `${plan.length} snipe`, tone: plan.length ? "chip-buy" : undefined }, { label: `Compra ${amount}` }]),
     ...(waits.length ? [{ label: waits.length === 1 ? `Espera ${waits[0].toLocaleString("es-ES")} ms` : `Esperas ${waits[0].toLocaleString("es-ES")}–${waits.at(-1)!.toLocaleString("es-ES")} ms` }] : []),
     ...(sells.length ? [{ label: `${sells.length} venta${sells.length === 1 ? "" : "s"}${byMc ? ` · ${byMc} por mcap` : ""}`, tone: "chip-sell" }] : []),
+    ...(devSell ? [{ label: "La dev vende", tone: "chip-sell" }] : []),
     ...(data.guardEnabled ? [{ label: "Launch Guard" }] : []),
   ];
 }
@@ -40,7 +42,8 @@ export function profileFacts(data: Record<string, unknown>): { label: string; to
 export function profileSummary(data: Record<string, unknown>) {
   const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
   const sells = Object.values((data.sells as Record<string, { on?: boolean }> | undefined) ?? {}).filter((s) => s?.on).length;
-  return [MODE[String(data.launchMode)] ?? "—", n(data.bundle) ? `${n(data.bundle)} bundle` : "", n(data.plan) ? `${n(data.plan)} snipe` : "", sells ? `${sells} venta${sells === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+  const devSell = !!(data.devSell as { on?: boolean } | undefined)?.on && !!data.devWalletId;
+  return [MODE[String(data.launchMode)] ?? "—", n(data.bundle) ? `${n(data.bundle)} bundle` : "", n(data.plan) ? `${n(data.plan)} snipe` : "", sells ? `${sells} venta${sells === 1 ? "" : "s"}` : "", devSell ? "la dev vende" : ""].filter(Boolean).join(" · ");
 }
 
 export function ProfileBar() {
@@ -100,18 +103,14 @@ export function ProfileBar() {
   };
 
   return (
-    <section aria-label="Perfiles de lanzamiento" className="panel reticle flex flex-wrap items-end gap-x-5 gap-y-3 p-4">
-      <div className="min-w-[150px]">
-        <p className="telemetry text-fg">Perfiles</p>
-        <p className="mt-1 max-w-[230px] text-[12px] text-muted">Una configuración entera en un clic: dev buy, bundle, snipe, montos, esperas y ventas. No incluyen el token.</p>
-      </div>
+    <section aria-label="Perfiles de lanzamiento" className="flex flex-wrap items-end gap-x-4 gap-y-2.5">
 
-      <div className="min-w-[240px] flex-1">
-        <label htmlFor="profile-pick" className="mb-1.5 block text-[12px] font-medium">
+      <div className="min-w-[230px] flex-1">
+        <label htmlFor="profile-pick" className="mb-1 block text-[12px] font-medium">
           Cargar un perfil
         </label>
         <div className="flex gap-1.5">
-          <select id="profile-pick" value={pick} onChange={(e) => setPick(e.target.value)} disabled={!items?.length} className="field h-9 min-w-0 flex-1 text-[12.5px] disabled:opacity-60">
+          <select id="profile-pick" value={pick} onChange={(e) => setPick(e.target.value)} disabled={!items?.length} className="field h-8 min-w-[132px] flex-1 py-0 text-[12.5px] disabled:opacity-60">
             <option value="">{items === null ? "Cargando…" : items.length ? "Elige un perfil…" : "Aún no hay perfiles"}</option>
             {items?.map((p) => (
               <option key={p.id} value={p.id}>
@@ -119,10 +118,10 @@ export function ProfileBar() {
               </option>
             ))}
           </select>
-          <button type="button" onClick={load} disabled={!chosen} className="btn btn-primary h-9 gap-1.5 px-3 text-[12.5px]">
+          <button type="button" onClick={load} disabled={!chosen} className="btn btn-primary h-8 gap-1.5 px-3 text-[12.5px]">
             <FolderOpen className="size-3.5" aria-hidden /> Cargar
           </button>
-          <button type="button" onClick={remove} disabled={!chosen || busy === "del"} aria-label={chosen ? `Borrar el perfil ${chosen.name}` : "Borrar el perfil elegido"} className="btn btn-ghost size-9 p-0">
+          <button type="button" onClick={remove} disabled={!chosen || busy === "del"} aria-label={chosen ? `Borrar el perfil ${chosen.name}` : "Borrar el perfil elegido"} className="btn btn-ghost size-8 p-0">
             {busy === "del" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Trash2 className="size-3.5" aria-hidden />}
           </button>
         </div>
@@ -133,14 +132,14 @@ export function ProfileBar() {
           e.preventDefault();
           void save();
         }}
-        className="min-w-[240px] flex-1"
+        className="min-w-[230px] flex-1"
       >
-        <label htmlFor="profile-name" className="mb-1.5 block text-[12px] font-medium">
+        <label htmlFor="profile-name" className="mb-1 block text-[12px] font-medium">
           Guardar la configuración actual
         </label>
         <div className="flex gap-1.5">
-          <input id="profile-name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder={chosen ? `p. ej. ${chosen.name}` : "Nombre del perfil"} className="field h-9 min-w-0 flex-1 text-[12.5px]" />
-          <button type="submit" disabled={!name.trim() || busy === "save"} className="btn h-9 gap-1.5 px-3 text-[12.5px]">
+          <input id="profile-name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder={chosen ? `p. ej. ${chosen.name}` : "Nombre del perfil"} className="field h-8 min-w-0 flex-1 text-[12.5px]" />
+          <button type="submit" disabled={!name.trim() || busy === "save"} className="btn h-8 gap-1.5 px-3 text-[12.5px]">
             {busy === "save" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <BookmarkPlus className="size-3.5" aria-hidden />} Guardar
           </button>
         </div>
@@ -148,7 +147,7 @@ export function ProfileBar() {
       </form>
 
       {chosen && (
-        <div className="flex w-full flex-wrap items-center gap-1.5 border-t border-line pt-3">
+        <div className="flex w-full flex-wrap items-center gap-1.5">
           <span className="telemetry mr-1 text-[9.5px]">«{chosen.name}» trae</span>
           {profileFacts(chosen.data).map((f) => (
             <span key={f.label} className={`chip num h-6 text-[11px] ${f.tone ?? ""}`}>
@@ -157,6 +156,7 @@ export function ProfileBar() {
           ))}
         </div>
       )}
+      <p className="w-full text-[11.5px] leading-snug text-faint">Guarda modo, wallets por papel, montos, esperas, ventas y Launch Guard; nunca el nombre, la imagen ni la confirmación de comisiones.</p>
     </section>
   );
 }

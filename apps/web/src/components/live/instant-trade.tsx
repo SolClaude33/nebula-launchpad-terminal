@@ -7,6 +7,7 @@ import { runOrder, useWalletPicker } from "@/lib/trade";
 import { fmtSol, fmtTokens } from "@/lib/format";
 import { LiveNumber } from "@/components/live-number";
 import { useJitoTip } from "@/lib/chain";
+import { uiZoom } from "@/lib/ui-zoom";
 
 type Layout = "qwerty" | "azerty" | "qwertz";
 const KEYS: Record<Layout, { buy: string[]; sell: string[] }> = {
@@ -67,11 +68,13 @@ export function InstantTrade() {
     });
   }, []);
 
-  const clamp = useCallback((x: number, y: number) => {
+  const clamp = useCallback((x: number, y: number, min = false) => {
     const el = ref.current;
-    const w = el?.offsetWidth ?? 300;
-    const h = el?.offsetHeight ?? 300;
-    return { x: Math.max(8, Math.min(window.innerWidth - w - 8, x)), y: Math.max(8, Math.min(window.innerHeight - h - 8, y)) };
+    const w = el?.offsetWidth ?? 320;
+    // aún sin montar: el alto del panel minimizado o desplegado
+    const h = el?.offsetHeight ?? (min ? 42 : 470);
+    const z = uiZoom();
+    return { x: Math.max(8, Math.min(window.innerWidth / z - w - 8, x)), y: Math.max(8, Math.min(window.innerHeight / z - h - 8, y)) };
   }, []);
 
   // Posición inicial y re-encaje al cambiar el tamaño de ventana
@@ -79,9 +82,13 @@ export function InstantTrade() {
     const fit = () => {
       setPrefs((p) => {
         // Por defecto: esquina inferior derecha de la zona del gráfico, sin tapar el ticket.
-        const rightCol = window.innerWidth >= 1280 ? 340 : 300;
-        const base = p.x < 0 ? { x: window.innerWidth - rightCol - 12 - 12 - 320 - 16, y: window.innerHeight - (p.min ? 60 : 470) } : { x: p.x, y: p.y };
-        return { ...p, ...clamp(base.x, base.y) };
+        const z = uiZoom();
+        const rightCol = document.querySelector<HTMLElement>('aside[aria-label="Operar"]')?.offsetWidth ?? 320;
+        // por defecto: esquina inferior derecha del gráfico, justo encima de las pestañas (no tapa la tabla ni el feed)
+        const sepTop = document.querySelector('[role="separator"][aria-label^="Redimensionar"]')?.getBoundingClientRect().top;
+        const floor = sepTop !== undefined ? sepTop / z : window.innerHeight / z - 28;
+        const base = p.x < 0 ? { x: window.innerWidth / z - rightCol - 320 - 72, y: floor - (p.min ? 42 : 470) - 34 } : { x: p.x, y: p.y };
+        return { ...p, ...clamp(base.x, base.y, p.min) };
       });
     };
     fit();
@@ -92,16 +99,17 @@ export function InstantTrade() {
   // Arrastrar desde la barra
   const onDragStart = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest("button,select,input")) return;
-    const sx = e.clientX - prefs.x;
-    const sy = e.clientY - prefs.y;
+    const z = uiZoom();
+    const sx = e.clientX / z - prefs.x;
+    const sy = e.clientY / z - prefs.y;
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => setPrefs((p) => ({ ...p, ...clamp(ev.clientX - sx, ev.clientY - sy) }));
+    const move = (ev: PointerEvent) => setPrefs((p) => ({ ...p, ...clamp(ev.clientX / z - sx, ev.clientY / z - sy) }));
     const up = (ev: PointerEvent) => {
       target.releasePointerCapture(ev.pointerId);
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
-      save(clamp(ev.clientX - sx, ev.clientY - sy));
+      save(clamp(ev.clientX / z - sx, ev.clientY / z - sy));
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);

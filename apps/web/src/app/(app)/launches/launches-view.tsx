@@ -10,6 +10,7 @@ import { api, ApiError } from "@/lib/api";
 import { fmtSol, shortAddr, timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { QuickLaunch } from "@/components/launch/quick-launch";
+import { TokenAvatar } from "@/components/token-avatar";
 
 type LaunchItem = {
   id: string;
@@ -48,16 +49,16 @@ export function LaunchesView({ tab }: { tab: "launches" | "drafts" }) {
   const onLaunches = useCallback((n: number) => setCounts((c) => (c.launches === n ? c : { ...c, launches: n })), []);
   const onDrafts = useCallback((n: number) => setCounts((c) => (c.drafts === n ? c : { ...c, drafts: n })), []);
   return (
-    <div className="mx-auto max-w-[1080px] p-6 pb-16">
+    <div className="mx-auto max-w-[1080px] p-6 pb-16 min-[106rem]:max-w-[1320px]">
       <div className="flex items-end justify-between gap-4">
         <div>
           <p className="telemetry">Operar</p>
-          <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Lanzamientos</h1>
+          <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Lanzamientos</h1>
           <p className="mt-1 max-w-[620px] text-[13px] text-muted">Lo que ya está en cadena y los borradores que dejaste a medias. Un borrador se guarda solo mientras lo editas y sobrevive a cerrar la app.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
         <QuickLaunch />
-        <Link href="/launch/new?new=1" className="cta cta-fill flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] font-semibold">
+        <Link href="/launch/new?new=1" className="cta flex h-10 shrink-0 items-center gap-2 px-4 text-[13px] font-semibold">
           <Plus className="size-4" aria-hidden /> Nuevo lanzamiento
         </Link>
         </div>
@@ -144,7 +145,7 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
             const live = ["DONE", "BUYING", "CREATED", "PAUSED"].includes(l.status) && l.createSignature;
             return (
               <li key={l.id} className="panel hover-glow flex items-center gap-4 p-4">
-                <span className="grid size-10 shrink-0 place-items-center rounded-full border border-line bg-surface-2 text-[12px] font-semibold">{l.symbol.slice(0, 3)}</span>
+                <TokenAvatar mint={l.createSignature ? l.mint : null} symbol={l.symbol} size={40} />
                 <div className="min-w-0 flex-1">
                   <p className="flex items-center gap-2 text-[14px] font-medium">
                     ${l.symbol} <span className="truncate font-normal text-muted">{l.name}</span>
@@ -240,7 +241,7 @@ function DraftList({ onCount }: { onCount: (n: number) => void }) {
                   {d.launch?.status === "FAILED" && " · el último intento falló"}
                 </p>
                 <div className="mt-3 flex gap-2">
-                  <button onClick={() => router.push(`/launch/new?draft=${encodeURIComponent(d.id)}`)} className="cta cta-fill flex h-8 items-center gap-1.5 px-3 text-[12px] font-semibold">
+                  <button onClick={() => router.push(`/launch/new?draft=${encodeURIComponent(d.id)}`)} className="cta flex h-8 items-center gap-1.5 px-3 text-[12px] font-semibold">
                     <FilePen className="size-3.5" aria-hidden /> Continuar
                   </button>
                   <button onClick={() => discard(d)} className="btn btn-ghost h-8 px-2.5 text-[12px]" aria-label={`Descartar el borrador ${d.symbol || d.name || ""}`}>
@@ -263,7 +264,7 @@ function Empty({ icon, title, body, cta }: { icon: React.ReactNode; title: strin
       <p className="mt-4 text-[15px] font-semibold">{title}</p>
       <p className="mt-1 max-w-[420px] text-[12.5px] text-muted">{body}</p>
       {cta && (
-        <Link href={cta.href} className="cta cta-fill mt-5 inline-flex h-9 items-center gap-2 px-4 text-[12.5px] font-semibold">
+        <Link href={cta.href} className="cta mt-5 inline-flex h-9 items-center gap-2 px-4 text-[12.5px] font-semibold">
           <Plus className="size-3.5" aria-hidden /> {cta.label}
         </Link>
       )}

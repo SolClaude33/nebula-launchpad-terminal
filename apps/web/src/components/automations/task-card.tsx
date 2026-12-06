@@ -8,6 +8,7 @@ import { ArrowDownRight, ArrowUpRight, CheckCircle2, ChevronDown, CircleSlash, C
 import { act, ACTIVE, useNow, fmtDuration, fmtIn, loadExecutions, STATUS_LABEL, STATUS_TONE, type Action, type AutoView, type Execution } from "@/lib/automations";
 import { clock, fmtSol, fmtTokens, fmtUsd, shortAddr } from "@/lib/format";
 import { Address } from "@/components/address";
+import { TokenAvatar } from "@/components/token-avatar";
 
 const DEC = 6;
 const amt = (side: "buy" | "sell", v: string | null | undefined) => (v == null ? "—" : side === "buy" ? fmtSol(Number(v) / 1e9, 4) : `${fmtTokens(Number(v) / 10 ** DEC)} tok`);
@@ -85,7 +86,8 @@ export function TaskCard({ t, onEdit, onChanged, compact = false, open: openInit
           <p className={`mt-0.5 text-muted ${compact ? "text-[11.5px]" : "text-[12.5px]"}`}>
             {!compact && (
               <>
-                <Link href={`/t/${t.mint}`} className="text-accent-b hover:underline">
+                <Link href={`/t/${t.mint}`} className="inline-flex items-center gap-1 align-bottom text-accent-b hover:underline">
+                  <TokenAvatar mint={t.mint} symbol={t.symbol} size={16} className="border-0" />
                   {t.symbol ? `$${t.symbol}` : shortAddr(t.mint)}
                 </Link>{" "}
                 ·{" "}

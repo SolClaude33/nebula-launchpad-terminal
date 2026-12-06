@@ -43,10 +43,17 @@ export type Draft = {
   amounts: Record<string, string>;
   /**
    * Venta programada de cada wallet de bundle o de snipe (por id), con UN disparador: por tiempo (`ms` desde la
-   * creación, T+0) o por market cap (`mcK`, miles de USD). `pct` es el porcentaje de su saldo. La dev nunca. Sin
-   * entrada o con `on` apagado, esa wallet no vende sola.
+   * creación, T+0) o por market cap (`mcK`, miles de USD). `pct` es el porcentaje de su saldo. Sin entrada o con
+   * `on` apagado, esa wallet no vende sola. La de la dev va aparte, en `devSell`.
    */
   sells: Record<string, SellDraft>;
+  /**
+   * Venta programada de la wallet dev (Nicol, 2026-11-12). Va en su propio campo y no en `sells[<id>]` a propósito:
+   * solo existe si se programa en la pista o la fila del dev; una entrada antigua de `sells` (de cuando esa wallet
+   * era bundle o snipe) nunca la activa, y «Aplicar a todas» tampoco. Sigue al papel: si cambia la wallet dev, la
+   * venta es de la nueva.
+   */
+  devSell?: SellDraft;
   /** Tras cargar un preset: lo que hay que revisar antes de lanzar (se resalta y se borra al tocarlo) */
   review: ("devWallet" | "feeAck" | "plan")[];
   /** REQ-LAUNCH-014: Launch Guard (solo modo Quick) */
@@ -126,8 +133,9 @@ export const MIN_SELL_MC_USD = 100;
 export const MAX_SELL_MC_USD = 1_000_000_000;
 export type SellPlan = { kind: "time"; afterMs: number; pct: number; minMs: number } | { kind: "mc"; mcUsd: number; pct: number; minMs: number };
 
-/** Momento (ms desde la creación) en que compra una wallet: el bundle en T+0; el snipe, a su hora. `null` si no compra. */
+/** Momento (ms desde la creación) en que compra una wallet: la dev y el bundle en T+0; el snipe, a su hora. `null` si no compra. */
 export function buyAtMs(d: Draft, id: string): number | null {
+  if (id && id === d.devWalletId) return 0;
   if (!buysAfterCreate(d)) return null;
   if ((d.bundle ?? []).includes(id)) return 0;
   const i = d.plan.indexOf(id);
@@ -140,9 +148,9 @@ export function buyAtMs(d: Draft, id: string): number | null {
  * es válido. La hora mínima es 1 s después de su compra.
  */
 export function sellOf(d: Draft, id: string): SellPlan | null {
-  const s = d.sells?.[id];
+  const s = sellRaw(d, id);
   const at = buyAtMs(d, id);
-  if (!s?.on || at === null || id === d.devWalletId) return null;
+  if (!s?.on || at === null) return null;
   const minMs = at + MIN_SELL_GAP_MS;
   const p = num(s.pct);
   const pct = p >= 1 && p <= 100 ? p : NaN;
@@ -155,12 +163,18 @@ export function sellOf(d: Draft, id: string): SellPlan | null {
   return { kind: "time", afterMs: Number.isInteger(ms) && ms >= minMs && ms <= MAX_SELL_MS ? ms : NaN, pct, minMs };
 }
 
+/** El texto de la venta de una wallet tal cual está en el borrador: la de la dev vive en `devSell`. */
+export const sellRaw = (d: Pick<Draft, "sells" | "devSell" | "devWalletId">, id: string): SellDraft | undefined => (id && id === d.devWalletId ? d.devSell : d.sells?.[id]);
+
+/** Wallets que pueden llevar una venta programada, en el orden dev → bundle → snipe (el del servidor). */
+export const sellerIds = (d: Draft) => [...(d.devWalletId ? [d.devWalletId] : []), ...(buysAfterCreate(d) ? (d.bundle ?? []) : []), ...(buysAfterCreate(d) ? d.plan : [])];
+
 /** ¿La venta está completa y es válida? */
 export const sellOk = (s: SellPlan | null): s is SellPlan => !!s && !Number.isNaN(s.pct) && !Number.isNaN(s.kind === "time" ? s.afterMs : s.mcUsd);
 
-/** Ventas programadas válidas del borrador, en el orden bundle → snipe, como las espera el servidor. */
+/** Ventas programadas válidas del borrador, en el orden dev → bundle → snipe, como las espera el servidor. */
 export const sellList = (d: Draft) =>
-  [...(buysAfterCreate(d) ? (d.bundle ?? []) : []), ...(buysAfterCreate(d) ? d.plan : [])].flatMap((id) => {
+  sellerIds(d).flatMap((id) => {
     const s = sellOf(d, id);
     if (!sellOk(s)) return [];
     return [s.kind === "time" ? { walletId: id, afterMs: s.afterMs, pct: s.pct } : { walletId: id, mcUsd: s.mcUsd, pct: s.pct }];
@@ -204,6 +218,32 @@ export function listAmounts(d: Draft, ids: string[]): bigint[] {
   return ids.map((_, i) => lo + ((hi - lo) * BigInt((i * 37) % 100)) / 100n);
 }
 
+/** SOL en texto, con coma: 0,25. */
+export const solText = (l: bigint) => (Number(l) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 4, useGrouping: false });
+
+/**
+ * Fija el monto de UNA wallet. Si el modo era «fijo» o «rango», pasa a «por wallet» conservando lo que cada una
+ * iba a comprar (así tocar una fila no cambia las demás).
+ */
+export function patchAmount(d: Draft, id: string, text: string): Partial<Draft> {
+  const ids = [...(d.bundle ?? []), ...d.plan];
+  const cur = listAmounts(d, ids);
+  const amounts = d.amountMode === "custom" ? { ...d.amounts } : Object.fromEntries(ids.map((w, i) => [w, solText(cur[i])]));
+  amounts[id] = text;
+  return { amountMode: "custom", amounts };
+}
+
+/**
+ * El cambio (para `set`) en la venta de una wallet: en `sells`, o en `devSell` si es la dev. Al activarla por primera
+ * vez nace con valores ya válidos: el 100 % a los 30 s, o 1 s después de su compra si entra más tarde.
+ */
+export function patchSell(d: Draft, id: string, p: Partial<SellDraft>): Partial<Draft> {
+  const at = (d.launchMode === "pro" ? (buyAtMs(d, id) ?? 0) : (d.plan.indexOf(id) + 1) * QUICK_GAP_MS) + 1000;
+  const base: SellDraft = sellRaw(d, id) ?? { on: false, by: "time", ms: String(Math.max(30_000, Math.ceil(at / 500) * 500)), mcK: "50", pct: "100" };
+  const next = { ...base, ...p };
+  return id && id === d.devWalletId ? { devSell: next } : { sells: { ...d.sells, [id]: next } };
+}
+
 export function planAmounts(d: Draft): bigint[] {
   return listAmounts(d, d.plan);
 }
@@ -213,6 +253,7 @@ export function bundleAmounts(d: Draft): bigint[] {
 }
 
 // ── Validación ─────────────────────────────────────────────────────
+/** `step`: 1 Cadena · 2 Metadatos · 3 Modo · 4 Wallets · 5 Parámetros (6 es Revisar y lanzar, sin pendientes propios). */
 export type Issue = { id: string; step: 1 | 2 | 3 | 4 | 5; field: string; message: string };
 
 const urlOk = (v: string, hosts?: string[]) => {
@@ -247,9 +288,10 @@ export function fieldErrors(d: Draft) {
   const slip = num(d.slippage);
   if (Number.isNaN(slip) || slip < 0.1 || slip > 50) e.slippage = "Entre 0,1 % y 50 %.";
   if (d.launchMode === "pro" && d.plan.some((id) => Number.isNaN(delayOf(d, id)))) e.delays = "Espera: milisegundos enteros entre 0 y 10.000 (10 s).";
-  if (buysAfterCreate(d)) {
-    const bad = [...(d.bundle ?? []), ...d.plan].map((id) => sellOf(d, id)).find((s) => s && !sellOk(s));
-    if (bad)
+  {
+    const bad = sellerIds(d).map((id) => sellOf(d, id)).find((s) => s && !sellOk(s));
+    if (d.devWalletId && sellOf(d, d.devWalletId) && !(dev > 0)) e.sells = "Venta de la dev: con el dev buy a 0 la dev no tiene nada que vender. Pon un dev buy o quita su venta.";
+    else if (bad)
       e.sells = Number.isNaN(bad.pct)
         ? "Venta programada: el porcentaje va de 1 a 100."
         : bad.kind === "mc"
@@ -288,24 +330,25 @@ export const DEV_BUFFER = 30_000_000n;
 export function issues(d: Draft, ctx: FundingCtx): Issue[] {
   const out: Issue[] = [];
   const fe = fieldErrors(d);
-  if (!d.name.trim()) out.push({ id: "name", step: 1, field: "name", message: "Falta el nombre del token." });
-  if (!d.symbol) out.push({ id: "symbol", step: 1, field: "symbol", message: "Falta el símbolo." });
-  if (!d.image) out.push({ id: "image", step: 1, field: "image", message: "Falta la imagen o el vídeo." });
-  else if (d.upload.status === "uploading") out.push({ id: "upload", step: 1, field: "image", message: "La subida no ha terminado." });
-  else if (d.upload.status === "error") out.push({ id: "upload", step: 1, field: "image", message: "La subida falló. Vuelve a subir." });
-  else if (d.upload.status !== "done") out.push({ id: "upload", step: 1, field: "image", message: "Sube la imagen." });
+  if (!d.name.trim()) out.push({ id: "name", step: 2, field: "name", message: "Falta el nombre del token." });
+  if (!d.symbol) out.push({ id: "symbol", step: 2, field: "symbol", message: "Falta el símbolo." });
+  if (!d.image) out.push({ id: "image", step: 2, field: "image", message: "Falta la imagen o el vídeo." });
+  else if (d.upload.status === "uploading") out.push({ id: "upload", step: 2, field: "image", message: "La subida no ha terminado." });
+  else if (d.upload.status === "error") out.push({ id: "upload", step: 2, field: "image", message: "La subida falló. Vuelve a subir." });
+  else if (d.upload.status !== "done") out.push({ id: "upload", step: 2, field: "image", message: "Sube la imagen." });
   for (const [k, v] of Object.entries(fe)) {
     if (!v) continue;
-    const step = ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 1 : k.startsWith("guard") ? 2 : k === "overlap" || k === "bundle" ? 3 : 4;
+    // los montos (dev buy y compra de cada wallet) se ponen en el paso Wallets
+    const step = ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 2 : k.startsWith("guard") ? 3 : ["overlap", "bundle", "devBuy", "fixedAmount", "range", "amounts"].includes(k) ? 4 : 5;
     out.push({ id: `fe-${k}`, step, field: k, message: v });
   }
-  if (!d.devWalletId) out.push({ id: "dev", step: 3, field: "devWallet", message: "Elige la wallet dev." });
+  if (!d.devWalletId) out.push({ id: "dev", step: 4, field: "devWallet", message: "Elige la wallet dev." });
   if (!d.feeAck) out.push({ id: "feeAck", step: 1, field: "feeAck", message: "Confirma el destino de las comisiones (irreversible)." });
-  if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 3, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
-  if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 3, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
-  if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 3, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
+  if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 4, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
+  if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 4, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
+  if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 4, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
   const short = fundingNeeds(d, ctx).filter((n) => n.short > 0n).length;
-  if (short > 0) out.push({ id: "funding", step: 4, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
+  if (short > 0) out.push({ id: "funding", step: 5, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
   return out;
 }
 
@@ -322,10 +365,10 @@ export function fundingNeeds(d: Draft, ctx: FundingCtx) {
     const have = a ? (ctx.balances[a] ?? 0n) : 0n;
     out.push({ walletId, need, have, short: need > have ? need - have : 0n, dev });
   };
-  if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + (bundle.length ? 0n : tip), true);
-  const bTip = ctx.bundleTipLamports ?? tip;
   // la wallet que además vende sola necesita la fee (y la propina) de esa venta
   const sell = (id: string) => (sellOf(d, id) ? SELL_BUFFER + tip : 0n);
+  if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + (bundle.length ? 0n : tip) + sell(d.devWalletId), true);
+  const bTip = ctx.bundleTipLamports ?? tip;
   bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? bTip : 0n) + sell(bundle[i]), false));
   planAmounts(d).forEach((l, i) => push(d.plan[i], l + HOLDER_BUFFER + tip + sell(d.plan[i]), false));
   return out;
@@ -381,17 +424,24 @@ const revive = (data: Partial<Draft>, id: string): Draft => {
   // Una subida en curso no sobrevive a un cierre
   const upload = data.upload?.status === "uploading" ? { status: "idle" as const, progress: 0 } : data.upload;
   const bundle = Array.isArray(data.bundle) ? data.bundle.filter((id) => typeof id === "string") : [];
-  return { ...emptyDraft(), ...data, draftId: id, bundle, sells: reviveSells(data.sells), upload: upload ?? { status: "idle", progress: 0 } };
+  return { ...emptyDraft(), ...data, draftId: id, bundle, sells: reviveSells(data.sells), devSell: reviveSell(data.devSell), upload: upload ?? { status: "idle", progress: 0 } };
 };
 
-/** Ventas guardadas (borrador o perfil) en el formato actual; las antiguas en segundos pasan a ms. */
+/** Una venta guardada, en el formato actual (las antiguas en segundos pasan a ms); `undefined` si no es una venta. */
+export function reviveSell(raw: unknown): SellDraft | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const v = raw as Partial<SellDraft>;
+  const sec = num(String(v.sec ?? ""));
+  return { on: !!v.on, by: v.by === "mc" ? "mc" : "time", ms: v.ms ?? (Number.isNaN(sec) ? "30000" : String(Math.round(sec * 1000))), mcK: v.mcK ?? "50", pct: v.pct ?? "100" };
+}
+
+/** Ventas guardadas (borrador o perfil) en el formato actual. */
 export function reviveSells(raw: unknown): Draft["sells"] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: Draft["sells"] = {};
-  for (const [id, v] of Object.entries(raw as Record<string, Partial<SellDraft>>)) {
-    if (!v || typeof v !== "object") continue;
-    const sec = num(String(v.sec ?? ""));
-    out[id] = { on: !!v.on, by: v.by === "mc" ? "mc" : "time", ms: v.ms ?? (Number.isNaN(sec) ? "30000" : String(Math.round(sec * 1000))), mcK: v.mcK ?? "50", pct: v.pct ?? "100" };
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    const s = reviveSell(v);
+    if (s) out[id] = s;
   }
   return out;
 }
@@ -443,7 +493,7 @@ export const useDraft = create<DraftStore>((set, get) => ({
       const touched = new Set<string>();
       if ("devWalletId" in p) touched.add("devWallet");
       if ("feeAck" in p) touched.add("feeAck");
-      if (["plan", "bundle", "delaysMs", "amounts", "sells", "amountMode", "fixedAmount", "rangeMin", "rangeMax"].some((k) => k in p)) touched.add("plan");
+      if (["plan", "bundle", "delaysMs", "amounts", "sells", "devSell", "amountMode", "fixedAmount", "rangeMin", "rangeMax"].some((k) => k in p)) touched.add("plan");
       if (touched.size) next.review = next.review.filter((r) => !touched.has(r));
     }
     set({ draft: next, save: "unsaved" });

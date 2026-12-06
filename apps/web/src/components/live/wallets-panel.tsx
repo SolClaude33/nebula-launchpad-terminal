@@ -1,24 +1,26 @@
 "use client";
 
-// «Mis wallets» del Live: cada wallet con su SOL, tokens, valor en SOL y P&L, y compra / venta en % con un clic.
-// Las casillas forman la selección «Seleccionadas» que también usan el ticket y el Instant Trade.
-// Todo sale de /live/:mint/position (sin llamadas nuevas al RPC); las órdenes van por runOrder (id idempotente).
-import { useState } from "react";
-import { Loader2 } from "lucide-react";
+// «Mis wallets» del Live: una fila baja por wallet con sus tokens, su SOL y su P&L, y en la misma fila los botones
+// para operar con ESA wallet: montos de compra en SOL (los cuatro de «Montos», editables) y porcentajes de venta
+// (10–100 %, o el que se escriba). Las casillas forman la selección «marcadas» que usan la venta y la compra
+// rápidas, el ticket y el Instant Trade. Todo sale de /live/:mint/position (sin llamadas nuevas al RPC); las
+// órdenes van por runOrder (id idempotente).
+// Con el panel a menos de 840 px (pantallas de ~1024 o la barra lateral abierta) los botones bajan juntos a una
+// segunda línea de la fila en vez de forzar un scroll horizontal.
+import { useEffect, useState } from "react";
+import { Loader2, Pencil } from "lucide-react";
 import { Address } from "@/components/address";
-import { lamToSol, toTokens, useLive, type PosItem } from "@/lib/live";
+import { lamToSol, toTokens, useLive } from "@/lib/live";
 import { runOrder } from "@/lib/trade";
-import { useChain, useJitoTip } from "@/lib/chain";
+import { useJitoTip } from "@/lib/chain";
 import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
-import { num } from "@/lib/draft";
+import { BUY_SLIP, SELL_PCTS, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
 
-const SELL_PCTS = [25, 50, 100] as const;
-const BUY_SLIP = 15;
-const SELL_SLIP = 5;
-const th = "telemetry sticky top-0 z-10 bg-surface-1 px-2.5 py-2 text-left font-normal";
-const td = "px-2.5 py-[6px] whitespace-nowrap";
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
+// casilla · wallet · tokens · SOL · P&L (· comprar · vender, en la misma línea cuando cabe: 4 × 40 y 5 × 40 + 40)
+const GRID = "grid grid-cols-[20px_minmax(96px,1fr)_62px_58px_94px] @[840px]:grid-cols-[20px_minmax(100px,1fr)_62px_58px_94px_169px_255px] items-center gap-x-2 px-3";
+const cell = "qcell h-7 w-10 min-w-0 px-0 text-[12.5px]";
 
 export function WalletsPanel() {
   const position = useLive((s) => s.position);
@@ -26,129 +28,162 @@ export function WalletsPanel() {
   const blocked = useLive((s) => s.info?.venue === "migrating");
   const picked = useLive((s) => s.picked);
   const setPicked = useLive((s) => s.setPicked);
-  const sendPerSec = useChain((s) => s.status?.sendPerSec ?? 0);
+  const presets = useBuyPresets((s) => s.values);
+  const setPreset = useBuyPresets((s) => s.set);
+  const loadPresets = useBuyPresets((s) => s.load);
   const tip = useJitoTip();
-  const [amount, setAmount] = useState("0,05");
-  const [busy, setBusy] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    loadPresets();
+  }, [loadPresets]);
   if (!position) return <div className="skeleton m-3 h-24" aria-busy="true" />;
   if (position.items.length === 0) return <p className="p-8 text-center text-[13px] text-muted">No tienes wallets activas. Créalas en Wallets.</p>;
 
   const items = [...position.items].sort((a, b) => roleOrder(a.role) - roleOrder(b.role) || a.label.localeCompare(b.label, "es"));
   const sel = new Set(picked);
-  const chosen = items.filter((w) => sel.has(w.walletId));
-  const lamports = Math.round(num(amount) * 1e9);
-  const amountOk = Number.isFinite(lamports) && lamports > 0;
-  const allOn = items.length > 0 && chosen.length === items.length;
-
-  const run = async (key: string, ids: string[], action: { buy: true } | { pct: number }) => {
-    if (ids.length === 0 || blocked) return;
-    setBusy((b) => ({ ...b, ...Object.fromEntries(ids.map((id) => [id, key])) }));
-    await runOrder("buy" in action ? { side: "buy", walletIds: ids, lamportsEach: String(lamports), slippagePct: BUY_SLIP } : { side: "sell", walletIds: ids, pct: action.pct, slippagePct: SELL_SLIP }, "instant");
-    setBusy((b) => Object.fromEntries(Object.entries(b).filter(([id]) => !ids.includes(id))));
-  };
-  const holdingIds = (ws: PosItem[]) => ws.filter((w) => BigInt(w.tokens) > 0n).map((w) => w.walletId);
+  const allOn = items.length > 0 && items.every((w) => sel.has(w.walletId));
   const toggle = (id: string) => setPicked(sel.has(id) ? picked.filter((x) => x !== id) : [...picked, id]);
+  const marked = items.filter((w) => sel.has(w.walletId)).length;
+
+  const run = async (id: string, action: { lamports: number } | { pct: number }) => {
+    if (blocked || busy[id]) return;
+    setBusy((b) => ({ ...b, [id]: true }));
+    await runOrder("lamports" in action ? { side: "buy", walletIds: [id], lamportsEach: String(action.lamports), slippagePct: BUY_SLIP } : { side: "sell", walletIds: [id], pct: action.pct, slippagePct: SELL_SLIP }, "instant");
+    setBusy((b) => ({ ...b, [id]: false }));
+  };
 
   return (
-    <div>
-      <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b border-line bg-surface-1 px-2.5 py-2 text-[12px]">
-        <label htmlFor="panel-amount" className="text-muted">
-          Compra
-        </label>
-        <span className="relative">
-          <input id="panel-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!amountOk} className="field num h-7 w-[84px] pr-9 text-right text-[12px]" />
-          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10.5px] text-faint">SOL</span>
+    <div className="@container">
+      <div className="sticky top-0 z-20 flex h-[34px] items-center gap-x-3 overflow-hidden border-b border-line bg-surface-1 px-3 text-[12.5px] whitespace-nowrap text-muted">
+        <span className="flex items-center gap-1.5">
+          <span className={`size-1.5 rounded-full ${marked ? "bg-pick" : "bg-faint"}`} aria-hidden />
+          <span className="num text-fg">{marked}</span> marcada{marked === 1 ? "" : "s"}
         </span>
-        <span className="mx-1 h-4 w-px bg-line" aria-hidden />
-        <span className="text-muted">Marcadas ({chosen.length}):</span>
-        <button onClick={() => run("buy", chosen.map((w) => w.walletId), { buy: true })} disabled={chosen.length === 0 || !amountOk || blocked} className="btn btn-buy h-7 px-2.5 text-[12px]">
-          Comprar
-        </button>
-        {SELL_PCTS.map((p) => (
-          <button key={p} onClick={() => run(`sell-${p}`, holdingIds(chosen), { pct: p })} disabled={holdingIds(chosen).length === 0 || blocked} className="btn btn-sell h-7 px-2 text-[12px]">
-            {p} %
+        <span className="hidden text-faint @[760px]:inline">
+          Un clic envía la orden de esa wallet · slippage {BUY_SLIP} % compra y {SELL_SLIP} % venta
+          {tip > 0n && (
+            <>
+              {" "}
+              · propina Jito <span className="num">{fmtSol(lamToSol(tip), 6)}</span>
+            </>
+          )}
+        </span>
+        <span className="ml-auto flex items-center gap-1.5">
+          {editing && presets.map((v, i) => <input key={i} aria-label={`Monto de compra ${i + 1}, en SOL`} inputMode="decimal" value={v} onChange={(e) => setPreset(i, e.target.value)} aria-invalid={Number.isNaN(presetLamports(v))} className="field num h-[26px] w-[56px] rounded-[var(--radius-xs)] px-1 text-center text-[12.5px]" />)}
+          {editing && <span className="text-faint">SOL</span>}
+          <button onClick={() => setEditing((e) => !e)} aria-expanded={editing} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 hover:bg-surface-2 hover:text-fg" title="Cambiar los cuatro montos de los botones de compra">
+            <Pencil className="size-3.5" aria-hidden /> {editing ? "Listo" : "Montos de los botones"}
           </button>
-        ))}
-        {tip > 0n && (
-          <span className="text-[11px] text-faint">
-            + propina Jito de <span className="num">{fmtSol(lamToSol(tip), 6)}</span> por wallet
-          </span>
-        )}
-        {sendPerSec > 0 && chosen.length > 1 && (
-          <span className="text-[11px] text-faint">
-            salen de {sendPerSec} en {sendPerSec} por segundo
-          </span>
-        )}
+        </span>
       </div>
-      <table className="w-full text-[12.5px]">
-        <thead>
-          <tr>
-            <th className={`${th} w-8`}>
-              <input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? [] : items.map((w) => w.walletId))} aria-label="Marcar todas las wallets" className="size-3.5 accent-[var(--accent-a)]" />
-            </th>
-            <th className={th}>Wallet</th>
-            <th className={`${th} text-right`}>SOL</th>
-            <th className={`${th} text-right`}>Tokens</th>
-            <th className={`${th} text-right`} title="Lo que valen los tokens que quedan, en SOL, al precio actual">
-              Valor
-            </th>
-            <th className={`${th} text-right`} title="Realizado (ventas) + no realizado (valor − coste de lo que queda)">
-              P&L
-            </th>
-            <th className={`${th} text-right`}>Operar</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((w) => {
-            const has = BigInt(w.tokens) > 0n;
-            const pnl = w.realizedLamports + w.valueLamports - w.costLamports;
-            const pct = w.costLamports > 0 ? (pnl / w.costLamports) * 100 : null;
-            const traded = w.costLamports > 0 || w.realizedLamports !== 0;
-            const doing = busy[w.walletId];
-            return (
-              <tr key={w.walletId} className={`border-t border-line/60 ${sel.has(w.walletId) ? "bg-[color-mix(in_oklab,var(--accent-b)_6%,transparent)]" : "hover:bg-surface-2/60"}`}>
-                <td className={td}>
-                  <input type="checkbox" checked={sel.has(w.walletId)} onChange={() => toggle(w.walletId)} aria-label={`Marcar ${w.label}`} className="size-3.5 accent-[var(--accent-a)]" />
-                </td>
-                <td className={td}>
-                  <div className="flex items-center gap-1.5">
-                    <span className="max-w-[140px] truncate font-medium">{w.label}</span>
-                    {w.role && <span className={`chip h-4.5 px-1.5 text-[10px] ${w.role === "dev" ? "border-warn/30 text-warn" : ""}`}>{w.role}</span>}
-                  </div>
-                  <Address value={w.address} className="text-[11px] text-faint" />
-                </td>
-                <td className={`${td} num text-right`}>{sol(w.lamports)}</td>
-                <td className={`${td} num text-right text-muted`}>{has ? fmtTokens(toTokens(w.tokens, decimals)) : "—"}</td>
-                <td className={`${td} num text-right`}>{has ? sol(w.valueLamports, 4) : "—"}</td>
-                <td className={`${td} num text-right ${!traded ? "text-faint" : pnl >= 0 ? "text-buy" : "text-sell"}`}>
-                  {traded ? (
-                    <>
-                      {pnl >= 0 ? "+" : "−"}
-                      {sol(Math.abs(pnl), 4)}
-                      {pct !== null && <span className="ml-1 text-[11px]">({fmtPct(pct, 1, true)})</span>}
-                    </>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td className={`${td} text-right`}>
-                  <div className="inline-flex items-center gap-1">
-                    {doing && <Loader2 className="size-3.5 animate-spin text-muted" aria-label="Orden en curso" />}
-                    <button onClick={() => run("buy", [w.walletId], { buy: true })} disabled={!!doing || !amountOk || blocked} className="btn btn-buy h-7 px-2 text-[11.5px]" aria-label={`Comprar ${amount} SOL con ${w.label}`}>
-                      Comprar
-                    </button>
-                    {SELL_PCTS.map((p) => (
-                      <button key={p} onClick={() => run(`sell-${p}`, [w.walletId], { pct: p })} disabled={!!doing || !has || blocked} className="btn btn-sell h-7 px-1.5 text-[11.5px]" aria-label={`Vender el ${p} % de ${w.label}`}>
-                        {p}%
+      <div role="table" aria-label="Mis wallets en este token" className="text-[14px]">
+        <div role="row" className={`${GRID} telemetry sticky top-[34px] z-10 border-b border-line bg-surface-1 py-1.5 text-[10.5px]`}>
+          <span role="columnheader" className="flex">
+            <input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? [] : items.map((w) => w.walletId))} aria-label="Marcar todas las wallets" className="size-4 accent-[var(--pick)]" />
+          </span>
+          <span role="columnheader">Wallet</span>
+          <span role="columnheader" className="text-right">
+            Tokens
+          </span>
+          <span role="columnheader" className="text-right">
+            SOL
+          </span>
+          <span role="columnheader" className="text-right" title="Realizado (ventas) + no realizado (valor − coste de lo que queda)">
+            P&L
+          </span>
+          <span role="columnheader" className="hidden @[840px]:block">
+            Comprar · SOL
+          </span>
+          <span role="columnheader" className="hidden @[840px]:block">
+            Vender · %
+          </span>
+        </div>
+        {items.map((w) => {
+          const has = BigInt(w.tokens) > 0n;
+          const pnl = w.realizedLamports + w.valueLamports - w.costLamports;
+          const pct = w.costLamports > 0 ? (pnl / w.costLamports) * 100 : null;
+          const traded = w.costLamports > 0 || w.realizedLamports !== 0;
+          const doing = !!busy[w.walletId];
+          const own = Number(String(custom[w.walletId] ?? "").replace(",", "."));
+          const ownOk = own >= 1 && own <= 100;
+          return (
+            <div key={w.walletId} role="row" className={`${GRID} border-b border-line/70 py-[5px] ${sel.has(w.walletId) ? "bg-[color-mix(in_oklab,var(--pick)_6%,transparent)]" : "hover:bg-surface-1"}`}>
+              <span role="cell" className="flex">
+                <input type="checkbox" checked={sel.has(w.walletId)} onChange={() => toggle(w.walletId)} aria-label={`Marcar ${w.label}`} className="size-4 accent-[var(--pick)]" />
+              </span>
+              <span role="cell" className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate font-semibold" title={w.address}>
+                  {w.label}
+                </span>
+                {w.role && <span className={`chip h-[18px] shrink-0 px-1.5 text-[10.5px] ${w.role === "dev" ? "chip-warn" : ""}`}>{w.role}</span>}
+                {doing && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted" aria-label="Orden en curso" />}
+                <span className="hidden shrink-0 @[1060px]:inline-flex">
+                  <Address value={w.address} className="text-[11.5px] text-faint" />
+                </span>
+              </span>
+              <span role="cell" className="num text-right text-muted">
+                {has ? fmtTokens(toTokens(w.tokens, decimals)) : "—"}
+              </span>
+              <span role="cell" className="num text-right">
+                {sol(w.lamports)}
+              </span>
+              <span role="cell" className={`num text-right leading-[1.15] ${!traded ? "text-faint" : pnl >= 0 ? "text-buy" : "text-sell"}`}>
+                {traded ? (
+                  <>
+                    {pnl >= 0 ? "+" : "−"}
+                    {sol(Math.abs(pnl), 4)}
+                    {pct !== null && <span className="block text-[11px]">{fmtPct(pct, 1, true)}</span>}
+                  </>
+                ) : (
+                  "—"
+                )}
+              </span>
+              {/* en ancho: dos celdas más de la misma fila; en estrecho: una segunda línea con las dos juntas */}
+              <span role="presentation" className="col-span-full flex items-center gap-4 pt-[4px] pb-px pl-[30px] @[840px]:contents">
+                <span role="cell" className="flex items-center gap-[3px]">
+                  <span className="telemetry mr-1 text-[10px] text-buy @[840px]:hidden">Comprar</span>
+                  {presets.map((v, i) => {
+                    const lamports = presetLamports(v);
+                    return (
+                      <button key={i} onClick={() => run(w.walletId, { lamports })} disabled={doing || blocked || Number.isNaN(lamports)} className={`${cell} qcell-buy`} aria-label={`Comprar ${v} SOL con ${w.label}`}>
+                        {v}
                       </button>
-                    ))}
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+                    );
+                  })}
+                </span>
+                <span role="cell" className="flex items-center gap-[3px]">
+                  <span className="telemetry mr-1 text-[10px] text-sell @[840px]:hidden">Vender</span>
+                  {SELL_PCTS.map((p) => (
+                    <button key={p} onClick={() => run(w.walletId, { pct: p })} disabled={doing || !has || blocked} className={`${cell} qcell-sell`} aria-label={`Vender el ${p} % de ${w.label}`}>
+                      {p}%
+                    </button>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (ownOk) void run(w.walletId, { pct: own });
+                    }}
+                  >
+                    <input
+                      aria-label={`Otro porcentaje para vender de ${w.label} (Intro para enviar)`}
+                      inputMode="decimal"
+                      placeholder="%"
+                      value={custom[w.walletId] ?? ""}
+                      onChange={(e) => setCustom((c) => ({ ...c, [w.walletId]: e.target.value }))}
+                      disabled={doing || !has || blocked}
+                      aria-invalid={!!custom[w.walletId] && !ownOk}
+                      title="Otro porcentaje · Intro para vender"
+                      className="field num h-7 w-10 rounded-[var(--radius-xs)] px-0.5 text-center text-[12.5px] disabled:opacity-50"
+                    />
+                  </form>
+                </span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

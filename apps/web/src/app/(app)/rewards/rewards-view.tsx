@@ -11,6 +11,7 @@ import { Address } from "@/components/address";
 import { fmtSol, fmtUsd } from "@/lib/format";
 import { lamToSol } from "@/lib/live";
 import { toast } from "@/lib/toast";
+import { TokenAvatar } from "@/components/token-avatar";
 
 type ScanItem = { walletId: string; label: string; address: string; role: string | null; claimable: string; fee: string; net: string; lamports: string; canPayFee: boolean; tokens: { mint: string; symbol: string }[] };
 type Funder = { id: string; label: string; address: string; lamports: string };
@@ -103,7 +104,7 @@ export function RewardsView() {
       <div className="flex items-end justify-between gap-4">
         <div>
           <p className="telemetry">Fondos</p>
-          <h1 className="font-display mt-1 text-[30px] tracking-[-0.01em]">Comisiones de creador</h1>
+          <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Comisiones de creador</h1>
           <p className="mt-1 text-[13px] text-muted">Lo que Pump.fun y PumpSwap han acumulado para tus wallets creadoras. La bóveda es por wallet, no por token.</p>
         </div>
         <button onClick={load} disabled={loading} className="btn h-9 px-3 text-[12.5px]">
@@ -121,7 +122,7 @@ export function RewardsView() {
           <button onClick={() => preview([...sel])} disabled={sel.size === 0 || !!busy} className="btn h-10 px-4 text-[13px]">
             Reclamar selección ({sel.size})
           </button>
-          <button onClick={() => preview(claimable.map((i) => i.walletId))} disabled={claimable.length === 0 || !!busy} className="cta cta-fill flex h-10 items-center gap-2 px-4 text-[13px] font-semibold">
+          <button onClick={() => preview(claimable.map((i) => i.walletId))} disabled={claimable.length === 0 || !!busy} className="cta flex h-10 items-center gap-2 px-4 text-[13px] font-semibold">
             {busy === "preview" && <Loader2 className="size-4 animate-spin" aria-hidden />} Reclamar todo
           </button>
         </div>
@@ -198,8 +199,8 @@ export function RewardsView() {
                           <span className="text-faint">—</span>
                         ) : (
                           i.tokens.map((t) => (
-                            <Link key={t.mint} href={`/t/${t.mint}`} className="chip h-5 px-1.5 text-[10.5px] hover:border-accent/40">
-                              ${t.symbol}
+                            <Link key={t.mint} href={`/t/${t.mint}`} className="chip h-5 gap-1 py-0 pr-1.5 pl-0.5 text-[10.5px] hover:border-accent/40">
+                              <TokenAvatar mint={t.mint} symbol={t.symbol} size={15} className="border-0" />${t.symbol}
                             </Link>
                           ))
                         )}
@@ -286,7 +287,7 @@ function ClaimDialog({ claim, busy, onConfirm, onClose, money }: { claim: Claim;
             {preview ? "Cancelar" : "Cerrar"}
           </button>
           {preview && (
-            <button onClick={onConfirm} disabled={busy || pending.length === 0} className="cta cta-fill flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+            <button onClick={onConfirm} disabled={busy || pending.length === 0} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
               {busy && <Loader2 className="size-4 animate-spin" aria-hidden />} Reclamar {pending.length} wallets
             </button>
           )}

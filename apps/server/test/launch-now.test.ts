@@ -84,6 +84,34 @@ describe("Lanzar en un solo paso · mock", () => {
     expect(new Set(s.token.launchWallets)).toEqual(new Set([dev.id, ...holders.map((h) => h.id)]));
   });
 
+  it("el mint se reserva antes de lanzar y es el que usa el lanzamiento (el asistente abre su Live en el mismo clic)", async () => {
+    const c = cfg();
+    const a = await call("POST", `/api/launches/${c.draftId}/reserve`, {});
+    expect(a.status, JSON.stringify(a.json)).toBe(200);
+    expect(a.json.mint).toMatch(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+    // pedirlo otra vez (o dos a la vez) no genera otro
+    const [b, b2] = await Promise.all([call("POST", `/api/launches/${c.draftId}/reserve`, {}), call("POST", `/api/launches/${c.draftId}/reserve`, {})]);
+    expect([b.json.mint, b2.json.mint]).toEqual([a.json.mint, a.json.mint]);
+    // reservar no prepara ni envía nada
+    expect((await call("GET", `/api/launches/${c.draftId}`)).status).toBe(404);
+    expect(await ctx.chain.get().reader.accountExists(a.json.mint)).toBe(false);
+    // una comprobación que falla conserva ese mint y no envía nada
+    const failed = await call("POST", "/api/launches/launch", { ...c, holders: [{ walletId: poor.id, lamports: (SOL / 10n).toString(), delayMs: 0 }] });
+    expect(failed.json).toMatchObject({ status: "PREPARED", mint: a.json.mint });
+    expect(failed.json.preflight.ok).toBe(false);
+    expect(await ctx.chain.get().reader.accountExists(a.json.mint)).toBe(false);
+    // y el lanzamiento bueno sale con él
+    const r = await call("POST", "/api/launches/launch", c);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.mint).toBe(a.json.mint);
+    const v = await until(c.draftId);
+    expect(v).toMatchObject({ status: "DONE", mint: a.json.mint });
+    expect(await ctx.chain.get().reader.accountExists(a.json.mint)).toBe(true);
+    // ya lanzado: sigue devolviendo el suyo; otro borrador recibe uno distinto
+    expect((await call("POST", `/api/launches/${c.draftId}/reserve`, {})).json.mint).toBe(a.json.mint);
+    expect((await call("POST", `/api/launches/${cfg().draftId}/reserve`, {})).json.mint).not.toBe(a.json.mint);
+  });
+
   it("programar también comprueba antes de guardar la hora", async () => {
     const bad = await call("POST", "/api/launches/schedule-now", { config: cfg({ holders: [{ walletId: poor.id, lamports: (SOL / 10n).toString(), delayMs: 0 }] }), at: Date.now() + 5 * 60_000 });
     expect(bad.json.preflight.ok).toBe(false);

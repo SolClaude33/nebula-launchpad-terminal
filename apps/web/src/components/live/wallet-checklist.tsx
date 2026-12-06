@@ -75,8 +75,8 @@ export function WalletChecklist({ side }: { side: "buy" | "sell" }) {
           const dim = side === "sell" && on && w.tokens === 0n;
           return (
             <li key={w.id} className="border-b border-line/50 last:border-0">
-              <label className={`flex cursor-pointer items-center gap-2.5 px-2.5 py-1.5 text-[12px] transition-colors ${on ? "bg-[color-mix(in_oklab,var(--accent-b)_7%,transparent)]" : "hover:bg-surface-2/70"}`}>
-                <input type="checkbox" checked={on} onChange={() => toggle(w.id)} className="size-3.5 shrink-0 accent-[var(--accent-a)]" />
+              <label className={`flex cursor-pointer items-center gap-2.5 px-2.5 py-1.5 text-[12px] transition-colors ${on ? "bg-[color-mix(in_oklab,var(--pick)_7%,transparent)]" : "hover:bg-surface-2/70"}`}>
+                <input type="checkbox" checked={on} onChange={() => toggle(w.id)} className="size-3.5 shrink-0 accent-[var(--pick)]" />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
                     <span className={`truncate font-medium ${dim ? "text-muted" : ""}`}>{w.label}</span>

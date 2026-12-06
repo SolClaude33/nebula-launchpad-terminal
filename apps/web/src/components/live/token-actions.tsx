@@ -236,7 +236,7 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
           </button>
           {!result &&
             (!pv ? (
-              <button type="button" onClick={preview} disabled={invalid || busy !== null} className="cta cta-fill flex h-9 items-center gap-1.5 px-4 text-[13px] font-semibold disabled:opacity-50">
+              <button type="button" onClick={preview} disabled={invalid || busy !== null} className="cta flex h-9 items-center gap-1.5 px-4 text-[13px] font-semibold disabled:opacity-50">
                 {busy === "preview" && <Loader2 className="size-3.5 animate-spin" aria-hidden />} Vista previa
               </button>
             ) : (
@@ -244,7 +244,7 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
                 type="button"
                 onClick={confirm}
                 disabled={busy !== null || !pv.items.some((i) => i.status === "READY") || !symbolOk || !!pv.to?.offCurve}
-                className={`flex h-9 items-center gap-1.5 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${kind === "burn" ? "bg-sell text-white hover:brightness-110" : "cta cta-fill"}`}
+                className={`flex h-9 items-center gap-1.5 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${kind === "burn" ? "bg-sell text-white hover:brightness-110" : "cta"}`}
               >
                 {busy === "run" && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
                 {kind === "send" ? `Enviar ${tok(pv.totals.tokens)}` : `Quemar ${tok(pv.totals.tokens)}`}

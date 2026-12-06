@@ -48,20 +48,20 @@ export function TradeTicket() {
   const skipped = quote?.items.filter((i) => !i.ok) ?? [];
 
   return (
-    <section aria-label="Ticket de compra y venta" className="panel reticle flex flex-col p-4">
+    <section aria-label="Ticket de compra y venta" className="flex shrink-0 flex-col border-b border-line p-3.5">
       <div className="mb-3 flex items-center justify-between">
-        <p className="telemetry">02 · Ticket</p>
+        <p className="telemetry">Ticket</p>
         <span className="chip h-5 px-2 text-[10.5px]">{venue === "pumpswap" ? "PumpSwap" : venue === "migrating" ? "migrando" : "bonding curve"}</span>
       </div>
 
-      <div role="radiogroup" aria-label="Lado" className="grid grid-cols-2 gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
+      <div role="radiogroup" aria-label="Lado" className="grid grid-cols-2 gap-1 rounded-[var(--radius-sm)] border border-line bg-[var(--field)] p-1">
         {(["buy", "sell"] as const).map((s) => (
           <button
             key={s}
             role="radio"
             aria-checked={side === s}
             onClick={() => setSide(s)}
-            className={`flex h-9 items-center justify-center gap-1.5 rounded-[6px] text-[13px] font-medium transition-colors ${
+            className={`flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-xs)] text-[13px] font-medium transition-colors ${
               side === s ? (s === "buy" ? "bg-[var(--buy-soft)] text-buy" : "bg-[var(--sell-soft)] text-sell") : "text-muted hover:text-fg"
             }`}
           >

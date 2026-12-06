@@ -12,10 +12,12 @@ import { toast } from "@/lib/toast";
 import { useVault } from "@/lib/vault";
 import { useTheme } from "@/lib/theme";
 import { trackToken, useTracked } from "@/lib/tracker";
+import { BRAND } from "@/lib/brand";
+import { TokenAvatar } from "@/components/token-avatar";
 
 export const useCommandPalette = create<{ open: boolean; setOpen: (v: boolean) => void }>((set) => ({ open: false, setOpen: (open) => set({ open }) }));
 
-type Item = { id: string; group: "Ir a" | "Tokens" | "Wallets"; label: string; hint?: string; keywords?: string; icon: React.ComponentType<{ className?: string }>; run: () => void | Promise<void> };
+type Item = { id: string; group: "Ir a" | "Tokens" | "Wallets"; label: string; hint?: string; keywords?: string; icon: React.ComponentType<{ className?: string }>; token?: { mint: string; symbol: string | null }; run: () => void | Promise<void> };
 
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -87,7 +89,7 @@ function PaletteBody() {
     for (const t of [...(tracked ?? []).map((x) => ({ mint: x.mint, symbol: x.symbol, name: x.name, tracked: true })), ...launches.map((l) => ({ mint: l.mint, symbol: l.symbol, name: l.name, tracked: false }))]) {
       if (seen.has(t.mint)) continue;
       seen.add(t.mint);
-      tokens.push({ id: `t-${t.mint}`, group: "Tokens", label: `${t.symbol ? `$${t.symbol}` : t.mint.slice(0, 6)} ${t.name ?? ""}`.trim(), hint: t.tracked ? "seguido" : "lanzado con Nébula", keywords: t.mint, icon: t.tracked ? Star : Rocket, run: go(`/t/${t.mint}`) });
+      tokens.push({ id: `t-${t.mint}`, group: "Tokens", label: `${t.symbol ? `$${t.symbol}` : t.mint.slice(0, 6)} ${t.name ?? ""}`.trim(), hint: t.tracked ? "seguido" : `lanzado con ${BRAND}`, keywords: t.mint, icon: t.tracked ? Star : Rocket, token: { mint: t.mint, symbol: t.symbol ?? null }, run: go(`/t/${t.mint}`) });
     }
     const ws: Item[] = wallets.map((w) => ({
       id: `w-${w.id}`,
@@ -191,7 +193,7 @@ function PaletteBody() {
                   onClick={() => void it.run()}
                   className={`flex cursor-pointer items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 py-2 text-[13px] ${i === active ? "bg-surface-3 text-fg" : "text-muted"}`}
                 >
-                  <Icon className="size-4 shrink-0" />
+                  {it.token ? <TokenAvatar mint={it.token.mint} symbol={it.token.symbol} size={20} className="-mx-0.5" /> : <Icon className="size-4 shrink-0" />}
                   <span className="min-w-0 flex-1 truncate">{it.label}</span>
                   {it.hint && <span className="shrink-0 text-[11px] text-faint">{it.hint}</span>}
                 </div>

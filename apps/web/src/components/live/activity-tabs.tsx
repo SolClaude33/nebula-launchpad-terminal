@@ -1,33 +1,34 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, Star } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Star, Zap } from "lucide-react";
 import { Address } from "@/components/address";
 import { fmtMoney, lamToSol, toTokens, useLive } from "@/lib/live";
 import { WalletsPanel } from "@/components/live/wallets-panel";
 import { fmtPct, fmtTokens, timeAgo } from "@/lib/format";
 
-type Tab = "trades" | "holders" | "wallets";
+type Tab = "wallets" | "holders" | "trades";
 
 const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice(1) : "—");
 
-export function ActivityTabs() {
-  const [tab, setTab] = useState<Tab>("trades");
+/** Pestañas bajo el gráfico: Mis wallets (por defecto) · Holders · Todos los trades. A la derecha, el Instant Trade. */
+export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInstant: () => void }) {
+  const [tab, setTab] = useState<Tab>("wallets");
   const [onlyOwn, setOnlyOwn] = useState(false);
   const holders = useLive((s) => s.holders);
   const walletsCount = useLive((s) => s.position?.items.length ?? 0);
-  const feed = useLive((s) => s.feed);
+  const tradesCount = useLive((s) => s.stats?.trades);
 
   const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: "trades", label: "Trades en vivo" },
-    { id: "holders", label: "Holders", count: holders?.count },
     { id: "wallets", label: "Mis wallets", count: walletsCount },
+    { id: "holders", label: "Holders", count: holders?.count },
+    { id: "trades", label: "Todos los trades", count: tradesCount },
   ];
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1 border-b border-line px-2">
-        <div role="tablist" aria-label="Actividad del token" className="flex">
+      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line pr-1.5 pl-1">
+        <div role="tablist" aria-label="Actividad del token" className="flex h-full">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -36,30 +37,28 @@ export function ActivityTabs() {
               aria-selected={tab === t.id}
               aria-controls={`panel-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`relative flex h-11 items-center gap-2 px-3 text-[13px] whitespace-nowrap transition-colors ${tab === t.id ? "text-fg" : "text-muted hover:text-fg"}`}
+              className={`relative flex h-full items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-colors ${tab === t.id ? "text-fg" : "text-muted hover:text-fg"}`}
             >
               {t.label}
-              {t.count !== undefined && <span className="num rounded-full bg-surface-2 px-1.5 text-[10.5px] text-muted">{t.count}</span>}
-              {tab === t.id && <span className="absolute inset-x-3 -bottom-px h-[2px] rounded-full bg-gradient-to-r from-accent-a to-accent-b" />}
+              {t.count !== undefined && <span className="num text-[10.5px] text-faint">{t.count}</span>}
+              {tab === t.id && <span className="absolute inset-x-2.5 -bottom-px h-[2px] bg-pick" />}
             </button>
           ))}
         </div>
         {tab === "trades" && (
-          <label className="ml-auto flex cursor-pointer items-center gap-2 px-2 text-[12px] text-muted">
-            <input type="checkbox" checked={onlyOwn} onChange={(e) => setOnlyOwn(e.target.checked)} className="size-3.5 accent-[var(--accent-a)]" />
+          <label className="ml-2 flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted">
+            <input type="checkbox" checked={onlyOwn} onChange={(e) => setOnlyOwn(e.target.checked)} className="size-3.5 accent-[var(--pick)]" />
             Solo las mías
           </label>
         )}
-        {tab === "trades" && (
-          <span className="telemetry flex items-center gap-1.5 pr-2" title={feed?.error ? `Último error del indexer: ${feed.error}` : feed?.ws ? "WebSocket de logs del RPC + sondeo cada 2 s" : "Sondeo de firmas cada 2 s"}>
-            <span className={`size-1.5 rounded-full ${feed?.error ? "bg-warn" : "animate-pulse bg-buy"}`} /> {feed?.error ? "reintentando" : feed?.ws ? "en vivo · ws" : "en vivo"}
-          </span>
-        )}
+        <button onClick={onInstant} aria-pressed={instant} title={instant ? "Ocultar el panel flotante" : "Mostrar el panel flotante (atajos con Espacio)"} className={`ml-auto flex h-6 items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-[12px] transition-colors ${instant ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-1 hover:text-fg"}`}>
+          <Zap className={`size-3.5 ${instant ? "text-pick" : ""}`} aria-hidden /> Instant<span className="sr-only"> Trade flotante</span>
+        </button>
       </div>
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0} className="scroll-thin min-h-0 flex-1 overflow-y-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-b">
-        {tab === "trades" && <TradesTable onlyOwn={onlyOwn} />}
-        {tab === "holders" && <HoldersTable />}
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0} className="scroll-thin relative min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-b">
         {tab === "wallets" && <WalletsPanel />}
+        {tab === "holders" && <HoldersTable />}
+        {tab === "trades" && <TradesTable onlyOwn={onlyOwn} />}
       </div>
     </div>
   );
@@ -75,7 +74,7 @@ function useNow(ms = 1000) {
 }
 
 const th = "telemetry sticky top-0 z-10 bg-surface-1 px-3 py-2 text-left font-normal";
-const td = "px-3 py-[7px] whitespace-nowrap";
+const td = "px-3 py-[5px] whitespace-nowrap";
 
 function TradesTable({ onlyOwn }: { onlyOwn: boolean }) {
   const trades = useLive((s) => s.trades);
@@ -87,7 +86,7 @@ function TradesTable({ onlyOwn }: { onlyOwn: boolean }) {
   const list = useMemo(() => (onlyOwn ? trades.filter((t) => t.own) : trades).slice(-80).reverse(), [trades, onlyOwn]);
 
   if (list.length === 0)
-    return <p className="p-8 text-center text-[13px] text-muted">{onlyOwn ? "Aún no hay operaciones de tus wallets en este token. Usa el ticket o el Instant Trade." : "Aún no hay trades indexados de este token."}</p>;
+    return <p className="p-8 text-center text-[13px] text-muted">{onlyOwn ? "Aún no hay operaciones de tus wallets en este token. Usa los botones de «Mis wallets», la venta rápida o el ticket." : "Aún no hay trades indexados de este token."}</p>;
 
   return (
     <table className="w-full text-[12.5px]">
@@ -107,7 +106,7 @@ function TradesTable({ onlyOwn }: { onlyOwn: boolean }) {
           const fresh = t.ts > mountedAt;
           const buy = t.side === "buy";
           return (
-            <tr key={`${t.signature}-${t.seq}`} className={`border-t border-line/60 ${fresh ? "row-in" : ""} ${t.own ? "bg-[color-mix(in_oklab,var(--accent-a)_6%,transparent)]" : ""} hover:bg-surface-2/60`}>
+            <tr key={`${t.signature}-${t.seq}`} className={`border-t border-line/60 ${fresh ? "row-in" : ""} ${t.own ? "shadow-[inset_2px_0_0_var(--accent)]" : ""} ${buy ? "bg-[color-mix(in_oklab,var(--buy)_6%,transparent)]" : "bg-[color-mix(in_oklab,var(--sell)_6%,transparent)]"}`}>
               <td className={`${td} num text-faint`}>{timeAgo(t.ts, now)}</td>
               <td className={td}>
                 <span className={`inline-flex items-center gap-1 font-medium ${buy ? "text-buy" : "text-sell"}`}>
@@ -152,7 +151,7 @@ function HoldersTable() {
   return (
     <>
       <div className="flex items-center gap-3 border-b border-line px-3 py-2 text-[12px] text-muted">
-        <Star className="size-3.5 text-accent" aria-hidden />
+        <Star className="size-3.5 text-pick" aria-hidden />
         Tus wallets suman <span className="num text-fg">{fmtPct(ownPct)}</span> de la supply.
         {!holders.complete && <span className="ml-auto text-faint">El RPC solo da los 20 mayores; las tuyas se leen siempre.</span>}
       </div>

@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   Bot,
-  ChevronsLeft,
+  PanelLeft,
   Coins,
   Landmark,
   LayoutDashboard,
@@ -14,25 +14,25 @@ import {
   Radar,
   Rocket,
   ScrollText,
+  Search,
   Settings,
   Wallet,
 } from "lucide-react";
-import { fmtLamports, useChain } from "@/lib/chain";
-import { api } from "@/lib/api";
-import { useVault } from "@/lib/vault";
-import type { WalletDto } from "@nebula/shared";
-import { NebulaMark, NebulaWordmark } from "@/components/brand";
+import { BrandMark, BrandWordmark } from "@/components/brand";
+import { BRAND } from "@/lib/brand";
+import { useCommandPalette } from "./command-palette";
 
-type Item = { label: string; href: string; icon: React.ComponentType<{ className?: string }>; ready?: boolean; match?: string };
+type Item = { label: string; href: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; ready?: boolean; match?: string };
 
 const NAV: { group: string; items: Item[] }[] = [
   {
     group: "Operar",
     items: [
       { label: "Dashboard", href: "/", icon: LayoutDashboard, ready: true },
-      { label: "Lanzar token", href: "/launch/new", icon: Rocket, ready: true, match: "/launch/" },
-      { label: "Lanzamientos", href: "/launches", icon: Layers, ready: true, match: "/launches" },
       { label: "Live", href: "/t", icon: Activity, ready: true, match: "/t" },
+      { label: "Lanzamientos", href: "/launches", icon: Layers, ready: true, match: "/launches" },
+      { label: "Tracker", href: "/tracker", icon: Radar, ready: true },
+      { label: "Automatizaciones", href: "/automations", icon: Bot, ready: true },
     ],
   },
   {
@@ -46,20 +46,21 @@ const NAV: { group: string; items: Item[] }[] = [
   {
     group: "Sistema",
     items: [
-      { label: "Automatizaciones", href: "/automations", icon: Bot, ready: true },
       { label: "Actividad", href: "/activity", icon: ScrollText, ready: true },
-      { label: "Tracker", href: "/tracker", icon: Radar, ready: true },
       { label: "Ajustes", href: "/settings", icon: Settings, ready: true },
     ],
   },
 ];
 
+/** La acción principal, fija al pie del panel. */
+const LAUNCH: Item = { label: "Lanzar", href: "/launch/new", icon: Rocket, ready: true, match: "/launch/" };
+
 export function Sidebar() {
   const pathname = usePathname();
   const [stored, setCollapsed] = useState(false);
-  // En el asistente de lanzamiento la barra arranca plegada: el asistente trae su propio raíl y necesita el ancho.
+  // En el Live de un token la barra arranca plegada: el gráfico y la tabla de wallets necesitan todo el ancho.
   // Es solo para esa pantalla; la preferencia guardada no cambia salvo que se pulse el botón en otra página.
-  const wizard = pathname.startsWith("/launch/");
+  const wizard = /^\/t\/.+/.test(pathname);
   const [override, setOverride] = useState<{ path: string; collapsed: boolean } | null>(null);
   const collapsed = override && override.path === pathname ? override.collapsed : wizard ? true : stored;
 
@@ -75,6 +76,14 @@ export function Sidebar() {
 
   useEffect(() => {
     document.documentElement.style.setProperty("--sidebar-w", collapsed ? "68px" : "232px");
+    // la primera colocación va sin animación (ver `.shell-anim`)
+    // tras dos fotogramas pintados: si no se ha pintado aún el ancho bueno, activar la transición lo animaría
+    let b = 0;
+    const a = requestAnimationFrame(() => (b = requestAnimationFrame(() => (document.documentElement.dataset.shell = "ready"))));
+    return () => {
+      cancelAnimationFrame(a);
+      cancelAnimationFrame(b);
+    };
   }, [collapsed]);
 
   const toggle = () => {
@@ -87,48 +96,68 @@ export function Sidebar() {
     });
   };
 
+  const isActive = (it: Item) => (it.match ? pathname === it.match.replace(/\/$/, "") || pathname.startsWith(it.match.endsWith("/") ? it.match : `${it.match}/`) : pathname === it.href);
+
+  const launching = isActive(LAUNCH);
+
+  // Panel flotante (el de macOS reciente): una pieza redondeada, separada de los bordes, sobre el negro.
   return (
-    <aside
-      aria-label="Navegación principal"
-      className="fixed inset-y-0 left-0 z-40 flex flex-col border-r border-line bg-[color-mix(in_oklab,var(--surface-1)_88%,transparent)] backdrop-blur-xl transition-[width] duration-200 ease-[var(--ease)]"
-      style={{ width: "var(--sidebar-w)" }}
-    >
-      <Link href="/" aria-label={collapsed ? "Nébula · inicio" : undefined} title="Inicio" className={`flex h-14 items-center gap-2.5 ${collapsed ? "justify-center px-0" : "px-4"}`}>
-        <NebulaMark size={30} className="shrink-0 drop-shadow-[0_0_14px_rgba(124,92,255,0.4)]" />
-        {!collapsed && <NebulaWordmark className="text-[17px]" />}
-      </Link>
+    <aside aria-label="Navegación principal" className="shell-anim fixed top-2 bottom-2 left-2 z-40 flex flex-col overflow-hidden rounded-[var(--radius-xl)] border border-line bg-surface-1" style={{ width: "calc(var(--sidebar-w) - 12px)" }}>
+      <div className={`flex h-12 shrink-0 items-center ${collapsed ? "justify-center" : "justify-between pr-2 pl-3.5"}`}>
+        <Link href="/" aria-label={collapsed ? `${BRAND} · inicio` : undefined} title="Inicio" className="flex items-center gap-2 text-fg">
+          {collapsed ? <BrandMark size={24} bare className="shrink-0" /> : <BrandWordmark className="text-[21px]" tag="local" />}
+        </Link>
+        {!collapsed && (
+          <button onClick={toggle} className="btn-ghost grid size-8 place-items-center rounded-full" aria-label="Plegar barra lateral">
+            <PanelLeft className="size-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Buscar (Ctrl+K): tokens, wallets y acciones */}
+      <div className={`shrink-0 ${collapsed ? "px-2 pb-1" : "px-2.5 pb-1.5"}`}>
+        {collapsed && (
+          <button onClick={toggle} className="btn-ghost mx-auto mb-1 grid size-9 place-items-center rounded-full" aria-label="Expandir barra lateral">
+            <PanelLeft className="size-4" />
+          </button>
+        )}
+        <button
+          onClick={() => useCommandPalette.getState().setOpen(true)}
+          aria-label={collapsed ? "Buscar tokens, wallets o acciones (Ctrl+K)" : undefined}
+          title={collapsed ? "Buscar · Ctrl+K" : "Buscar tokens, wallets o acciones"}
+          className={`flex h-8 items-center gap-2 rounded-[var(--radius-sm)] bg-fill text-[13px] text-muted transition-colors hover:bg-fill-hi hover:text-fg ${collapsed ? "mx-auto w-9 justify-center" : "w-full px-2.5"}`}
+        >
+          <Search className="size-3.5 shrink-0" aria-hidden />
+          {!collapsed && (
+            <>
+              <span className="flex-1 text-left">Buscar</span>
+              <span className="text-[11px] text-faint">Ctrl K</span>
+            </>
+          )}
+        </button>
+      </div>
 
       <nav className="scroll-thin flex-1 overflow-y-auto px-2.5 pt-2">
         {NAV.map((g) => (
-          <div key={g.group} className="mb-4">
-            {!collapsed && <p className="telemetry px-2.5 pb-1.5">{g.group}</p>}
-            <ul className="space-y-0.5">
+          <div key={g.group} className="mb-3">
+            {!collapsed && <p className="px-2 pb-1 text-[11px] font-semibold text-faint">{g.group}</p>}
+            <ul className="space-y-px">
               {g.items.map((it) => {
                 // por segmento: «/t» marca Live en /t y /t/<mint>, no en /tracker
-                const active = it.match ? pathname === it.match.replace(/\/$/, "") || pathname.startsWith(it.match.endsWith("/") ? it.match : `${it.match}/`) : pathname === it.href;
+                const active = isActive(it);
                 const Icon = it.icon;
-                const inner = (
-                  <>
-                    {active && <span aria-hidden className="absolute top-2 bottom-2 -left-2.5 w-[3px] rounded-r-full bg-gradient-to-b from-accent-b to-accent-a shadow-[0_0_10px_var(--accent-a)]" />}
-                    <Icon className={`size-4 shrink-0 ${active ? "text-accent" : ""}`} />
-                    {!collapsed && <span className="flex-1 truncate">{it.label}</span>}
-                    {!collapsed && !it.ready && <span className="telemetry text-[9.5px] text-faint/70">pronto</span>}
-                  </>
-                );
-                const cls = `relative flex h-9 items-center gap-3 rounded-[var(--radius-sm)] px-2.5 text-[13.5px] transition-colors duration-150 ${
-                  active ? "bg-surface-2 text-fg shadow-[0_0_0_1px_var(--border)_inset]" : "text-muted hover:bg-surface-2/70 hover:text-fg"
-                } ${collapsed ? "justify-center" : ""}`;
                 return (
                   <li key={it.label}>
-                    {it.ready ? (
-                      <Link href={it.href} className={cls} aria-current={active ? "page" : undefined} title={collapsed ? it.label : undefined}>
-                        {inner}
-                      </Link>
-                    ) : (
-                      <span className={`${cls} cursor-not-allowed opacity-60 hover:bg-transparent hover:text-muted`} aria-disabled="true" title={`${it.label} · llega en un bloque posterior`}>
-                        {inner}
-                      </span>
-                    )}
+                    <Link
+                      href={it.href}
+                      className={`relative flex h-8 items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-[13.5px] transition-colors duration-150 ${active ? "bg-fill-hi font-medium text-fg" : "text-muted hover:bg-fill hover:text-fg"} ${collapsed ? "justify-center" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      title={collapsed ? it.label : undefined}
+                    >
+                      {/* sobria a petición de Nicol (2026-11-12): iconos de línea, sin azulejos de color; solo «Lanzar» lleva color */}
+                      <Icon className={`size-4 shrink-0 ${active ? "text-pick" : ""}`} />
+                      {!collapsed && <span className="flex-1 truncate">{it.label}</span>}
+                    </Link>
                   </li>
                 );
               })}
@@ -137,45 +166,13 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <div className="border-t border-line p-2.5">
-        {!collapsed && (
-          <FunderCard />
-        )}
-        <button onClick={toggle} className="btn-ghost flex h-9 w-full items-center gap-3 rounded-[var(--radius-sm)] px-2.5 text-[13px]" aria-label={collapsed ? "Expandir barra lateral" : "Plegar barra lateral"}>
-          <ChevronsLeft className={`size-4 transition-transform duration-200 ${collapsed ? "rotate-180" : ""} ${collapsed ? "mx-auto" : ""}`} />
-          {!collapsed && "Plegar"}
-        </button>
+      <div className={`shrink-0 ${collapsed ? "p-2" : "p-2.5"}`}>
+        <Link href={LAUNCH.href} aria-current={launching ? "page" : undefined} title={collapsed ? LAUNCH.label : undefined} className={`btn btn-primary h-9 gap-2 text-[13.5px] font-semibold ${collapsed ? "mx-auto w-9 px-0" : "w-full"}`}>
+          <Rocket className="size-4 shrink-0" />
+          {!collapsed && LAUNCH.label}
+        </Link>
+        {!collapsed && <p className="mt-2 text-center text-[10.5px] text-faint">v0.3 · solo en este equipo</p>}
       </div>
     </aside>
-  );
-}
-
-function FunderCard() {
-  const unlocked = useVault((s) => s.status?.unlocked);
-  const balances = useChain((s) => s.balances);
-  const [funder, setFunder] = useState<WalletDto | null>(null);
-  useEffect(() => {
-    if (!unlocked) return;
-    let alive = true;
-    const load = () => api<{ wallets: WalletDto[] }>("/wallets").then((r) => alive && setFunder(r.wallets.find((w) => w.isDefaultFunder) ?? null)).catch(() => {});
-    load();
-    const id = setInterval(load, 15_000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, [unlocked]);
-  return (
-    <Link href="/funder" className="mb-2 block rounded-[var(--radius-md)] border border-line bg-surface-2/60 p-3 transition-colors hover:border-line-strong">
-      <p className="telemetry">Funder · predeterminado</p>
-      {funder ? (
-        <>
-          <p className="num mt-1 text-[17px]">{fmtLamports(balances[funder.address], 3)}</p>
-          <p className="num text-[11.5px] text-faint">{funder.address.slice(0, 4)}…{funder.address.slice(-4)}</p>
-        </>
-      ) : (
-        <p className="mt-1 text-[12.5px] text-muted">Aún no hay funder</p>
-      )}
-    </Link>
   );
 }

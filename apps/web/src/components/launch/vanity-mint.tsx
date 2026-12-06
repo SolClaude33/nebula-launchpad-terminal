@@ -57,8 +57,8 @@ export function VanityMint({ draftId }: { draftId: string }) {
   const job = st?.job;
 
   return (
-    <fieldset className="rounded-[var(--radius-md)] border border-line bg-surface-1 p-4">
-      <legend className="px-1 text-[13px] font-medium">Dirección del token (opcional)</legend>
+    <fieldset>
+      <legend className="sr-only">Dirección del token (opcional)</legend>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
         <p>
           {st?.bound ? (
@@ -108,7 +108,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
                 Cancelar
               </button>
             ) : (
-              <button type="button" onClick={() => post("generate", { prefix, suffix, ci })} disabled={busy || !pattern || pattern.length > 5 || !!bad} className="cta cta-fill flex h-9 items-center gap-1.5 px-3.5 text-[12.5px] font-semibold">
+              <button type="button" onClick={() => post("generate", { prefix, suffix, ci })} disabled={busy || !pattern || pattern.length > 5 || !!bad} className="cta flex h-9 items-center gap-1.5 px-3.5 text-[12.5px] font-semibold">
                 <Sparkles className="size-3.5" aria-hidden /> Buscar
               </button>
             )}
