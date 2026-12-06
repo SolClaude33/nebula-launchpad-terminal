@@ -1,5 +1,6 @@
 // Setup de cada worktree nuevo de Orca (lo llama orca.yaml).
-// 1) Copia .tools/ (Surfpool) desde la copia principal si falta; 2) pnpm install con el lockfile.
+// 1) Copia .tools/ (Surfpool) desde la copia principal si falta; 2) pnpm install con el lockfile;
+// 3) genera los tipos de rutas de Next.
 // ORCA_ROOT_PATH = copia principal del repo; el directorio actual = el worktree nuevo.
 import { cpSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,5 +18,11 @@ if (root && resolve(root) !== resolve(here)) {
   }
 }
 
-const r = spawnSync("pnpm", ["install", "--frozen-lockfile"], { stdio: "inherit", shell: true });
-process.exit(r.status ?? 1);
+const run = (args) => spawnSync("pnpm", args, { stdio: "inherit", shell: true }).status ?? 1;
+
+const install = run(["install", "--frozen-lockfile"]);
+if (install !== 0) process.exit(install);
+
+// Tipos de rutas de Next (LayoutProps, PageProps…): .next/ y next-env.d.ts están en .gitignore,
+// así que un worktree nuevo no los tiene y `pnpm typecheck` fallaría hasta el primer dev/build.
+process.exit(run(["--filter", "web", "exec", "next", "typegen"]));

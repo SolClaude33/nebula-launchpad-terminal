@@ -33,7 +33,7 @@ Nox (antes Nébula; el nombre visible vive en `apps/web/src/lib/brand.ts` y los 
 - `node scripts/js-budget.mjs`: presupuesto de JS, tras `pnpm build`.
 - `pnpm mainnet`: perfil mainnet.
 - Perfil `test`: `pnpm surfpool:install` (Surfpool 1.6.1 en `.tools/`, SHA-256 verificado) y luego `pnpm surfpool` (fork perezoso de mainnet en `127.0.0.1:8899`/`8900`, airdrop local).
-- Worktrees de Orca: `orca.yaml` ejecuta `scripts/orca-setup.mjs` (copia `.tools/` desde la copia principal y `pnpm install --frozen-lockfile`) en cada worktree nuevo. Un worktree no aísla datos ni puertos: sin `NEBULA_DATA_DIR` usa `~/.nebula` real.
+- Worktrees de Orca: `orca.yaml` ejecuta `scripts/orca-setup.mjs` (copia `.tools/` desde la copia principal, `pnpm install --frozen-lockfile` y `next typegen`, sin el cual `pnpm typecheck` falla con `LayoutProps` en un worktree nuevo) en cada worktree nuevo. Un worktree no aísla datos ni puertos: sin `NEBULA_DATA_DIR` usa `~/.nebula` real.
 - Verificación antes de dar algo por terminado: skill `.claude/skills/launchpad-verify` (perfil `test`, datos desechables, checks, E2E, capturas a 1920×1080 y 1280×720 en el navegador de Orca y tabla de resultados).
 
 ## Diseño «Cristal negro» (2026-11-11)
