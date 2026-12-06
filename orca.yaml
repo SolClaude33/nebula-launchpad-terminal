@@ -1,7 +1,5 @@
 # Configuración de Orca para este repo.
-# El script de setup corre en cada worktree nuevo (en Windows, vía cmd).
-# ORCA_ROOT_PATH = copia principal del repo; el directorio actual = el worktree nuevo.
+# El setup corre en cada worktree nuevo. Orca antepone `call` a cada línea y corta si una
+# devuelve != 0, así que la lógica vive en un script de Node (ver scripts/orca-setup.mjs).
 scripts:
-  setup: |
-    if exist "%ORCA_ROOT_PATH%\.tools" if not exist ".tools" robocopy "%ORCA_ROOT_PATH%\.tools" ".tools" /E /NFL /NDL /NJH /NJS /NP >nul
-    pnpm install --frozen-lockfile
+  setup: node scripts/orca-setup.mjs
