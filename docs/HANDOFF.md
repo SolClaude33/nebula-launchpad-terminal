@@ -169,6 +169,10 @@ Nicol lanzó $BOB (mint `BD2sP62o5227iMQVdAnxVdQA99onA4DSTZJh82prqTac`, modo Pro
 
 F1 y F2 cerradas, también sus restos «Should». Quedan las pruebas en mainnet de Nicol: Jito, reclamo con recarga, recuperar rent y, si deja de lanzar, cerrar la tabla de direcciones.
 
+**Cambio de RPC a Shyft (2026-12-13, sin aplicar):** Nicol se quedó sin Helius y quiere usar Shyft. Plan elegido: Build. Pasos, límites y comprobaciones en `docs/SHYFT.md`.
+
+**Hosting (2026-12-13, decidido A2, sin aplicar):** un VPS propio por operador con login fuerte (passkey/TOTP), TLS y la API solo en loopback; Vercel no puede alojar el servidor. Plan por bloques en `docs/HOSTING.md`; falta que Nicol elija proveedor, región y dominio.
+
 ## Decisiones pendientes de Nicol
 
 - ~~Jito~~ y ~~Q-05~~: **resueltas el 2026-11-06**. Jito queda para F2, y el RPC de mainnet es **Helius** (la checklist está adaptada al plan Free y sus límites).

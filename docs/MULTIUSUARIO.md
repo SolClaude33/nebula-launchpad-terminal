@@ -1,0 +1,115 @@
+# Nox multiusuario (plan)
+
+Estado: **plan, pendiente de revisión de Codex; sin código** (2026-12-14). Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+
+## Decisiones de Nicol (2026-12-14)
+
+- **Login con usuario y contraseña.** Sin bóveda que abrir ni bloqueo: «un sistema normal», porque ya no es local.
+- **Aislamiento:** cada wallet (y su private key) solo la ve y la usa quien la creó o la importó. Nadie más, tampoco el admin desde la interfaz.
+- **Ver la private key no pide la contraseña otra vez.** Es un producto de prueba.
+- **Sin comisiones.** Nox no cobra nada (hoy tampoco: solo existen las fees de red, Pump.fun y la propina de Jito que elige cada usuario).
+- **Solo por invitación:** Nicol crea las cuentas. Sin registro público.
+- **Panel de administrador** para Nicol.
+- **La infraestructura la pone Nicol** (2026-12-14): el RPC de Shyft (Build), Pinata, Jito y lo que haga falta para que la app funcione se configuran una sola vez como ajustes globales del admin. Los usuarios no ven ni configuran nada de eso: entran y operan. Sus claves van cifradas en la base (como hoy en `setting_secret`) y nunca se muestran a usuarios normales.
+- Es un **producto de prueba**: se prioriza la sencillez frente a protecciones extra, pero sin dejar huecos entre usuarios.
+
+## Arquitectura
+
+### Usuarios y sesiones
+- Tablas nuevas: `user` (id, username único sin distinguir mayúsculas, hash Argon2id de la contraseña, `role` admin | user, `disabled`, `must_change_password`, fechas) y `session` (hash SHA-256 del token, user_id, caduca, último uso, IP y agente para el panel).
+- Sesión en cookie `nox_session`: `HttpOnly`, `Secure` (salvo en local), `SameSite=Lax`, 30 días deslizantes. Sustituye al token de `<meta>` y a la cabecera `x-nebula-session`.
+- Protección CSRF: se mantiene la comprobación exacta de `Origin` en peticiones que modifican (ya existe) y se exige `Origin` del dominio configurado.
+- Login con el retardo creciente que ya existe (`retryInSec`), por usuario y por IP. Mensaje de error genérico (no dice si el usuario existe).
+- Primer acceso con contraseña temporal: obliga a cambiarla (`must_change_password`).
+- Cambiar la propia contraseña desde Ajustes (pide la actual). Cerrar sesión borra la sesión del servidor.
+
+### Claves privadas: de la bóveda a una clave maestra del servidor
+- Se conserva el cifrado actual (`signer.ts`: AES-256-GCM por fila con AAD, DEK envuelta). Cambia **qué envuelve la DEK**: en lugar de una KEK derivada de la contraseña del operador, una **clave maestra** de 32 bytes en la variable `NOX_MASTER_KEY` de Railway (nunca en el volumen ni en el repositorio). Al arrancar se desenvuelve la DEK y el `Vault` queda abierto siempre.
+- Si falta `NOX_MASTER_KEY` el servidor no arranca (error claro). Robar solo el volumen o una copia de seguridad no permite leer las claves.
+- Se eliminan: pantallas de setup, desbloqueo y bloqueo, el bloqueo automático, Ctrl+Shift+L y el «step-up» (reconfirmar contraseña) en exportar, retirar, borrar y ver la clave.
+- `Vault.onLock` deja de dispararse; lo que hoy se pausa al bloquear se pausa solo al apagar o reiniciar el proceso (las reglas actuales de reinicio se mantienen: lo RUNNING pasa a PAUSED, las ventas programadas se omiten tras un reinicio, los programados se lanzan a su hora).
+- La firma comprueba el dueño: `signMessage` recibe el `userId` de la orden y rechaza si la wallet no es de ese usuario (defensa en profundidad además del filtro en las consultas).
+- Ver la clave: `GET /wallets/:id/secret` del dueño, sin contraseña.
+
+### Separación de datos (`user_id`)
+Clasificación de las 30 tablas de `db.ts`:
+
+| Tipo | Tablas | Regla |
+|---|---|---|
+| **Del usuario** (columna `user_id` NOT NULL + índice) | `wallet`, `folder`, `task`, `mint_key`, `operation`, `address_book`, `launch`, `launch_draft`, `preset`, `tracked`, `trade_order`, `claim`, `reclaim`, `activity_log`, `tx` | Toda consulta filtra por el usuario de la sesión o del trabajo |
+| **Hijas** (heredan el dueño de la madre) | `wallet_folder`, `operation_item`, `launch_buy`, `launch_sell`, `trade_order_item`, `claim_item`, `reclaim_item`, `task_run` | Solo se leen a través de su madre ya filtrada; los `wallet_id` que entran se validan contra el usuario |
+| **Compartidas** (datos públicos de la cadena o caché) | `live_trade`, `live_sig`, `live_mint`, `ipfs_local` | Sin dueño. Lo «propio» (`own`, P&L, entrada media) se calcula con las wallets del usuario que pide, nunca se guarda por usuario |
+| **Globales del sistema** (solo admin) | `vault_meta`, `setting_secret`, `kv` (parte) | RPC, Pinata, Jito (endpoint y UUID), límites del RPC |
+
+- Unicidades que pasan a ser por usuario: `folder.name`, `preset (kind, name)`, `address_book.address`, `tracked.mint`.
+- `wallet.address` y `mint_key.address` siguen únicas en todo el sistema: una dirección no puede ser de dos usuarios. Importar una que ya existe en otra cuenta da un error genérico.
+- Ajustes: se separan en **globales** (admin: RPC principal y de respaldo, límites, Pinata, pasarela IPFS, Jito endpoint/UUID/fan-out, snipe anticipado permitido) y **de usuario** (`user_setting`: slippage, priority fee, propina de Jito, tema, teclado, presets del Live, funder predeterminado).
+- Claves kv que llevan id de borrador o perfil (`launchMint:<borrador>`, `vanityMint:<borrador>`, `launchAlt*`) se resuelven a través del borrador o lanzamiento del usuario. **La tabla de direcciones del lanzamiento (`chain/alt.ts`) pasa a ser por usuario** (la paga su wallet).
+- Motores (`trading`, `launches`, `automations`, `rewards`, `reclaim`, `operations`, `vanity`, `pnl`, `token-ops`): cada trabajo guarda su `user_id` y todas sus lecturas de wallets lo usan. Las idempotency keys no cambian (llevan ids únicos).
+- `diagnostics.ts` y `backups.ts`: solo admin. **Restaurar una copia** reemplaza la base entera: queda solo para el admin y con confirmación fuerte, o se quita del panel.
+
+### Recursos compartidos
+- El cupo del RPC (Shyft Build: 100 req/s) y de Jito es de todos. El limitador global de `rpc.ts` se mantiene; se añade un reparto justo sencillo: como mucho **1 lanzamiento en curso por usuario** y un tope de órdenes simultáneas por usuario (p. ej. 3).
+- El indexer del Live es por mint y se comparte entre usuarios que miren el mismo token (ya lo es).
+- Vanity: como mucho 1 búsqueda a la vez por usuario y 2 en todo el sistema (CPU de Railway se paga).
+
+### Panel de administrador (`/admin`, solo `role = admin`)
+- **Usuarios:** lista (usuario, rol, estado, fecha de alta, último acceso, nº de wallets, lanzamientos y órdenes; **sin direcciones ni saldos**). Crear usuario (usuario + contraseña temporal generada, que se muestra una vez), restablecer contraseña (nueva temporal + cierra sus sesiones), desactivar/activar (cierra sesiones y pausa sus automatizaciones y programados), cambiar rol.
+- **Sistema:** los ajustes globales de arriba, estado del RPC y de Jito, carga (lanzamientos en curso, órdenes, indexers activos) y el registro de actividad del sistema (logins, altas, cambios de ajustes; sin datos de wallets).
+- El admin es un usuario más para sus propias wallets.
+- Arranque: si no hay usuarios, el servidor crea el admin desde `NOX_ADMIN_USERNAME` y `NOX_ADMIN_PASSWORD` (variables de Railway) con `must_change_password`; después se pueden borrar las variables.
+
+### Web
+- Pantalla de login (sustituye a las de bóveda, con la misma estética `vault-frame.tsx`). Cambio de contraseña obligatorio en el primer acceso.
+- El usuario en la barra superior con menú (Ajustes de cuenta, Cerrar sesión). «Bloquear» desaparece de la barra de estado.
+- Ajustes dividido: «Mi cuenta» y preferencias para todos; «Sistema» solo admin (o dentro de `/admin`).
+- `src/proxy.ts`: Host y Origin del dominio configurado (`NOX_PUBLIC_ORIGIN`), CSP igual con nonce.
+- Wallets: «Ver private key» directo.
+
+### Despliegue en Railway
+- Un solo servicio (`nox`, US East, volumen `/data` ya creado; ver `docs/HOSTING.md`). Next escucha en `0.0.0.0:$PORT`; la API en `127.0.0.1:4318` dentro del contenedor; `/api` se reescribe como hoy.
+- Variables: `NEBULA_PROFILE=mainnet`, `NEBULA_DATA_DIR=/data` (ya puestas), `NOX_MASTER_KEY`, `NOX_PUBLIC_ORIGIN`, `NOX_ADMIN_USERNAME`, `NOX_ADMIN_PASSWORD`.
+- Build: Railpack o un Dockerfile si `better-sqlite3`/`sodium-native` lo piden. Arranque con un script que lance API y web y pare las dos si una cae. Healthcheck.
+- SQLite en el volumen con WAL. Copias: las programadas del volumen de Railway.
+- Desplegar con `railway up` solo cuando Nicol lo pida.
+
+### Local y pruebas
+- Un solo modo (multiusuario) también en local: `pnpm dev` crea un admin de desarrollo si no hay usuarios. Se mantiene el perfil `test` (Surfpool, mock) y sus reglas.
+- **Tests de aislamiento** (lo más importante): con dos usuarios A y B, para cada ruta que recibe un id (wallets, carpetas, lanzamientos, borradores, órdenes, tareas, reclamos, rent, presets, tracker, agenda, enviar/quemar, vanity, P&L, actividad) B recibe 404 con los ids de A, y las listas de B no incluyen nada de A. Además: el motor no firma con una wallet de otro usuario aunque el id llegue en el cuerpo; el Live marca como propios solo los trades de las wallets de quien pide; ajustes globales rechazados para un usuario normal.
+- Tests de sesión: login, contraseña incorrecta con retardo, cookie inválida, usuario desactivado, cambio de contraseña obligatorio, Origin incorrecto.
+- E2E: los 12 specs pasan a iniciar sesión; uno nuevo con dos usuarios y el panel de admin.
+
+### Migración de los datos actuales
+- Base nueva en Railway por defecto.
+- Opcional: script `scripts/migrate-multiuser.mjs` que, con la contraseña actual de la bóveda de Nicol, vuelve a envolver su DEK con `NOX_MASTER_KEY` y asigna todas las filas al admin. Se corre en local sobre una copia.
+
+## Orden de trabajo (bloques)
+1. Usuarios, sesiones, login y clave maestra (Vault siempre abierto). Web: login y cambio de contraseña.
+2. `user_id` en todas las tablas y rutas, ajustes globales/de usuario, y tests de aislamiento.
+3. Motores con `user_id`, firma con comprobación de dueño, límites por usuario.
+4. Panel de administrador.
+5. Railway: arranque, variables, Host/Origin, healthcheck; prueba completa en local con build de producción.
+6. Docs: `AGENTS.md` (la premisa cambia: ya no es local ni de un operador), `REQUERIMIENTOS.md`, `docs/SMOKE-MAINNET.md` para el servidor.
+
+Cada bloque con `launchpad-verify`. Codex revisa este plan antes del bloque 1 y el código de los bloques 1 a 3 antes de desplegar.
+
+## Cambios tras la revisión de Codex (2026-12-14, ronda 1)
+
+Codex revisó el plan contra el código (solo lectura): 6 bloqueantes y 5 importantes. Veredicto: listo para implementar con estos cambios, y **sin abrir a otros usuarios hasta tener juntos los bloques 1 a 3 con sus tests de aislamiento**. Se incorporan así (rutas relativas a `apps/server/src`):
+
+1. **Restablecer contraseña desde el admin** da acceso a la cuenta y a sus claves. Con clave maestra el servidor puede leerlas de todos modos (riesgo aceptado abajo), así que se mantiene, pero: queda en la auditoría del sistema, cierra todas las sesiones del usuario y este ve un aviso «tu contraseña fue restablecida por el administrador» al entrar. **Confirmado por Nicol el 2026-12-14.**
+2. **Copias y diagnóstico** (`routes/vault.ts:79-91,125-148`, `routes/settings.ts:98-103`, `diagnostics.ts:128-134`): fuera del panel la descarga y la restauración de la base entera. Las copias son las del volumen de Railway; restaurar se hace fuera de línea, invalidando sesiones y revisando trabajos antes de reabrir. El diagnóstico solo con agregados (sin direcciones, firmas ni actividad).
+3. **IDs del cliente** (`drafts.ts:49-60`, `presets.ts:49-55`, `launches.ts:28,769`, `trading.ts:179-198`): todos los ids los asigna el servidor; una referencia que llega del cliente se valida contra el dueño antes de reservar mint, iniciar vanity o reutilizar por idempotencia. Test: dos cuentas mandan el mismo id a la vez sin pisarse.
+4. **Live y metadatos** (`live.ts:90-102,257-267,279-305`, `tracker.ts:38`, `clone.ts:166-188,239-249`): se comparten solo eventos y metadatos públicos; posiciones, holders etiquetados, ids de lanzamiento y promesas en memoria se separan por usuario y mint. Las imágenes de borradores no publicados no van a la caché común. Tests con peticiones simultáneas y caché caliente.
+5. **Costes y tabla de direcciones** (`chain/index.ts:261-263,305,338-367`, `chain/sender.ts:194-209`, `routes/settings.ts:73-75`): la ALT es por usuario (su clave de creación incluye al pagador); priority fee y propina se fijan por operación al crearla (no se leen después de un `await`), por usuario; cambiar la priority fee de un usuario no reinicia el RPC de todos. La autoridad entra en la clave de idempotencia. Test fuera del mock: dos usuarios en el mismo slot con tarifas distintas.
+6. **Claves y cuentas desactivadas** (`signer.ts:246-247,270-291`, `db.ts:22,45`, `launches.ts:374-390`, `chain/sender.ts:266-268,366,504`): una dirección tiene un solo dueño entre `wallet` y `mint_key` (comprobado al importar, revelar y firmar). Desactivar una cuenta: cancela vanity, omite ventas programadas, pausa todos sus motores, y antes de emitir o reenviar cualquier tx (también las prefirmadas y bundles) se comprueba que la cuenta sigue activa; lo ya emitido se concilia sin reactivarlo.
+7. **Estado en kv** (`tasks.ts:7-29`, `launches.ts:209,566,892-899`, `chain/sender.ts:544-549,671-683`): `paused` y su acuse, `launch-landed`, `launch-bundle` y `jito-bundle` pasan a tener dueño y entran en la conciliación. La auditoría del sistema va en su tabla, separada de `activity_log`.
+8. **Operaciones entre cuentas** (`operations.ts:81-91`, `token-ops.ts:55-56`, `launches.ts:524-529`, `pnl.ts:69-83,343`, `routes/wallets.ts:192`, `rewards.ts:43`): una wallet de B es externa para A (sin mostrar etiquetas de B); `own_delta` se calcula por el dueño de la tx. Tests: transferencia A→B, Launch Guard y cambio de funder sin afectar a B.
+9. **Clave maestra y reinicio** (`db.ts:9-16,314-330`, `signer.ts:54-64,222-229`, `app.ts:180-238`, `token-ops.ts:115`, `launches.ts:915-921`): envoltura versionada; detectar una base antigua antes de migrar; validar que la clave tiene 32 bytes y que descifra (GCM) antes de arrancar RPC y motores; ante error, abortar sin regenerar nada. La contraseña de login no toca la DEK. Fuera el step-up también en `token-ops.ts`. `onLock` se sustituye por un cierre explícito al apagar. Tests: reinicio abrupto, ventas omitidas y programados que llegan tarde.
+10. **Sesión** (`app.ts:244-262`, `apps/web/src/proxy.ts:34-37`, `apps/web/src/lib/draft.ts:452-473,501-505`): Origin exacto también en el login; la IP del cliente solo de cabeceras del proxy de Railway; el límite de intentos antes de calcular Argon2; con contraseña temporal la API solo permite cambiarla o salir; la sesión se rota tras cambiarla; `Cache-Control: no-store` en respuestas con secretos. Test: cambiar de usuario A→B en dos pestañas cancela el autoguardado del borrador y no lo mezcla.
+11. **Producción** (`apps/server/package.json:8,18,28-31`, `apps/web/package.json:8`, `packages/shared/src/node.ts:6-15`): conservar `tsx` en producción o compilar la API; comprobar `better-sqlite3` en Linux y cambiar `sodium-native` por `libsodium-wrappers-sumo` si da problemas; Next en `$PORT` con una réplica; prueba de que los datos persisten en `/data/mainnet` tras redeploy; alta del admin inicial atómica, sin credenciales de desarrollo fuera de `test`.
+
+## Riesgos aceptados
+- El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
+- Ver la private key sin reconfirmar: quien robe una sesión abierta puede llevarse las claves de ese usuario.
+- Producto de prueba con fondos reales de terceros: conviene que los usuarios usen poco SOL.
