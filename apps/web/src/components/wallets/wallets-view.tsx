@@ -234,6 +234,11 @@ export function WalletsView({ kind }: { kind: Kind }) {
             </div>
           ) : ofKind.length === 0 ? (
             <EmptyState kind={kind} onCreate={() => setDialog("create")} onImport={() => setDialog("import")} />
+          ) : !list.length ? (
+            <div className="m-auto space-y-3 p-4 text-center">
+              <p className="text-[13px] text-muted">No hay resultados con estos filtros.</p>
+              <button className="btn h-8 text-[12.5px] text-accent" onClick={() => { setQuery(""); setRole("all"); setHideEmpty(false); setFolder("all"); }}>Limpiar filtros</button>
+            </div>
           ) : (
             <VirtualTable balances={balances} balancesError={balancesError} list={list} folders={folders} sel={sel} toggle={toggle} allSel={allSel} toggleAll={() => setSel(allSel ? new Set() : new Set(list.map((w) => w.id)))} />
           )}
@@ -249,7 +254,7 @@ export function WalletsView({ kind }: { kind: Kind }) {
             <span className="text-warn">{chainStatus.error ?? "Sin RPC configurado."}</span>
           ) : (
             <span className="min-w-0 truncate">
-              {kind === "wallet" ? "Depositar y transferir: una wallet. Dispersar desde un funder y recolectar: varias." : "Siempre hay un funder predeterminado (★): no se puede archivar ni borrar hasta elegir otro. Para dispersar, selecciona las wallets de destino en Wallets."} Todo se ejecuta en el servidor con vista previa de fees.
+              {kind === "wallet" ? "Selecciona una wallet para depositar o transferir, o varias para dispersar o recolectar." : "Elige otro funder predeterminado antes de archivar o borrar el actual."}
             </span>
           )}
         </p>
@@ -335,7 +340,7 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
   // REQ-WAL-005: solo se renderizan las filas visibles (más un margen)
   const start = Math.max(0, Math.floor(top / ROW_H) - 6);
   const end = Math.min(list.length, Math.ceil((top + h) / ROW_H) + 6);
-  const fname = (id: string) => folders.find((f) => f.id === id)?.name ?? "—";
+  const fname = (id: string) => folders.find((f) => f.id === id)?.name ?? "Sin carpeta";
   const cols = "grid-cols-[36px_minmax(120px,1.2fr)_minmax(150px,1.4fr)_96px_minmax(0,1fr)_110px]";
   return (
     <div role="table" aria-label="Wallets" aria-rowcount={list.length + 1} className="flex min-h-0 flex-1 flex-col text-[12.5px]">
@@ -349,49 +354,45 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
         <span role="columnheader" className="telemetry">Carpetas</span>
         <span role="columnheader" className="telemetry text-right">Saldo</span>
       </div>
-      {list.length === 0 ? (
-        <p className="p-8 text-center text-muted">Nada coincide con los filtros.</p>
-      ) : (
-        <div ref={ref} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className="scroll-thin relative min-h-0 flex-1 overflow-y-auto" role="rowgroup">
-          <div role="presentation" style={{ height: list.length * ROW_H }} className="relative">
-            {list.slice(start, end).map((w, i) => {
-              const checked = sel.has(w.id);
-              return (
-                <div
-                  key={w.id}
-                  role="row"
-                  aria-rowindex={start + i + 2}
-                  className={`absolute inset-x-0 grid ${cols} items-center gap-2 border-b border-line/50 px-4 transition-colors ${checked ? "bg-[color-mix(in_oklab,var(--pick)_7%,transparent)]" : "hover:bg-surface-1"} ${w.archived ? "opacity-55" : ""}`}
-                  style={{ top: (start + i) * ROW_H, height: ROW_H }}
-                >
-                  <span role="cell" className="flex">
-                    <input type="checkbox" checked={checked} onChange={() => toggle(w.id)} aria-label={`Seleccionar ${w.label}`} className="size-3.5 accent-[var(--pick)]" />
+      <div ref={ref} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className="scroll-thin relative min-h-0 flex-1 overflow-y-auto" role="rowgroup">
+        <div role="presentation" style={{ height: list.length * ROW_H }} className="relative">
+          {list.slice(start, end).map((w, i) => {
+            const checked = sel.has(w.id);
+            return (
+              <div
+                key={w.id}
+                role="row"
+                aria-rowindex={start + i + 2}
+                className={`absolute inset-x-0 grid ${cols} items-center gap-2 border-b border-line/50 px-4 transition-colors ${checked ? "bg-[color-mix(in_oklab,var(--pick)_12%,transparent)]" : "hover:bg-surface-1"} ${w.archived ? "opacity-55" : ""}`}
+                style={{ top: (start + i) * ROW_H, height: ROW_H }}
+              >
+                <span role="cell" className="flex">
+                  <input type="checkbox" checked={checked} onChange={() => toggle(w.id)} aria-label={`Seleccionar ${w.label}`} className="size-3.5 accent-[var(--pick)]" />
+                </span>
+                <span role="cell" className="flex min-w-0 items-center gap-1.5 truncate font-medium">
+                  {w.isDefaultFunder && <Star className="size-3 shrink-0 fill-warn text-warn" aria-label="predeterminado" />}
+                  <span className="truncate">{w.label}</span>
+                  {w.archived && <span className="chip h-4 px-1 text-[9.5px]">archivada</span>}
+                </span>
+                <span role="cell" className="min-w-0">
+                  <Address value={w.address} head={5} tail={5} className="text-muted" />
+                </span>
+                <span role="cell">{w.role ? <span className="chip h-5 px-1.5 text-[10.5px]">{w.role}</span> : <span className="text-faint">Sin rol</span>}</span>
+                <span role="cell" className="flex min-w-0 gap-1 overflow-hidden">
+                  {w.folderIds.length ? w.folderIds.map((f) => <span key={f} className="chip h-5 shrink-0 px-1.5 text-[10.5px]">{fname(f)}</span>) : <span className="text-faint">Sin carpeta</span>}
+                </span>
+                {balances[w.address] !== undefined ? (
+                  <span role="cell" className={`num text-right ${balances[w.address] > 0n ? "text-fg" : "text-faint"}`}>{fmtLamports(balances[w.address], 3)}</span>
+                ) : (
+                  <span role="cell" className="num text-right text-faint" title={balancesError ?? "Leyendo saldo…"}>
+                    {balancesError ? "sin RPC" : "conectando…"}
                   </span>
-                  <span role="cell" className="flex min-w-0 items-center gap-1.5 truncate font-medium">
-                    {w.isDefaultFunder && <Star className="size-3 shrink-0 fill-warn text-warn" aria-label="predeterminado" />}
-                    <span className="truncate">{w.label}</span>
-                    {w.archived && <span className="chip h-4 px-1 text-[9.5px]">archivada</span>}
-                  </span>
-                  <span role="cell" className="min-w-0">
-                    <Address value={w.address} head={5} tail={5} className="text-muted" />
-                  </span>
-                  <span role="cell">{w.role ? <span className={`chip h-5 px-1.5 text-[10.5px] ${w.role === "dev" ? "border-warn/30 text-warn" : ""}`}>{w.role}</span> : <span className="text-faint">—</span>}</span>
-                  <span role="cell" className="flex min-w-0 gap-1 overflow-hidden">
-                    {w.folderIds.length ? w.folderIds.map((f) => <span key={f} className="chip h-5 shrink-0 px-1.5 text-[10.5px]">{fname(f)}</span>) : <span className="text-faint">—</span>}
-                  </span>
-                  {balances[w.address] !== undefined ? (
-                    <span role="cell" className={`num text-right ${balances[w.address] > 0n ? "text-fg" : "text-faint"}`}>{fmtLamports(balances[w.address], 3)}</span>
-                  ) : (
-                    <span role="cell" className="num text-right text-faint" title={balancesError ?? "Leyendo saldo…"}>
-                      {balancesError ? "sin RPC" : "conectando…"}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -84,7 +84,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
                     <h2 id="review-token" className="font-display mt-0.5 truncate text-[27px] leading-[1.1]">
                       {d.name || <span className="text-faint">Sin nombre</span>}
                     </h2>
-                    <p className="num mt-1 text-[15px] font-medium text-muted">{d.symbol ? `${d.symbol}` : "Sin símbolo"}</p>
+                    <p className="num mt-1 text-[15px] font-medium text-muted">{d.symbol ? `$${d.symbol}` : "Sin símbolo"}</p>
                   </div>
                   <Edit onClick={() => goto(2)} what="los metadatos" />
                 </div>

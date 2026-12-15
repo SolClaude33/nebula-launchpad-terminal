@@ -63,8 +63,8 @@ export function WalletsPanel() {
           <span className={`size-1.5 rounded-full ${marked ? "bg-pick" : "bg-faint"}`} aria-hidden />
           <span className="num text-fg">{marked}</span> marcada{marked === 1 ? "" : "s"}
         </span>
-        <span className="hidden text-faint @[760px]:inline">
-          Un clic envía la orden de esa wallet · slippage {BUY_SLIP} % compra y {SELL_SLIP} % venta
+        <span className={editing ? "hidden" : "hidden min-w-0 truncate text-muted @[760px]:inline"}>
+          Un clic envía la orden · Slippage {BUY_SLIP} % compra y {SELL_SLIP} % venta
           {tip > 0n && (
             <>
               {" "}
@@ -72,8 +72,8 @@ export function WalletsPanel() {
             </>
           )}
         </span>
-        <span className="ml-auto flex items-center gap-1.5">
-          {editing && presets.map((v, i) => <input key={i} aria-label={`Monto de compra ${i + 1}, en SOL`} inputMode="decimal" value={v} onChange={(e) => setPreset(i, e.target.value)} aria-invalid={Number.isNaN(presetLamports(v))} className="field num h-[26px] w-[56px] rounded-[var(--radius-xs)] px-1 text-center text-[12.5px]" />)}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {editing && presets.map((v, i) => <input key={i} autoFocus={i === 0} aria-label={`Monto de compra ${i + 1}, en SOL`} inputMode="decimal" value={v} onChange={(e) => setPreset(i, e.target.value)} aria-invalid={Number.isNaN(presetLamports(v))} className="field num h-[26px] w-[56px] rounded-[var(--radius-xs)] px-1 text-center text-[12.5px]" />)}
           {editing && <span className="text-faint">SOL</span>}
           <button onClick={() => setEditing((e) => !e)} aria-expanded={editing} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 hover:bg-surface-2 hover:text-fg" title="Cambiar los cuatro montos de los botones de compra">
             <Pencil className="size-3.5" aria-hidden /> {editing ? "Listo" : "Montos de los botones"}
@@ -126,7 +126,7 @@ export function WalletsPanel() {
                 </span>
               </span>
               <span role="cell" className="num text-right text-muted">
-                {has ? fmtTokens(toTokens(w.tokens, decimals)) : "—"}
+                {has ? fmtTokens(toTokens(w.tokens, decimals)) : "N/D"}
               </span>
               <span role="cell" className="num text-right">
                 {sol(w.lamports)}
@@ -139,7 +139,7 @@ export function WalletsPanel() {
                     {pct !== null && <span className="block text-[11px]">{fmtPct(pct, 1, true)}</span>}
                   </>
                 ) : (
-                  "—"
+                  "N/D"
                 )}
               </span>
               {/* en ancho: dos celdas más de la misma fila; en estrecho: una segunda línea con las dos juntas */}

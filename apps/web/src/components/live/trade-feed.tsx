@@ -83,7 +83,7 @@ export function TradeFeed() {
       <div className="flex items-center border-b border-line px-2 py-1">
         <div role="radiogroup" aria-label="Filtro de trades" className="flex">
           {FILTERS.map((f) => (
-            <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)} className="mtab px-2 py-1 text-[10.5px]">
+            <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)} className="mtab px-2 py-1 text-[11px] aria-checked:bg-primary aria-checked:text-white">
               {f.label}
             </button>
           ))}
@@ -99,7 +99,7 @@ export function TradeFeed() {
         <span className="text-right">Hace</span>
       </div>
       <ul className="scroll-thin relative min-h-0 flex-1 overflow-y-auto" tabIndex={0} aria-label="Últimos trades">
-        {list.length === 0 && <li className="px-4 py-6 text-center text-[12px] text-muted">{filter === "all" ? "Aún no hay trades indexados." : filter === "own" ? "Tus wallets aún no han operado aquí." : filter === "dev" ? "El creador no ha operado desde que se indexa." : "Sin trades de terceros todavía."}</li>}
+        {list.length === 0 && <li className="px-4 py-6 text-center text-[12px] text-muted">{filter === "all" ? "Aquí aparecerán las primeras operaciones." : filter === "own" ? "Tus wallets aún no han operado aquí." : filter === "dev" ? "Aún no hay operaciones de la dev." : "Sin trades de terceros todavía."}</li>}
         {list.map((t) => {
           const buy = t.side === "buy";
           const isDev = t.user === creator;

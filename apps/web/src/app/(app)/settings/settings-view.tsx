@@ -53,14 +53,15 @@ export function SettingsView() {
     <div className="mx-auto max-w-[980px] p-6 pb-20 min-[106rem]:max-w-[1160px]">
       <p className="telemetry">Sistema</p>
       <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Ajustes</h1>
-      <p className="mt-1 max-w-[640px] text-[13px] text-muted">
+      <p className="mt-1 max-w-[78ch] text-[13px] leading-relaxed text-muted">
         {isAdmin ? (
           <>
-            Las claves de RPC y de Pinata se guardan cifradas en el servidor (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse. Slippage, priority fee, propinas, tema y teclado son de cada cuenta; lo demás vale para todas.
-            {profile === "test" && " Perfil de pruebas: el RPC tiene que ser local y los metadatos se guardan en el almacén local."}
+            Slippage, priority fee, propinas, tema y teclado son personales. El resto se aplica a todas las cuentas.
+            <span className="block">Las claves de RPC y Pinata se cifran en el servidor y no vuelven a mostrarse.</span>
+            {profile === "test" && <span className="block">En pruebas, el RPC y los metadatos son locales.</span>}
           </>
         ) : (
-          "Tus preferencias de trading y de la interfaz. Solo cambian tus operaciones; la conexión y los servicios los configura el administrador."
+          "Personaliza tus operaciones y la interfaz. El administrador gestiona la conexión y los servicios."
         )}
       </p>
 
@@ -92,7 +93,7 @@ function Section({ id, title, kicker, children, aside }: { id: string; title: st
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="telemetry">{kicker}</p>
-          <h2 id={`${id}-t`} className="mt-0.5 text-[16px] font-semibold">
+          <h2 id={`${id}-t`} className="font-display mt-0.5 text-[17px]">
             {title}
           </h2>
         </div>
@@ -110,7 +111,7 @@ function Field({ id, label, hint, error, children }: { id: string; label: string
         {label}
       </label>
       {children}
-      {error ? <p className="mt-1 text-[11.5px] text-sell">{error}</p> : hint ? <p className="mt-1 text-[11.5px] text-faint">{hint}</p> : null}
+      {(error || hint) && <p className={`mt-1 text-[12px] ${error ? "text-sell" : "text-muted"}`} role={error ? "alert" : undefined}>{error || hint}</p>}
     </div>
   );
 }
@@ -199,7 +200,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
         st && (
           <span className={`chip num h-7 ${st.mode === "off" ? "border-warn/30 text-warn" : st.healthy ? "border-buy/30 text-buy" : "border-sell/30 text-sell"}`} title={st.error ?? st.host ?? ""}>
             <Plug className="size-3" aria-hidden />
-            {st.mode === "off" ? "Desconectado" : st.healthy ? `${st.host ?? ""} · ${st.latencyMs ?? "—"} ms${st.usingBackup ? " · respaldo" : ""}` : "Caído"}
+            {st.mode === "off" ? "Desconectado" : st.healthy ? `${st.host ?? ""} · ${st.latencyMs ?? "N/D"} ms${st.usingBackup ? " · respaldo" : ""}` : "Caído"}
           </span>
         )
       }
@@ -245,7 +246,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
               {Object.values(RPC_PRESETS).map((p, i) => (
                 <span key={p.label}>
                   {i > 0 && " · "}
-                  <button type="button" onClick={() => setF({ ...f, rps: String(p.rpcMaxRps), send: String(p.rpcSendPerSec) })} className="text-accent-b underline-offset-2 hover:underline">
+                  <button type="button" onClick={() => setF({ ...f, rps: String(p.rpcMaxRps), send: String(p.rpcSendPerSec) })} className="text-accent underline-offset-2 hover:underline">
                     Usar el preset {p.label} ({p.rpcMaxRps} y {p.rpcSendPerSec})
                   </button>
                 </span>
@@ -346,11 +347,11 @@ function TradingSection({ s, save, admin }: { s: SettingsDto; save: (p: Patch, w
       {admin && (
       <div className="mt-4 border-t border-line pt-3.5">
         <label htmlFor="snipe-early" className="flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
-          <input id="snipe-early" type="checkbox" checked={f.early} onChange={(e) => setF({ ...f, early: e.target.checked })} className="size-4 accent-[var(--accent-a)]" aria-describedby="snipe-early-hint" />
+          <input id="snipe-early" type="checkbox" checked={f.early} onChange={(e) => setF({ ...f, early: e.target.checked })} className="size-4 accent-[var(--accent)]" aria-describedby="snipe-early-hint" />
           Snipe anticipado: salir sin esperar la confirmación de la creación
         </label>
         <p id="snipe-early-hint" className="mt-1.5 max-w-[680px] text-[12px] text-muted">
-          En modo Pro, las compras del snipe salen a su hora contada desde que la creación entra en un bloque, unos 0,3–0,5 s antes de que esté confirmada. Si ese bloque se descarta (raro), la compra falla en la cadena y se paga su fee (la propina de Jito no). Con Launch Guard activo no se usa. Apagado: nada sale antes de la confirmación. Vale para todas las cuentas.
+          En modo Pro, las compras del snipe salen a su hora contada desde que la creación entra en un bloque, unos 0,3 a 0,5 s antes de que esté confirmada. Si ese bloque se descarta (raro), la compra falla en la cadena y se paga su fee (la propina de Jito no). Con Launch Guard activo no se usa. Apagado: nada sale antes de la confirmación. Vale para todas las cuentas.
         </p>
       </div>
       )}
@@ -432,7 +433,7 @@ function JitoSection({ s, save, profile, admin }: { s: SettingsDto; save: (p: Pa
         Con Jito, cada compra, venta y creación lleva una propina dentro de la misma transacción (si la operación falla, no se paga) y la transacción sale a la vez por el RPC y por el Block Engine de Jito. Ayuda a que entre antes en los slots de validadores con Jito. Como también sale por el RPC, la protección frente a sándwiches es parcial. El bundle de lanzamiento (si lo usas en el asistente) sale solo por el Block Engine, todo o nada.
       </p>
       <label htmlFor="jito-on" className="mb-3.5 flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
-        <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent-a)]" />
+        <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent)]" />
         Enviar por Jito (para todas las cuentas; la propina es de cada una)
       </label>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">

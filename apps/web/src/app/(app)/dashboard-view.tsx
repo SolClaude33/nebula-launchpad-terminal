@@ -91,6 +91,7 @@ export function DashboardView() {
   }, [showUsd, usd]);
   const fmtAxis = useMemo(() => (l: number) => {
     const v = (l / 1e9) * (showUsd ? usd! : 1);
+    if (v && Math.abs(v) < 0.001) return `${showUsd ? "$" : ""}${v.toLocaleString("es-ES", { maximumSignificantDigits: 2 })}`;
     return `${showUsd ? "$" : ""}${v.toLocaleString("es-ES", { maximumFractionDigits: Math.abs(v) >= 10 ? 0 : 3 })}`;
   }, [showUsd, usd]);
 
@@ -129,14 +130,14 @@ export function DashboardView() {
         <div className="flex items-center gap-2">
           <div role="tablist" aria-label="Período" className="inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
             {PERIODS.map(([k, l]) => (
-              <button key={k} role="tab" aria-selected={period === k} onClick={() => (setPeriod(k), store("nebula.dash.period", k))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${period === k ? "bg-surface-3 text-fg" : "text-muted hover:text-fg"}`}>
+              <button key={k} role="tab" aria-selected={period === k} onClick={() => (setPeriod(k), store("nebula.dash.period", k))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${period === k ? "bg-primary text-white" : "text-muted hover:text-fg"}`}>
                 {l}
               </button>
             ))}
           </div>
           <div role="radiogroup" aria-label="Unidad" className="inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
             {(["sol", "usd"] as const).map((u) => (
-              <button key={u} role="radio" aria-checked={unit === u} disabled={u === "usd" && usd === null} title={u === "usd" ? (usd ? "Al precio SOL/USD actual (Pyth)" : "Sin precio SOL/USD") : undefined} onClick={() => (setUnit(u), store("nebula.dash.unit", u))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium uppercase transition-colors disabled:opacity-40 ${unit === u ? "bg-surface-3 text-fg" : "text-muted hover:text-fg"}`}>
+              <button key={u} role="radio" aria-checked={unit === u} disabled={u === "usd" && usd === null} title={u === "usd" ? (usd ? "Al precio SOL/USD actual (Pyth)" : "Sin precio SOL/USD") : undefined} onClick={() => (setUnit(u), store("nebula.dash.unit", u))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium uppercase transition-colors disabled:opacity-40 ${unit === u ? "bg-primary text-white" : "text-muted hover:text-fg"}`}>
                 {u}
               </button>
             ))}
@@ -147,10 +148,10 @@ export function DashboardView() {
       {data.indexing.pending > 0 && <p className="mt-2 text-[12px] text-warn">Indexando {data.indexing.pending} transacciones propias; las cifras se completan en unos segundos.</p>}
 
       <div className="mt-5 grid grid-cols-4 gap-4">
-        <Kpi icon={t.pnlLamports >= 0 ? TrendingUp : TrendingDown} color={t.pnlLamports >= 0 ? "var(--c-green)" : "var(--c-red)"} label="P&L del período" value={fmt(t.pnlLamports, true)} tone={t.pnlLamports >= 0 ? "buy" : "sell"} sub={`Abierto aparte: ${fmt(t.unrealizedLamports, true)} al precio actual`} />
-        <Kpi icon={Wallet} color="var(--c-teal)" label="Saldo total" value={fmt(Number(data.balances.totalLamports))} sub={`Funder ${fmt(Number(data.balances.funderLamports))} · ${data.balances.wallets} wallets`} />
-        <Kpi icon={Percent} color="var(--c-purple)" label="Win rate" value={wr === null ? "—" : fmtPct(wr, 0)} sub={data.winRate.total ? `${data.winRate.wins} de ${data.winRate.total} tokens con ventas` : "Sin ventas en el período"} />
-        <Kpi icon={Rocket} color="var(--c-orange)" label="P&L medio por lanzamiento" value={data.avgPerLaunchLamports === null ? "—" : fmt(data.avgPerLaunchLamports, true)} tone={data.avgPerLaunchLamports === null ? undefined : data.avgPerLaunchLamports >= 0 ? "buy" : "sell"} sub={`${data.counts.launches} lanzamientos`} />
+        <Kpi icon={t.pnlLamports >= 0 ? TrendingUp : TrendingDown} label="P&L del período" value={fmt(t.pnlLamports, true)} tone={t.pnlLamports >= 0 ? "buy" : "sell"} sub={`Posición abierta · ${fmt(t.unrealizedLamports, true)}`} />
+        <Kpi icon={Wallet} label="Saldo total" value={fmt(Number(data.balances.totalLamports))} sub={`Funder ${fmt(Number(data.balances.funderLamports))} · ${data.balances.wallets} wallets`} />
+        <Kpi icon={Percent} label="Win rate" value={wr === null ? "Sin datos" : fmtPct(wr, 0)} sub={data.winRate.total ? `${data.winRate.wins} de ${data.winRate.total} tokens con ventas` : "Sin ventas en el período"} />
+        <Kpi icon={Rocket} label="P&L medio por lanzamiento" value={data.avgPerLaunchLamports === null ? "Sin datos" : fmt(data.avgPerLaunchLamports, true)} tone={data.avgPerLaunchLamports === null ? undefined : data.avgPerLaunchLamports >= 0 ? "buy" : "sell"} sub={`${data.counts.launches} lanzamiento${data.counts.launches === 1 ? "" : "s"}`} />
       </div>
 
       <div className="mt-4 grid grid-cols-[minmax(0,1fr)_300px] gap-4">
@@ -212,7 +213,7 @@ export function DashboardView() {
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-4">
-        <LaunchTable title="Mejores lanzamientos" icon={<Trophy className="size-4 text-accent-b" aria-hidden />} rows={best} fmt={fmt} />
+        <LaunchTable title="Mejores lanzamientos" icon={<Trophy className="size-4 text-muted" aria-hidden />} rows={best} fmt={fmt} />
         <LaunchTable title="Lanzamientos recientes" icon={<Rocket className="size-4 text-accent-b" aria-hidden />} rows={recent} fmt={fmt} recent />
       </div>
 
@@ -225,17 +226,15 @@ function NoData() {
   return <p className="grid h-[120px] place-items-center rounded-[var(--radius-sm)] border border-dashed border-line text-[12.5px] text-faint">Sin movimientos en este período</p>;
 }
 
-/** Una cifra del dashboard, con el azulejo de color de lo que mide. */
-function Kpi({ label, value, sub, tone, icon: Icon, color }: { label: string; value: string; sub?: string; tone?: "buy" | "sell"; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; color: string }) {
+/** El color del importe indica el signo del resultado. */
+function Kpi({ label, value, sub, tone, icon: Icon }: { label: string; value: string; sub?: string; tone?: "buy" | "sell"; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> }) {
   return (
-    <div className="panel hover-glow p-4">
+    <div className="panel min-w-0 p-4">
       <p className="flex items-center gap-2.5 text-[12.5px] font-medium text-muted">
-        <span aria-hidden className="tile size-7" style={{ "--tc": color } as React.CSSProperties}>
-          <Icon className="size-4" strokeWidth={2.3} />
-        </span>
+        <Icon className="size-4 shrink-0" aria-hidden />
         {label}
       </p>
-      <p className={`num mt-3 flex items-center gap-1.5 text-[28px] leading-none font-semibold tracking-[-0.025em] ${tone === "buy" ? "text-buy" : tone === "sell" ? "text-sell" : ""}`}>
+      <p className={`num mt-3 flex items-center gap-1.5 text-[clamp(18px,1.85vw,28px)] leading-none font-semibold tracking-[-0.025em] ${tone === "buy" ? "text-buy" : tone === "sell" ? "text-sell" : ""}`}>
         {tone === "buy" && <ArrowUpRight className="size-5" aria-label="ganancia" />}
         {tone === "sell" && <ArrowDownRight className="size-5" aria-label="pérdida" />}
         {value}
@@ -308,7 +307,7 @@ function EmptyState({ d }: { d: Dashboard }) {
         <div className="relative">
           <p className="telemetry">Dashboard</p>
           <h1 className="font-display mt-2 text-[28px] leading-[1.1]">Tu terminal está lista.</h1>
-          <p className="mt-2 max-w-[520px] text-[13.5px] text-muted">Aquí verás el P&L de tus lanzamientos, fees incluidas, en cuanto haya movimientos. Tres pasos para empezar:</p>
+          <p className="mt-2 max-w-[520px] text-[13.5px] text-muted">Aquí verás el P&L de tus lanzamientos, fees incluidas, en cuanto haya movimientos. Empieza por estos tres pasos.</p>
           <ol className="mt-7 grid grid-cols-3 gap-4">
             {steps.map((s, i) => {
               const Icon = s.icon;
