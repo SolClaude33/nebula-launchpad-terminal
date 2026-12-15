@@ -844,6 +844,10 @@ export class Launches {
     const bundle = cfg.bundle ?? [];
     const snipes = buysAfterCreate(cfg.mode) ? cfg.holders : [];
     db.transaction(() => {
+      // Multiusuario: el cupo del RPC y de Jito es de todos; como mucho un lanzamiento en curso por cuenta
+      if (db.prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
+        throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para lanzar otro."), { statusCode: 429, code: "LIMIT" });
+      }
       db.prepare("DELETE FROM launch_buy WHERE launch_id = ?").run(id);
       const ins = db.prepare("INSERT INTO launch_buy(launch_id, ord, wallet_id, lamports, status, role) VALUES(?, ?, ?, ?, 'PENDING', ?)");
       bundle.forEach((h, i) => ins.run(id, i, h.walletId, Number(h.lamports), "bundle"));

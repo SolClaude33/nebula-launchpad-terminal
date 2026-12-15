@@ -2,6 +2,7 @@
 // priority fee y la propina de SU dueño, y cambiarlas no reconecta el RPC de todos.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeApp } from "./helpers";
+import { config, portfolio } from "./isolation-helpers";
 
 const apps: Awaited<ReturnType<typeof makeApp>>[] = [];
 afterEach(async () => {
@@ -55,5 +56,21 @@ describe("Ajustes por cuenta en los envíos", () => {
     expect(mine.theme).toBe("light");
     expect(mine.rpcPrimaryHttp).toBeUndefined();
     expect(mine.rpcKeySet).toBeUndefined();
+  });
+
+  it("como mucho un lanzamiento en curso por cuenta (429 LIMIT); el de otra cuenta no cuenta", async () => {
+    const env = await makeApp();
+    apps.push(env);
+    const { ctx, call: a } = env;
+    const { call: b } = await env.asNewUser("bruno");
+    const bId = (await b("GET", "/api/auth/me")).json.user.id as string;
+    // otra cuenta comprando no frena a A
+    ctx.db().prepare("INSERT INTO launch(id, status, config, mint, created_at, updated_at, user_id) VALUES('en-curso-b', 'BUYING', '{}', 'MintB', 0, 0, ?)").run(bId);
+    const cfg = await config(a, await portfolio(a, "A"), "Primero");
+    expect((await a("POST", "/api/launches/launch", cfg)).status).toBe(200);
+    ctx.db().prepare("INSERT INTO launch(id, status, config, mint, created_at, updated_at, user_id) VALUES('en-curso-a', 'BUYING', '{}', 'MintA', 0, 0, ?)").run(ctx.uid);
+    const second = await a("POST", "/api/launches/launch", await config(a, await portfolio(a, "A2"), "Segundo"));
+    expect(second.status).toBe(429);
+    expect(second.json.code).toBe("LIMIT");
   });
 });
