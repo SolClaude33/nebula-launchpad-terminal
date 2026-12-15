@@ -1,11 +1,13 @@
 "use client";
 
-// El plan como gráfico (Parámetros y Revisar): la curva del market cap que dejaría el plan, en el tiempo, si nadie
-// más comprara (`POST /launches/simulate`). Un escalón por compra o venta, con su marcador del color del papel (las
-// ventas en rojo) y un tooltip. El eje de tiempo se parte como el de la línea de tiempo: las compras van en ms y las
-// ventas, mucho después, en otra escala. SVG propio y sobrio, con el rótulo «Simulación» para que no parezca un
-// gráfico real.
+// El plan como gráfico (Parámetros y Revisar): cómo se vería el gráfico del token en velas de 1 segundo si nadie más
+// comprara (`POST /launches/simulate`). Cada segundo con operaciones es una vela (abre en el cierre del anterior), con
+// su volumen debajo y una burbuja por papel y lado: DB (dev buy), B (bundle o snipe), S (venta), DS (venta de la dev).
+// Los segundos sin operaciones quedan vacíos, así el eje es un reloj real. Lleva el rótulo «Simulación» para que no
+// parezca un gráfico en vivo.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CandlestickSeries, HistogramSeries, createChart, createSeriesMarkers, type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type SeriesMarker, type Time, type UTCTimestamp } from "lightweight-charts";
+import { candleColors, chartOptions, css, volumeColor } from "@/lib/chart-theme";
 import { fmtLamports, useChain } from "@/lib/chain";
 import { fmtAfter, fmtMc, useDraft } from "@/lib/draft";
 import { simulationOf, useSimulation, type SimActor, type SimPoint, type SimRole } from "@/lib/simulate";
@@ -14,13 +16,6 @@ import { LaunchTimeline } from "./launch-timeline";
 
 const COLOR: Record<SimRole | "sell", string> = { dev: "var(--accent-a)", bundle: "var(--accent-b)", snipe: "var(--buy)", sell: "var(--sell)" };
 const ROLE_NAME: Record<SimRole, string> = { dev: "Dev", bundle: "Bundle", snipe: "Snipe" };
-/** Fracción del ancho para las compras cuando hay ventas más tarde (como `SPLIT` de la línea de tiempo). */
-const SPLIT = 0.42;
-/** Respiro a la izquierda de T+0 para que se vea el market cap de partida. */
-const LEAD = 0.035;
-/** Separación entre eventos de la misma hora (el bundle entra con la creación): un escalón cada uno. */
-const SAME_AT_PX = 10;
-const PAD = { l: 64, r: 18, t: 14, b: 26 };
 
 const SKIP_REASON: Record<string, string> = { not_reached: "el plan no llega a ese market cap", nothing_to_sell: "no le quedan tokens", unknown_buy: "su compra no está en el plan" };
 
@@ -97,115 +92,179 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
   );
 }
 
+type Candle = { time: UTCTimestamp; open: number; high: number; low: number; close: number } | { time: UTCTimestamp };
+/** Lo que pasa en un segundo: su vela, su volumen y los eventos (para la leyenda al pasar el ratón). */
+type Second = { sec: number; open: number; high: number; low: number; close: number; buy: number; sell: number; events: { p: SimPoint; a: SimActor | undefined }[] };
+
+/** Base de tiempo arbitraria: lightweight-charts pide marcas de tiempo; el eje solo enseña T+N. */
+const BASE = 1_700_000_000;
+/** Segundos vacíos que se dejan antes de T+0 (para que no se corten las burbujas) y tras el último evento. */
+const LEAD_S = 2;
+const TAIL = 3;
+const secLabel = (sec: number) => (sec < 0 ? "" : sec < 60 ? `T+${sec} s` : `T+${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`);
+/** Cifra del eje con tres cifras significativas: con `fmtMc` (una decimal) varias rayas salían iguales. */
+const sig3 = (v: number) => v.toLocaleString("es-ES", { maximumSignificantDigits: 3 });
+const fmtAxis = (v: number, usd: boolean) => (!usd ? `${sig3(v)} SOL` : v >= 1e6 ? `$${sig3(v / 1e6)}M` : v >= 1000 ? `$${sig3(v / 1000)}K` : `$${sig3(v)}`);
+
+/** Velas de 1 s a partir de los eventos: la primera abre en el market cap de partida y cada una en el cierre de la anterior. */
+export function secondsOf(points: SimPoint[], start: number, val: (l: string) => number, actors: Map<string, SimActor>) {
+  const out: Second[] = [];
+  let last = start;
+  for (const p of points) {
+    const sec = Math.floor(p.at / 1000);
+    let s = out[out.length - 1];
+    if (!s || s.sec !== sec) {
+      s = { sec, open: last, high: last, low: last, close: last, buy: 0, sell: 0, events: [] };
+      out.push(s);
+    }
+    const v = val(p.mcLamports);
+    s.high = Math.max(s.high, v);
+    s.low = Math.min(s.low, v);
+    s.close = v;
+    last = v;
+    if (p.kind === "buy") s.buy += Number(p.lamports) / 1e9;
+    else s.sell += Number(p.lamports) / 1e9;
+    s.events.push({ p, a: actors.get(p.id) });
+  }
+  return out;
+}
+
+const markText = (kind: "buy" | "sell", role: SimRole | undefined) => (role === "dev" ? (kind === "buy" ? "DB" : "DS") : kind === "buy" ? "B" : "S");
+
 function Plot({ points, start, actors, label, mcText, usd, solUsd, stale }: { points: SimPoint[]; start: string; actors: Map<string, SimActor>; label: (a: SimActor | undefined) => string; mcText: (l: string | bigint) => string; usd: boolean; solUsd: number | null; stale: boolean }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const [hover, setHover] = useState<string | null>(null);
+  const el = useRef<HTMLDivElement>(null);
+  const chart = useRef<IChartApi | null>(null);
+  const candles = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volume = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const fmtRef = useRef<(v: number) => string>(() => "");
+  const bySec = useRef(new Map<number, Second>());
+  const [hover, setHover] = useState<Second | null>(null);
+  const [themeTick, setThemeTick] = useState(0);
+
+  const val = (l: string) => (usd ? (Number(l) / 1e9) * solUsd! : Number(l) / 1e9);
+  const fmtY = (v: number) => fmtAxis(v, usd);
+  const seconds = secondsOf(points, val(start), val, actors);
+  const sig = JSON.stringify([points.map((p) => [p.id, p.at, p.mcLamports]), start, usd, solUsd]);
+
+  // Crear el gráfico una vez
   useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.offsetWidth, h: el.offsetHeight }));
-    ro.observe(el);
-    return () => ro.disconnect();
+    const host = el.current;
+    if (!host) return;
+    const c = createChart(
+      host,
+      chartOptions({
+        rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.14, bottom: 0.24 } },
+        timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 2, minBarSpacing: 0.5, tickMarkFormatter: (t: Time) => secLabel((t as number) - BASE) },
+        localization: { priceFormatter: (p: number) => fmtRef.current(p), locale: "es-ES", timeFormatter: (t: Time) => secLabel((t as number) - BASE) },
+        // arrastrar mueve y arrastrar el eje acerca; la rueda sigue desplazando la página
+        handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: { time: true, price: false }, axisDoubleClickReset: true },
+      }),
+    );
+    const s = c.addSeries(CandlestickSeries, { ...candleColors(), priceLineVisible: false, lastValueVisible: true });
+    const v = c.addSeries(HistogramSeries, { priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    chart.current = c;
+    candles.current = s;
+    volume.current = v;
+    markers.current = createSeriesMarkers(s, []);
+    c.subscribeCrosshairMove((p) => setHover(p.time === undefined ? null : (bySec.current.get((p.time as number) - BASE) ?? null)));
+    const mo = new MutationObserver(() => {
+      c.applyOptions(chartOptions());
+      s.applyOptions(candleColors());
+      setThemeTick((n) => n + 1);
+    });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => {
+      mo.disconnect();
+      c.remove();
+      chart.current = candles.current = volume.current = markers.current = null;
+    };
   }, []);
 
-  const { w, h } = size;
-  const iw = Math.max(1, w - PAD.l - PAD.r);
-  const ih = Math.max(1, h - PAD.t - PAD.b);
-  const val = (l: string) => (usd ? (Number(l) / 1e9) * solUsd! : Number(l) / 1e9);
+  // Pintar la simulación
+  useEffect(() => {
+    const c = chart.current;
+    const s = candles.current;
+    const v = volume.current;
+    if (!c || !s || !v) return;
+    fmtRef.current = fmtY;
+    bySec.current = new Map(seconds.map((x) => [x.sec, x]));
+    const lastSec = seconds.length ? seconds[seconds.length - 1].sec : 0;
+    const data: Candle[] = [];
+    const vol: ({ time: UTCTimestamp; value: number; color: string } | { time: UTCTimestamp })[] = [];
+    for (let sec = -LEAD_S; sec <= lastSec + TAIL; sec++) {
+      const time = (BASE + sec) as UTCTimestamp;
+      const x = bySec.current.get(sec);
+      if (!x) {
+        data.push({ time });
+        vol.push({ time });
+        continue;
+      }
+      data.push({ time, open: x.open, high: x.high, low: x.low, close: x.close });
+      vol.push({ time, value: x.buy + x.sell, color: volumeColor(x.buy >= x.sell ? "buy" : "sell") });
+    }
+    s.setData(data);
+    v.setData(vol);
+    // Una burbuja por segundo, papel y lado (el bundle entra entero en T+0: «B×5», no cinco burbujas)
+    const groups = new Map<string, { sec: number; kind: "buy" | "sell"; role: SimRole | undefined; n: number }>();
+    for (const x of seconds)
+      for (const e of x.events) {
+        const k = `${x.sec}|${e.p.kind}|${e.a?.role}`;
+        const g = groups.get(k) ?? { sec: x.sec, kind: e.p.kind, role: e.a?.role, n: 0 };
+        g.n++;
+        groups.set(k, g);
+      }
+    const m: SeriesMarker<Time>[] = [...groups.values()].map((g) => ({
+      time: (BASE + g.sec) as UTCTimestamp,
+      position: g.kind === "buy" ? "belowBar" : "aboveBar",
+      shape: "circle",
+      color: css(g.kind === "sell" ? "--sell" : g.role === "dev" ? "--accent-a" : g.role === "bundle" ? "--accent-b" : "--buy"),
+      text: markText(g.kind, g.role) + (g.n > 1 ? `×${g.n}` : ""),
+      size: 1.4,
+    }));
+    markers.current?.setMarkers(m.sort((a, b) => (a.time as number) - (b.time as number)));
+    c.timeScale().fitContent();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, themeTick]);
 
-  // Tiempo: compras en ms; si hay algo bastante más tarde (las ventas), otra escala a la derecha
-  const maxBuy = Math.max(0, ...points.filter((p) => p.kind === "buy").map((p) => p.at));
-  const maxAt = Math.max(0, ...points.map((p) => p.at));
-  const buyEnd = Math.max(1000, maxBuy) * 1.15;
-  const split = maxAt > buyEnd;
-  const sellEnd = maxAt * 1.06;
-  const frac = (t: number) => (!split ? t / buyEnd : t <= buyEnd ? (t / buyEnd) * SPLIT : SPLIT + ((t - buyEnd) / (sellEnd - buyEnd)) * (1 - SPLIT));
-  const xAt = (t: number) => PAD.l + iw * (LEAD + (1 - LEAD) * Math.min(1, frac(t)));
-
-  const values = [val(start), ...points.map((p) => val(p.mcLamports))];
-  const lo = Math.min(...values) * 0.9;
-  const hi = Math.max(...values) * 1.08 || 1;
-  const y = (v: number) => PAD.t + ih * (1 - (v - lo) / (hi - lo || 1));
-
-  // Escalones: cada evento a su hora; los de la misma hora, uno tras otro unos píxeles a la derecha
-  const seen = new Map<number, number>();
-  const marks = points.map((p) => {
-    const k = seen.get(p.at) ?? 0;
-    seen.set(p.at, k + 1);
-    const a = actors.get(p.id);
-    return { p, a, x: xAt(p.at) + k * SAME_AT_PX, y: y(val(p.mcLamports)) };
-  });
-  let path = `M ${PAD.l} ${y(val(start))}`;
-  for (const m of marks) path += ` H ${m.x} V ${m.y}`;
-  path += ` H ${PAD.l + iw}`;
-  const area = `${path} V ${PAD.t + ih} H ${PAD.l} Z`;
-
-  const yTicks = [0, 1, 2, 3].map((i) => lo + ((hi - lo) * i) / 3);
-  const fmtY = (v: number) => (usd ? fmtMc(v) : `${v.toLocaleString("es-ES", { maximumFractionDigits: v >= 100 ? 0 : 1 })} SOL`);
-  const xTicks = [0, ...(maxBuy > 0 ? [maxBuy] : []), ...(split ? [buyEnd + (sellEnd - buyEnd) / 2, maxAt] : [])];
-  const hovered = marks.find((m) => m.p.id === hover);
+  const last = seconds[seconds.length - 1];
+  const shown = hover ?? null;
+  const summary = `Simulación del gráfico en velas de 1 segundo: ${points.length} operaciones en ${last ? last.sec + 1 : 0} s, de ${fmtY(val(start))} a ${last ? fmtY(last.close) : fmtY(val(start))}.`;
 
   return (
-    <div ref={box} className={`absolute inset-0 transition-opacity ${stale ? "opacity-60" : ""}`}>
-      {w > 0 && (
-        <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden className="block">
-          {split && <rect x={PAD.l + iw * (LEAD + (1 - LEAD) * SPLIT)} y={PAD.t} width={iw * (1 - LEAD) * (1 - SPLIT)} height={ih} style={{ fill: "color-mix(in oklab, var(--sell) 3%, transparent)" }} />}
-          {yTicks.map((v) => (
-            <g key={v}>
-              <line x1={PAD.l} x2={PAD.l + iw} y1={y(v)} y2={y(v)} stroke="var(--text)" strokeOpacity={0.06} />
-              <text x={PAD.l - 8} y={y(v) + 4} textAnchor="end" fontSize={11} fill="var(--text-faint)" className="num">
-                {fmtY(v)}
-              </text>
-            </g>
-          ))}
-          {split && <line x1={PAD.l + iw * (LEAD + (1 - LEAD) * SPLIT)} x2={PAD.l + iw * (LEAD + (1 - LEAD) * SPLIT)} y1={PAD.t} y2={PAD.t + ih} stroke="var(--border-strong)" strokeDasharray="4 4" />}
-          {xTicks.map((t, i) => (
-            <text key={`${t}-${i}`} x={xAt(t)} y={h - 8} textAnchor={i === 0 ? "start" : t === maxAt && split ? "end" : "middle"} fontSize={11} fill={split && t > buyEnd ? "var(--sell)" : "var(--text-faint)"} className="num">
-              {t === 0 ? "T+0" : `T+${fmtAfter(Math.round(t))}`}
-            </text>
-          ))}
-          {split && (
-            <text x={PAD.l + iw * (LEAD + (1 - LEAD) * SPLIT) + 8} y={PAD.t + 12} fontSize={11} fontWeight={600} fill="var(--sell)">
-              Ventas · otra escala
-            </text>
-          )}
-          <path d={area} fill="var(--text)" fillOpacity={0.045} />
-          <path d={path} fill="none" stroke="var(--text)" strokeOpacity={0.78} strokeWidth={1.75} strokeLinejoin="round" />
-        </svg>
-      )}
-      {w > 0 &&
-        marks.map((m) => {
-          const sell = m.p.kind === "sell";
-          const what = sell ? `vende ${m.a?.pct ?? ""} % y recibe ${fmtLamports(BigInt(m.p.lamports), 3)}` : `compra ${fmtLamports(BigInt(m.p.lamports), 3)}`;
+    <div className={`absolute inset-0 transition-opacity ${stale ? "opacity-60" : ""}`}>
+      <div ref={el} role="img" aria-label={summary} className="absolute inset-0 [zoom:calc(1/var(--ui-zoom))]" />
+      <div aria-hidden className="pointer-events-none absolute top-1 left-3 z-10 flex max-w-[70%] flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px] leading-snug">
+        {shown ? (
+          <>
+            <span className="num font-semibold text-fg">{secLabel(shown.sec)}</span>
+            <span className="num text-muted">
+              A <span className="text-fg">{fmtY(shown.open)}</span> · Máx <span className="text-fg">{fmtY(shown.high)}</span> · Mín <span className="text-fg">{fmtY(shown.low)}</span> · C{" "}
+              <span style={{ color: shown.close >= shown.open ? "var(--buy)" : "var(--sell)" }}>{fmtY(shown.close)}</span>
+            </span>
+            {shown.events.map(({ p, a }) => (
+              <span key={p.id} className="num" style={{ color: p.kind === "sell" ? "var(--sell)" : COLOR[a?.role ?? "snipe"] }}>
+                {label(a)} {a ? `(${a.badge})` : ""} {p.kind === "sell" ? `vende ${a?.pct ?? ""} % · ${fmtLamports(BigInt(p.lamports), 3)}` : `compra ${fmtLamports(BigInt(p.lamports), 3)}`}
+                {a?.mcUsd ? ` · objetivo ${fmtMc(a.mcUsd)}` : ""}
+              </span>
+            ))}
+          </>
+        ) : (
+          <span className="text-faint">Velas de 1 s · pasa el ratón por una vela; arrastra para moverte</span>
+        )}
+      </div>
+      <ul className="sr-only">
+        {points.map((p) => {
+          const a = actors.get(p.id);
           return (
-            <button
-              key={m.p.id}
-              type="button"
-              aria-label={`${label(m.a)} · ${m.a ? ROLE_NAME[m.a.role] : ""} · ${what} · T+${fmtAfter(m.p.at)} · market cap ${mcText(m.p.mcLamports)}`}
-              onMouseEnter={() => setHover(m.p.id)}
-              onMouseLeave={() => setHover((h) => (h === m.p.id ? null : h))}
-              onFocus={() => setHover(m.p.id)}
-              onBlur={() => setHover((h) => (h === m.p.id ? null : h))}
-              className="absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[var(--surface-1)] outline-offset-2 transition-transform hover:scale-125 focus-visible:scale-125"
-              style={{ left: m.x, top: m.y, background: sell ? COLOR.sell : COLOR[m.a?.role ?? "snipe"] }}
-            />
+            <li key={p.id}>
+              {label(a)} · {a ? ROLE_NAME[a.role] : ""} · {p.kind === "sell" ? `vende ${a?.pct ?? ""} % y recibe ${fmtLamports(BigInt(p.lamports), 3)}` : `compra ${fmtLamports(BigInt(p.lamports), 3)}`} · T+{fmtAfter(p.at)} · market cap {mcText(p.mcLamports)}
+            </li>
           );
         })}
-      {hovered && (
-        <div role="tooltip" className="glass pointer-events-none absolute z-10 w-max max-w-[240px] rounded-[var(--radius-md)] px-3 py-2 text-[12px] leading-snug" style={{ left: hovered.x > w - 220 ? hovered.x - 12 : hovered.x + 12, top: Math.max(4, hovered.y - 64), transform: hovered.x > w - 220 ? "translateX(-100%)" : undefined }}>
-          <p className="font-semibold">
-            {label(hovered.a)} <span className="font-normal text-muted">· {hovered.a ? `${ROLE_NAME[hovered.a.role]} ${hovered.a.badge}` : ""}</span>
-          </p>
-          <p className="num" style={{ color: hovered.p.kind === "sell" ? "var(--sell)" : undefined }}>
-            {hovered.p.kind === "sell" ? `Vende ${hovered.a?.pct ?? ""} % · recibe ${fmtLamports(BigInt(hovered.p.lamports), 3)}` : `Compra ${fmtLamports(BigInt(hovered.p.lamports), 3)}`}
-          </p>
-          <p className="num text-muted">
-            T+{fmtAfter(hovered.p.at)} · market cap {mcText(hovered.p.mcLamports)}
-            {hovered.a?.mcUsd ? ` (objetivo ${fmtMc(hovered.a.mcUsd)})` : ""}
-          </p>
-        </div>
-      )}
+      </ul>
     </div>
   );
 }
