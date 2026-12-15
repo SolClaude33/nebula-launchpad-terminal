@@ -21,6 +21,85 @@ test.beforeAll(async () => {
   shared.set({ devL: dev });
 });
 
+test("REQ-LAUNCH-005 · Clonar y Pegar leen el CA con permiso y rellenan los metadatos una sola vez", async ({ page, context }, info) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const a = await loginApi();
+  const imageCid = (await json(a, "POST", "/launches/media", { fileB64: PNG, contentType: "image/png" })).cid;
+  // El clonador puede leer el prevuelo propio sin publicar el token.
+  const { mint } = await json(a, "POST", "/launches/preflight", {
+    draftId: `e2e-clone-${Date.now()}`, name: "Aurora", symbol: "AURA", imageCid,
+    description: "Metadatos de prueba para el lanzamiento en Solana.", links: { x: "", telegram: "", web: "https://aurora.example" },
+    devWalletId: shared.get().devL.id, devBuyLamports: "50000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator",
+  });
+  const requests: unknown[] = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/launches/clone")) requests.push(req.postDataJSON());
+  });
+  await loginUi(page, "/launch/new?new=1");
+  await page.evaluate((ca) => navigator.clipboard.writeText(`  ${ca}\n`), mint);
+  await page.getByRole("button", { name: "Clonar sus metadatos" }).click();
+  const field = page.locator("#clone-mint");
+  await expect(field).toHaveValue(mint);
+  await expect(page.locator("#name")).toHaveValue("Aurora");
+  await expect(page.locator("#symbol")).toHaveValue("AURA");
+  await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeHidden();
+  await expect(page.getByText("Guardado", { exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("metadatos-1920.png") });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBe(720);
+  await page.screenshot({ path: info.outputPath("metadatos-1280.png") });
+  await page.goto("/launch/new?new=1");
+  await step(page, "Metadatos");
+  await expect(field).toHaveValue("");
+  await page.getByRole("button", { name: "Pegar", exact: true }).click();
+  await expect(field).toHaveValue(mint);
+  await expect(page.locator("#name")).toHaveValue("Aurora");
+  expect(requests).toEqual([{ mint }, { mint }]);
+});
+
+test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y enfocado", async ({ page }) => {
+  let requests = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/launches/clone")) requests++;
+  });
+  await loginUi(page, "/launch/new?new=1");
+  await page.evaluate(() => {
+    let reads = 0;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => {
+      document.documentElement.dataset.reads = String(++reads);
+      if (reads === 1) throw new DOMException("Denegado", "NotAllowedError");
+      return "A".repeat(88);
+    } } });
+  });
+  await step(page, "Metadatos");
+  await expect(page.locator("html")).not.toHaveAttribute("data-reads");
+  await step(page, "Cadena");
+  await page.getByRole("button", { name: "Clonar sus metadatos" }).click();
+  const field = page.locator("#clone-mint");
+  const paste = page.getByRole("button", { name: "Pegar", exact: true });
+  await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await paste.click();
+  await expect(page.locator("html")).toHaveAttribute("data-reads", "2");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await field.evaluate((input) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "A".repeat(87));
+    const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+    if (input.dispatchEvent(event)) throw new Error("El pegado nativo no se interceptó");
+  });
+  await expect(field).toHaveValue("");
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await paste.click();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await expect(field).toHaveAttribute("aria-invalid", "false");
+  expect(requests).toBe(0);
+});
+
 test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el motivo; volver a subir lo habilita", async ({ page }) => {
   await loginUi(page, "/launch/new?new=1");
   await step(page, "Metadatos"); // el asistente abre en «Cadena»
