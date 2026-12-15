@@ -167,6 +167,23 @@ Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test
 - **Una sola instancia:** las reservas en memoria y la generación suponen un único proceso del servidor. Con SQLite ya es así: en Railway, una réplica.
 - **Diagnóstico:** solo lleva direcciones del admin, y el log del servidor ya no incluye el símbolo de los prevuelos.
 
+## Revisión de Codex, ronda 2 (2026-12-15)
+
+2 bloqueantes nuevos y varios arreglos de la ronda 1 cerrados a medias. Tests en `test/review-r2.test.ts`; cada uno se comprobó quitando su arreglo y viéndolo fallar.
+- **La generación se toma al autorizar, no al enviar.** La captura quien autoriza el trabajo (`execute`, `resume`, el alta de una orden, cada disparo del programador, las rutas) y la pasa hasta el envío: `gen` es obligatorio en `send` y `sendBundle`. Desactivar y reactivar una cuenta mientras se arma una compra o una creación ya no deja salir nada.
+- **Programados:** el programador fotografía cada lanzamiento vencido (hora, huella, generación) antes de cualquier espera, y lo dispara por orden de hora. Uno en pausa solo sale si el operador lo confirma. Reanudar uno vencido con otro lanzamiento en curso responde 429 y lo deja en pausa. La comprobación previa recibe una guarda que se mira justo antes de guardar su resultado.
+- **Ids de lanzamiento, orden y tarea, exclusivos entre sí** (también dentro de una cuenta): la lista de pausas, su botón y su acuse pueden seguir yendo por id. Una migración reserva además los ids de tareas ya borradas que dejaron órdenes hijas. Consultar el vanity de un id libre ya no lo reserva.
+- **Otros:**
+  - El alta de una automatización reserva, valida e inserta en una sola transacción: un 400 no gasta el id.
+  - La cola de la tabla de direcciones es del proceso, no de cada cadena, para que un cambio de RPC no cree una segunda.
+  - El vanity no liga un mint si la búsqueda se canceló o la cuenta cambió mientras se miraba la cadena.
+  - Cambiar la contraseña comprueba la generación del principio.
+  - Una tx que no llegó a salir porque la cuenta se desactivó (sin Jito) queda EXPIRED con su motivo, en vez de «pendiente».
+  - Un envío pendiente dice ya la causa real (timeout, corte…).
+  - El diagnóstico ya no exporta el log técnico, que es de todas las cuentas.
+  - El bundle fija la priority fee junto con la propina.
+- **Sin test automático:** la cola única de la tabla de direcciones y la priority fee del bundle. Los dos son arreglos de una línea, revisados a mano.
+
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
 - Ver la private key sin reconfirmar: quien robe una sesión abierta puede llevarse las claves de ese usuario.
