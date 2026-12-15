@@ -70,7 +70,7 @@ export class Drafts {
 
   /** Descartar: se borra el borrador (un lanzamiento ya hecho no se toca: su configuración vive en `launch`). */
   remove(userId: string, id: string) {
-    this.db().prepare("DELETE FROM launch_draft WHERE id = ? AND user_id = ?").run(DraftId.parse(id), userId);
+    if (!this.db().prepare("DELETE FROM launch_draft WHERE id = ? AND user_id = ?").run(DraftId.parse(id), userId).changes) throw notFound("Borrador no encontrado.");
     return { ok: true };
   }
 

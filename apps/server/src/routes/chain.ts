@@ -6,7 +6,7 @@ import { VaultError } from "../signer";
 import { bundleTransport } from "../chain/jito";
 import { solToLamports } from "../chain/types";
 import { storedSettings } from "../settings";
-import { uid } from "../owner";
+import { ownedWallets, uid } from "../owner";
 
 export const chainRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
@@ -37,11 +37,8 @@ export const chainRoutes =
       const chain = ctx.chain.get();
       if (!chain.reader.airdrop) throw Object.assign(new Error("Este RPC no admite airdrop."), { statusCode: 409 });
       const me = uid(req);
-      const get = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND user_id = ?");
       const done: string[] = [];
-      for (const id of walletIds) {
-        const w = get.get(id, me) as { address: string; label: string } | undefined;
-        if (!w) continue;
+      for (const w of ownedWallets(ctx.db(), me, walletIds)) {
         await chain.reader.airdrop(w.address, solToLamports(sol));
         done.push(w.label);
       }

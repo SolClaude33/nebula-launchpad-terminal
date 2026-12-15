@@ -2,6 +2,7 @@
 // pool) y el precio SOL/USD de Pyth, con caché de 20 s y como mucho 3 lecturas a la vez: NO se arranca el
 // indexer del Live por cada token, para no gastar el cupo del RPC (Helius Free: 8 peticiones/s).
 import type { DB } from "./db";
+import { notFound } from "./owner";
 import { logActivity } from "./db";
 import type { ChainManager } from "./chain-manager";
 
@@ -106,7 +107,8 @@ export class Tracker {
   remove(userId: string, mint: string) {
     const db = this.db();
     const r = db.prepare("DELETE FROM tracked WHERE user_id = ? AND mint = ?").run(userId, mint);
-    if (r.changes) logActivity(db, userId, "tracker.remove", `Token quitado del tracker · ${mint}`);
-    return { removed: r.changes > 0 };
+    if (!r.changes) throw notFound("Ese token no está en el tracker.");
+    logActivity(db, userId, "tracker.remove", `Token quitado del tracker · ${mint}`);
+    return { removed: true };
   }
 }

@@ -5,6 +5,7 @@ import { ChangeOwnPasswordBody, LoginBody, publicOrigin, SESSION_COOKIE, type Se
 import type { Ctx } from "../app";
 import { SESSION_TTL_MS } from "../auth";
 import { clearPaused, pausedList } from "../tasks";
+import { notFound } from "../owner";
 
 /** Solo Next en loopback, tras el borde HTTPS de Railway, entrega una IP única y validada. */
 export function clientIp(req: FastifyRequest) {
@@ -61,6 +62,11 @@ export const authRoutes =
     /** Tras un reinicio: el usuario confirma qué reanudar. Aquí solo se descarta la lista; reanudar va por cada motor. */
     app.post("/paused/ack", async (req) => {
       const { ids } = z.object({ ids: z.array(z.string()).optional() }).parse(req.body ?? {});
+      // un id que no está en la lista propia (ajeno o ya descartado): 404, sin tocar nada
+      if (ids?.length) {
+        const mine = new Set(pausedList(ctx.db(), req.user!.id).map((p) => p.id));
+        if (ids.some((id) => !mine.has(id))) throw notFound("No está en la lista de pausas.");
+      }
       clearPaused(ctx.db(), req.user!.id, ids);
       return status(req);
     });

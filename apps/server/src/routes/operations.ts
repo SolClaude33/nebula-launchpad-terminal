@@ -55,7 +55,7 @@ export const operationRoutes =
     });
     app.delete("/address-book/:address", async (req) => {
       const { address } = z.object({ address: z.string() }).parse(req.params);
-      ctx.db().prepare("DELETE FROM address_book WHERE user_id = ? AND address = ?").run(uid(req), address);
+      if (!ctx.db().prepare("DELETE FROM address_book WHERE user_id = ? AND address = ?").run(uid(req), address).changes) throw notFound("Dirección no encontrada.");
       return { ok: true };
     });
   };

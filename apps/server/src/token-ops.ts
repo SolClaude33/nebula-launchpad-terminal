@@ -13,7 +13,7 @@ import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import type { Live } from "./live";
 import { isOnCurve, isValidAddress } from "./chain/transfers";
-import { ownedWallets } from "./owner";
+import { notFound, ownedWallets } from "./owner";
 
 const Amount = { pct: z.number().gt(0).max(100).optional(), tokensEach: z.string().regex(/^\d+$/).optional() };
 const Base = z.object({ id: z.string().uuid(), mint: z.string().refine(isValidAddress, "Token no válido"), walletIds: z.array(z.string()).min(1).max(50), ...Amount });
@@ -60,6 +60,7 @@ export class TokenOps {
 
   private async plan(userId: string, kind: "send" | "burn", input: SendInput | BurnInput) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
+    if (this.db().prepare("SELECT 1 FROM tx WHERE (idempotency_key LIKE ? OR idempotency_key LIKE ?) AND user_id <> ? LIMIT 1").get(`tsend:${input.id}:%`, `burn:${input.id}:%`, userId)) throw notFound("Operación no encontrada.");
     const chain = this.chain.get();
     const ws = this.wallets(userId, input.walletIds);
     const to = kind === "send" ? (input as SendInput).to : null;

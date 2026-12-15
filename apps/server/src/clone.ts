@@ -168,8 +168,8 @@ export class Cloner {
   private async base(mint: string, userId?: string): Promise<{ own: boolean; base: { name: string; symbol: string; uri: string } | null }> {
     const own = (userId
       ? this.db().prepare("SELECT config FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId)
-      : // owner: datos públicos del token (ver arriba); no se devuelve de quién es
-        this.db().prepare("SELECT config FROM launch WHERE mint = ? LIMIT 1").get(mint)) as { config: string } | undefined;
+      : // owner: solo lanzamientos ya publicados en la cadena (datos públicos); no se devuelve de quién es
+        this.db().prepare("SELECT config FROM launch WHERE mint = ? AND status IN ('CREATED','BUYING','DONE') LIMIT 1").get(mint)) as { config: string } | undefined;
     if (own) {
       const c = JSON.parse(own.config) as { name: string; symbol: string; uri: string };
       return { own: true, base: { name: c.name, symbol: c.symbol, uri: c.uri } };
@@ -186,7 +186,12 @@ export class Cloner {
    * queda en disco (la foto de un token no cambia) y no se vuelve a pedir fuera; si falla, no se reintenta hasta
    * pasado un minuto. Sin imagen o sin poder leerla: `null`.
    */
-  image(mint: string): Promise<TokenImage | null> {
+  image(mint: string, userId?: string): Promise<TokenImage | null> {
+    // Un lanzamiento propio que aún no está en la cadena (prevuelo): se lee para su dueño sin pasar por la caché,
+    // que es compartida entre cuentas
+    if (userId && this.db().prepare("SELECT 1 FROM launch WHERE mint = ? AND user_id = ? AND status NOT IN ('CREATED','BUYING','DONE')").get(mint, userId)) {
+      return this.slot(() => this.fetchImage(mint, userId)).catch(() => null);
+    }
     const hit = this.images.get(mint);
     if (hit) return hit.value;
     const value = (async () => this.fromDisk(mint) ?? (await this.slot(() => this.fetchImage(mint))))().catch(() => null);
@@ -241,8 +246,8 @@ export class Cloner {
     }
   }
 
-  private async fetchImage(mint: string): Promise<TokenImage | null> {
-    const { base } = await this.base(mint);
+  private async fetchImage(mint: string, userId?: string): Promise<TokenImage | null> {
+    const { base } = await this.base(mint, userId);
     if (!base?.uri) return null;
     const meta = JSON.parse((await this.resolve(base.uri, JSON_MAX)).bytes.toString("utf8")) as Record<string, unknown>;
     const img = clip(meta.image, 400);
@@ -251,7 +256,8 @@ export class Cloner {
     const type = sniff(got.bytes);
     if (!type || !IMAGE_TYPES.includes(type)) return null;
     const found = { bytes: got.bytes, contentType: type };
-    this.toDisk(mint, found);
+    // la de un prevuelo (con `userId`) no se guarda: el disco es la caché compartida
+    if (!userId) this.toDisk(mint, found);
     return found;
   }
 

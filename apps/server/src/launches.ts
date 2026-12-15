@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { Profile } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet, kvSet, logActivity } from "./db";
-import { notFound, ownAddresses } from "./owner";
+import { notFound, ownAddresses, ownedWallet } from "./owner";
 import { addPaused, clearPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
@@ -326,6 +326,7 @@ export class Launches {
   /** El operador cancela las ventas programadas que aún no han salido (todas o la de una wallet). */
   cancelSells(userId: string, id: string, walletId?: string) {
     this.mine(userId, id);
+    if (walletId) ownedWallet(this.db(), userId, walletId);
     const db = this.db();
     const why = "Cancelada por el operador.";
     const n = walletId
@@ -569,8 +570,10 @@ export class Launches {
   }
   /** Una wallet del plan: tiene que ser del dueño del lanzamiento y no estar archivada. */
   private wallet(owner: string, id: string) {
-    const w = this.db().prepare("SELECT id, label, address, kind FROM wallet WHERE id = ? AND user_id = ? AND archived = 0").get(id, owner) as { id: string; label: string; address: string; kind: string } | undefined;
-    if (!w) throw Object.assign(new Error("Una wallet del plan no existe o está archivada."), { statusCode: 400 });
+    const w = this.db().prepare("SELECT id, label, address, kind, archived FROM wallet WHERE id = ? AND user_id = ?").get(id, owner) as { id: string; label: string; address: string; kind: string; archived: number } | undefined;
+    // ajena o inexistente: 404 genérico; propia pero archivada: 400 con el motivo
+    if (!w) throw notFound("Wallet no encontrada.");
+    if (w.archived) throw Object.assign(new Error(`${w.label} está archivada.`), { statusCode: 400 });
     return w;
   }
 
