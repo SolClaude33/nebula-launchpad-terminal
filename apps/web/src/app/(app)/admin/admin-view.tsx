@@ -13,7 +13,11 @@ import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import { ConfirmDialog, Modal } from "@/components/wallets/dialogs";
 
-const when = (t: number | null) => (t ? new Date(t).toLocaleString("es-ES", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Nunca");
+const full = (t: number | null) => (t ? new Date(t).toLocaleString("es-ES", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Nunca");
+/** Fecha corta (sin año si es el actual); la completa va en el tooltip. */
+const when = (t: number | null) => (t ? new Date(t).toLocaleString("es-ES", { day: "2-digit", month: "short", ...(new Date(t).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}), hour: "2-digit", minute: "2-digit" }) : "Nunca");
+/** Por debajo de 90rem los botones de cada cuenta van solo con icono (llevan su nombre accesible y tooltip). */
+const ACT_LABEL = "max-[90rem]:sr-only";
 
 type Pending = { kind: "reset" | "disable" | "enable" | "role"; user: AdminUser };
 
@@ -178,18 +182,18 @@ function UsersSection({ users, meId, onAction }: { users: AdminUser[] | null; me
         </div>
       ) : (
         <div className="relative overflow-x-auto">
-          <table className="w-full min-w-[980px] text-[12.5px]">
+          <table className="w-full min-w-[940px] text-[12.5px] [&_th]:whitespace-nowrap">
             <thead>
               <tr className="border-y border-line text-left text-[11.5px] text-muted">
                 <th scope="col" className="px-4 py-2 font-medium">Usuario</th>
-                <th scope="col" className="px-2 py-2 font-medium">Alta</th>
-                <th scope="col" className="px-2 py-2 font-medium">Último acceso</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">Sesiones</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">Wallets</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">Lanzamientos</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">Órdenes</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">Automatizaciones</th>
-                <th scope="col" className="px-2 py-2 text-right font-medium">En marcha</th>
+                <th scope="col" className="px-1.5 py-2 font-medium">Alta</th>
+                <th scope="col" className="px-1.5 py-2 font-medium">Último acceso</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">Sesiones</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">Wallets</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">Lanzamientos</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">Órdenes</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">Automatizaciones</th>
+                <th scope="col" className="px-1.5 py-2 text-right font-medium">En marcha</th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">Acciones</th>
               </tr>
             </thead>
@@ -199,7 +203,7 @@ function UsersSection({ users, meId, onAction }: { users: AdminUser[] | null; me
                 return (
                   <tr key={u.id} className={u.disabled ? "text-muted" : ""}>
                     <th scope="row" className="px-4 py-2.5 text-left font-normal">
-                      <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="flex items-center gap-1.5 whitespace-nowrap">
                         <span className="font-medium text-fg">{u.username}</span>
                         {self && <span className="chip h-5 px-1.5 text-[10.5px]">tú</span>}
                         {u.role === "admin" && <span className="chip chip-violet h-5 px-1.5 text-[10.5px]">admin</span>}
@@ -207,39 +211,43 @@ function UsersSection({ users, meId, onAction }: { users: AdminUser[] | null; me
                         {!u.disabled && u.mustChangePassword && <span className="chip chip-warn h-5 px-1.5 text-[10.5px]">contraseña temporal</span>}
                       </span>
                     </th>
-                    <td className="num px-2 py-2.5 text-[11.5px] text-muted">{when(u.createdAt)}</td>
-                    <td className="num px-2 py-2.5 text-[11.5px] text-muted">{when(u.lastLoginAt)}</td>
-                    <td className="num px-2 py-2.5 text-right">{u.sessions}</td>
-                    <td className="num px-2 py-2.5 text-right">{u.wallets}</td>
-                    <td className="num px-2 py-2.5 text-right">{u.launches}</td>
-                    <td className="num px-2 py-2.5 text-right">{u.orders}</td>
-                    <td className="num px-2 py-2.5 text-right">{u.automations}</td>
-                    <td className={`num px-2 py-2.5 text-right ${u.running ? "text-buy" : ""}`}>{u.running}</td>
+                    <td className="num px-1.5 py-2.5 text-[11.5px] whitespace-nowrap text-muted" title={full(u.createdAt)}>
+                      {when(u.createdAt)}
+                    </td>
+                    <td className="num px-1.5 py-2.5 text-[11.5px] whitespace-nowrap text-muted" title={full(u.lastLoginAt)}>
+                      {when(u.lastLoginAt)}
+                    </td>
+                    <td className="num px-1.5 py-2.5 text-right">{u.sessions}</td>
+                    <td className="num px-1.5 py-2.5 text-right">{u.wallets}</td>
+                    <td className="num px-1.5 py-2.5 text-right">{u.launches}</td>
+                    <td className="num px-1.5 py-2.5 text-right">{u.orders}</td>
+                    <td className="num px-1.5 py-2.5 text-right">{u.automations}</td>
+                    <td className={`num px-1.5 py-2.5 text-right ${u.running ? "text-buy" : ""}`}>{u.running}</td>
                     <td className="px-4 py-2">
                       {self ? (
-                        <p className="text-right text-[11.5px] text-faint">
-                          Tu contraseña, en{" "}
-                          <Link href="/account/password" className="text-accent underline underline-offset-2">
+                        <p className="text-right text-[11.5px] whitespace-nowrap">
+                          <Link href="/account/password" title="Tu contraseña se cambia en Mi cuenta, con la actual" className="text-accent underline underline-offset-2">
                             Mi cuenta
                           </Link>
                         </p>
                       ) : (
                         <div className="flex justify-end gap-1">
-                          <button onClick={() => onAction({ kind: "reset", user: u })} className="btn h-7 gap-1 px-2.5 text-[11.5px]" aria-label={`Restablecer la contraseña de ${u.username}`}>
+                          <button onClick={() => onAction({ kind: "reset", user: u })} className="btn h-7 gap-1 px-2.5 text-[11.5px] max-[90rem]:w-7 max-[90rem]:px-0" aria-label={`Restablecer la contraseña de ${u.username}`} title="Restablecer la contraseña">
                             <KeyRound className="size-3.5" aria-hidden />
-                            Contraseña
+                            <span className={ACT_LABEL}>Contraseña</span>
                           </button>
-                          <button onClick={() => onAction({ kind: "role", user: u })} className="btn h-7 gap-1 px-2.5 text-[11.5px]" aria-label={u.role === "admin" ? `Quitar el rol de admin a ${u.username}` : `Hacer admin a ${u.username}`}>
+                          <button onClick={() => onAction({ kind: "role", user: u })} className="btn h-7 gap-1 px-2.5 text-[11.5px] max-[90rem]:w-7 max-[90rem]:px-0" aria-label={u.role === "admin" ? `Quitar el rol de admin a ${u.username}` : `Hacer admin a ${u.username}`} title={u.role === "admin" ? "Quitar admin" : "Hacer admin"}>
                             {u.role === "admin" ? <ShieldOff className="size-3.5" aria-hidden /> : <ShieldCheck className="size-3.5" aria-hidden />}
-                            {u.role === "admin" ? "Quitar admin" : "Hacer admin"}
+                            <span className={ACT_LABEL}>{u.role === "admin" ? "Quitar admin" : "Hacer admin"}</span>
                           </button>
                           <button
                             onClick={() => onAction({ kind: u.disabled ? "enable" : "disable", user: u })}
-                            className={`btn h-7 gap-1 px-2.5 text-[11.5px] ${u.disabled ? "" : "btn-sell"}`}
+                            className={`btn h-7 gap-1 px-2.5 text-[11.5px] max-[90rem]:w-7 max-[90rem]:px-0 ${u.disabled ? "" : "btn-sell"}`}
                             aria-label={u.disabled ? `Reactivar la cuenta ${u.username}` : `Desactivar la cuenta ${u.username}`}
+                            title={u.disabled ? "Reactivar" : "Desactivar"}
                           >
                             <Power className="size-3.5" aria-hidden />
-                            {u.disabled ? "Reactivar" : "Desactivar"}
+                            <span className={ACT_LABEL}>{u.disabled ? "Reactivar" : "Desactivar"}</span>
                           </button>
                         </div>
                       )}
@@ -323,11 +331,11 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
           <p id="new-role-l" className="mb-1.5 text-[12.5px] font-medium">
             Rol
           </p>
-          <div role="radiogroup" aria-labelledby="new-role-l" className="seg">
-            <button type="button" role="radio" aria-checked={role === "user"} onClick={() => setRole("user")}>
+          <div role="radiogroup" aria-labelledby="new-role-l" className="seg h-8">
+            <button type="button" role="radio" aria-checked={role === "user"} onClick={() => setRole("user")} className="px-3 text-[12.5px]">
               Usuario
             </button>
-            <button type="button" role="radio" aria-checked={role === "admin"} onClick={() => setRole("admin")}>
+            <button type="button" role="radio" aria-checked={role === "admin"} onClick={() => setRole("admin")} className="px-3 text-[12.5px]">
               Admin
             </button>
           </div>
@@ -420,9 +428,9 @@ function AuditSection({ audit }: { audit: AuditEntry[] | null }) {
           </h2>
           <p className="mt-0.5 text-[12px] text-muted">Accesos, altas, cambios de cuentas y de ajustes globales. Las últimas 200 entradas. Nunca lleva contraseñas ni datos de wallets.</p>
         </div>
-        <div role="tablist" aria-label="Filtrar el registro" className="seg">
+        <div role="tablist" aria-label="Filtrar el registro" className="seg h-8">
           {FILTERS.map(([k, l]) => (
-            <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}>
+            <button key={k} role="tab" aria-selected={filter === k} onClick={() => setFilter(k)} className="px-3 text-[12.5px]">
               {l}
             </button>
           ))}

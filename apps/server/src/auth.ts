@@ -40,6 +40,7 @@ const toUser = (r: UserRow): SessionUser => ({ id: r.id, username: r.username, r
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 /** Contraseña temporal del panel de admin: 20 caracteres aleatorios (120 bits). Se muestra una sola vez. */
 export const tempPassword = () => randomBytes(15).toString("base64url");
+const roleName = (r: UserRole) => (r === "admin" ? "admin" : "usuario");
 
 export type AuthOpts = {
   /** "fast" solo en el perfil de pruebas: Argon2id con el coste mínimo para que los tests no tarden minutos. */
@@ -134,7 +135,7 @@ export class Auth {
       if (String((e as Error).message).includes("UNIQUE")) throw new AuthError("USERNAME_TAKEN", "Ese usuario ya existe.");
       throw e;
     }
-    audit(this.db, actorId, "user.create", `Cuenta ${username} (${input.role})`);
+    audit(this.db, actorId, "user.create", `Cuenta ${username} (${roleName(input.role)})`);
     return this.user(id)!;
   }
 
@@ -309,7 +310,7 @@ export class Auth {
       }
       this.db.prepare("UPDATE app_user SET role = ?, updated_at = ? WHERE id = ?").run(role, this.now(), userId);
     })();
-    audit(this.db, actorId, "user.role", `Cuenta ${row.username}: rol ${row.role} → ${role}`);
+    audit(this.db, actorId, "user.role", `Cuenta ${row.username}: rol ${roleName(row.role)} → ${roleName(role)}`);
     return this.user(userId)!;
   }
 
