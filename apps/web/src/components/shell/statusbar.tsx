@@ -8,6 +8,7 @@ import { Moon, Sun } from "lucide-react";
 import { lamToSol, useLive } from "@/lib/live";
 import { useSession } from "@/lib/session";
 import { useChain, useChainStatusPolling } from "@/lib/chain";
+import { SolanaGlyph } from "@/components/shell/topbar";
 import { storedTheme, useTheme } from "@/lib/theme";
 
 export function StatusBar() {
@@ -85,6 +86,7 @@ function SolPrice() {
   if (!p) return null;
   return (
     <span title={`Pyth SOL/USD · publicado ${new Date(p.publishedAt).toLocaleString("es-ES")}`}>
+      <SolanaGlyph className="size-3" />
       SOL <span className="num text-fg">${p.usd.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
     </span>
   );
