@@ -374,7 +374,9 @@ export class SolanaSender implements TxSender {
         }
         // Estado desconocido: queda en SENT y se informa como pendiente (la conciliación lo resolverá). El motivo
         // real (timeout, corte, cuenta desactivada…) va en el mensaje, que acaba en el log de la orden o del lanzamiento.
-        return { status: "pending", message: `Confirmación pendiente: no se sabe aún si la transacción aterrizó (${c.code}: ${c.message.replace(/\.$/, "")}).`, signature: built.signature };
+        // (sin texto crudo del error: podría llevar la URL del RPC con su clave)
+        const why = c.code === "SIMULATION_FAILED" ? (e instanceof Error ? e.name : "error desconocido") : `${c.code}: ${c.message.replace(/\.$/, "")}`;
+        return { status: "pending", message: `Confirmación pendiente: no se sabe aún si la transacción aterrizó (${why}).`, signature: built.signature };
       }
     }
     return { status: "failed", code: "BLOCKHASH_EXPIRED", message: "El blockhash caducó dos veces seguidas." };

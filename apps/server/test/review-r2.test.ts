@@ -117,6 +117,44 @@ describe("B3 · generación del trabajo autorizado, no la del envío", () => {
   });
 });
 
+describe("B3 · el alta de una orden tras mirar la cadena", () => {
+  it("orden manual: desactivar y reactivar mientras se mira el token da 403 y no crea la orden", async () => {
+    const { ctx, a, b } = await accounts();
+    const m = await market(a);
+    const bId = await uidOf(b);
+    const holderB = (await post(b, "/wallets", { count: 1, role: "holder" })).created[0] as string;
+    await post(b, "/dev/airdrop", { walletIds: [holderB], sol: 1 });
+    const g = gate(ctx.chain.get().adapter, "tokenInfo");
+    const order = { ...buy(m.mint, holderB), source: "ticket" };
+    const p = b("POST", "/api/trade", order);
+    await g.entered;
+    flip(ctx, bId);
+    g.release();
+    const r = await p;
+    expect(r.status).toBe(403);
+    expect(r.json.code).toBe("ACCOUNT_DISABLED");
+    expect(ctx.db().prepare("SELECT 1 FROM trade_order WHERE id = ?").get(order.id)).toBeUndefined();
+  });
+
+  it("automatización: si la paran mientras su orden hija mira el token, la hija no se crea", async () => {
+    const { ctx, a } = await accounts();
+    const m = await market(a);
+    // solo la llamada que hace el alta de la orden (no las del mercado ni las del indexer)
+    const g = gate(ctx.chain.get().adapter, "tokenInfo", () => /Trading\.create/.test(new Error().stack ?? ""));
+    const id = randomUUID();
+    const config = { type: "dca", side: "buy", mint: m.mint, walletIds: [m.holder.id], amount: { kind: "fixed", each: "10000000" }, intervalSec: 60, startDelaySec: 0, end: { kind: "amount", totalAmount: "30000000" } };
+    expect((await a("POST", "/api/automations", { id, label: "DCA", config, start: true })).status).toBe(200);
+    ctx.automations.tick();
+    await g.entered;
+    const stop = a("POST", `/api/automations/${id}/stop`);
+    await new Promise((r) => setTimeout(r, 20));
+    g.release();
+    await stop;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ctx.db().prepare("SELECT COUNT(*) AS n FROM trade_order WHERE json_extract(config, '$.taskId') = ?").get(id)).toEqual({ n: 0 });
+  });
+});
+
 describe("B4 · lanzamientos", () => {
   it("«Lanzar»: desactivar y reactivar mientras arma la creación (tras la comprobación) no lanza", async () => {
     const { ctx, b } = await accounts();
@@ -306,6 +344,21 @@ describe("I6 · I8 · I9 · M2 y otros", () => {
     const body = (includeDev: boolean) => ({ id, label: "Con dev", config: { type: "dca", side: "buy", mint: m.mint, walletIds: [m.dev.id], includeDev, amount: { kind: "fixed", each: "10000000" }, intervalSec: 60, startDelaySec: 600, end: { kind: "amount", totalAmount: "30000000" } } });
     expect((await a("POST", "/api/automations", body(false))).status).toBe(400);
     expect((await a("POST", "/api/automations", body(true))).status).toBe(200);
+  });
+});
+
+describe("I7 · diagnóstico del admin", () => {
+  it("no lleva nada del prevuelo de otra cuenta (ni su borrador ni su símbolo)", async () => {
+    const { a, b } = await accounts();
+    const cfg = { ...(await config(b, await portfolio(b, "B"), "Ajeno")), symbol: "ZQXB" };
+    expect((await b("POST", "/api/launches/preflight", cfg)).status).toBe(200);
+    // el log técnico se escribe a disco de forma asíncrona: se le da tiempo a que lleve la línea del prevuelo
+    await new Promise((r) => setTimeout(r, 300));
+    const r = await a("GET", "/api/diagnostics");
+    expect(r.status).toBe(200);
+    const text = r.raw.toString();
+    expect(text).not.toContain(cfg.draftId);
+    expect(text).not.toContain("ZQXB");
   });
 });
 

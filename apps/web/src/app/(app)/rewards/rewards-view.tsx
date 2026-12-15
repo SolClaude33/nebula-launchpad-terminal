@@ -145,7 +145,7 @@ export function RewardsView() {
           ) : (
             <p className="flex-1 text-muted">
               {unfunded === 1 ? "Una wallet no tiene" : `${unfunded} wallets no tienen`} SOL para la fee de red.{" "}
-              <Link href="/funder" className="text-accent-b hover:underline">
+              <Link href="/funder" className="text-accent-b underline underline-offset-2">
                 Crea un funder
               </Link>{" "}
               para recargarlas al reclamar.
@@ -161,7 +161,7 @@ export function RewardsView() {
       ) : scan && scan.items.length === 0 ? (
         <div className="panel mt-4 p-6 text-center text-[13px] text-muted">
           Ninguna wallet propia tiene comisiones ni ha lanzado tokens todavía.{" "}
-          <Link href="/launch/new" className="text-accent-b hover:underline">
+          <Link href="/launch/new" className="text-accent-b underline underline-offset-2">
             Lanzar un token
           </Link>
         </div>

@@ -1015,7 +1015,7 @@ export class Launches {
     // Los que llegan tarde (más de SCHEDULE_GRACE_MS) nunca se lanzan solos, esté la bóveda como esté
     const late = this.pauseScheduled("late");
     // owner: recorrido global del programador; cada disparo usa el dueño de su fila
-    const due = this.db().prepare("SELECT id, user_id, scheduled_at, preflight_fp FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' AND scheduled_at <= ? ORDER BY scheduled_at, id").all(this.clock()) as { id: string; user_id: string; scheduled_at: number; preflight_fp: string | null }[];
+    const due = this.db().prepare("SELECT id, user_id, scheduled_at, preflight_fp FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' AND scheduled_at <= ? ORDER BY scheduled_at, rowid").all(this.clock()) as { id: string; user_id: string; scheduled_at: number; preflight_fp: string | null }[];
     if (!due.length) return late;
     if (!this.vault.isUnlocked()) return this.pauseScheduled("due-locked");
     // la foto de cada uno, ANTES de cualquier espera: un disparo solo sigue si su fila y su cuenta no cambiaron
