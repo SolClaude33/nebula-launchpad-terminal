@@ -385,32 +385,60 @@ function JitoSection({ s, save, profile, admin }: { s: SettingsDto; save: (p: Pa
   };
   const dirty = (admin && (f.on !== s.jitoEnabled || f.ep !== (s.jitoEndpoint || JITO_DEFAULT_ENDPOINT))) || tip !== s.jitoTipSol || btip !== (s.jitoBundleTipSol ?? 0);
   const high = f.on && tip > 0.01;
+  const chip = <span className={`chip h-6 text-[11px] ${s.jitoEnabled ? "border-buy/25 text-buy" : ""}`}>{s.jitoEnabled ? (profile === "test" ? "activo · simulado" : "activo") : "desactivado"}</span>;
+  const saveTips = (
+    <SaveBtn
+      busy={busy}
+      disabled={!dirty || Object.values(errs).some(Boolean)}
+      onClick={async () => {
+        setBusy(true);
+        await save({ ...(admin ? { jitoEnabled: f.on, jitoEndpoint: f.ep } : {}), jitoTipSol: tip, jitoBundleTipSol: btip }, "Jito");
+        await useChain.getState().refreshStatus();
+        setBusy(false);
+      }}
+    />
+  );
+  // Cuenta normal: Jito (activado y Block Engine) lo decide el admin; aquí solo sus dos propinas
+  if (!admin)
+    return (
+      <Section id="jito" kicker="Envíos" title="Jito · tu propina" aside={chip}>
+        <p className="mb-3.5 max-w-[680px] text-[12.5px] text-muted">
+          {s.jitoEnabled
+            ? "Jito está activado para todas las cuentas. Cada compra, venta y creación tuya lleva esta propina dentro de la misma transacción y solo se paga si la operación entra. La del bundle de lanzamiento va en su última compra y solo se cobra si el bundle aterriza; 0 = la misma que la general."
+            : "El administrador no tiene Jito activado: tus envíos salen solo por el RPC y no llevan propina. Puedes dejarla preparada para cuando lo active."}
+        </p>
+        <div className="grid grid-cols-2 gap-4">
+          <Field id="jito-tip" label="Propina (SOL por transacción)" error={errs.tip} hint={high ? "Más de 0,01 SOL por transacción: revisa que sea lo que quieres." : "Se suma en cada vista previa, en el dry-run y en el P&L."}>
+            <input id="jito-tip" inputMode="decimal" value={f.tip} onChange={(e) => setF({ ...f, tip: e.target.value })} className="field num h-9" aria-invalid={!!errs.tip} />
+          </Field>
+          <Field id="jito-btip" label="Propina del bundle de lanzamiento (SOL)" error={errs.btip} hint={f.on && btip > 0.01 ? "Más de 0,01 SOL: solo se cobra si el bundle aterriza." : "Se ve en el resumen de costes y en el dry-run."}>
+            <input id="jito-btip" inputMode="decimal" value={f.btip} onChange={(e) => setF({ ...f, btip: e.target.value })} className="field num h-9" aria-invalid={!!errs.btip} />
+          </Field>
+        </div>
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <p className="text-[11.5px] text-faint">Se aplica desde tu siguiente envío. Un lanzamiento ya simulado pide repetir el dry-run si cambia la propina.</p>
+          {saveTips}
+        </div>
+      </Section>
+    );
   return (
     <Section
       id="jito"
       kicker="Envíos"
       title="Jito · vía de envío y propina"
-      aside={<span className={`chip h-6 text-[11px] ${s.jitoEnabled ? "border-buy/25 text-buy" : ""}`}>{s.jitoEnabled ? (profile === "test" ? "activo · simulado" : "activo") : "desactivado"}</span>}
+      aside={chip}
     >
       <p className="mb-3.5 max-w-[680px] text-[12.5px] text-muted">
         Con Jito, cada compra, venta y creación lleva una propina dentro de la misma transacción (si la operación falla, no se paga) y la transacción sale a la vez por el RPC y por el Block Engine de Jito. Ayuda a que entre antes en los slots de validadores con Jito. Como también sale por el RPC, la protección frente a sándwiches es parcial. El bundle de lanzamiento (si lo usas en el asistente) sale solo por el Block Engine, todo o nada.
       </p>
-      {admin ? (
-        <label htmlFor="jito-on" className="mb-3.5 flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
-          <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent-a)]" />
-          Enviar por Jito (para todas las cuentas)
-        </label>
-      ) : (
-        <p className="mb-3.5 text-[12.5px] text-muted">{s.jitoEnabled ? "El administrador tiene Jito activado. La propina la eliges tú." : "El administrador no tiene Jito activado: tus envíos salen solo por el RPC."}</p>
-      )}
+      <label htmlFor="jito-on" className="mb-3.5 flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
+        <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent-a)]" />
+        Enviar por Jito (para todas las cuentas; la propina es de cada una)
+      </label>
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">
-        {admin ? (
-          <Field id="jito-ep" label="Block Engine" error={errs.ep} hint="El global reparte por región. También sirven los regionales (amsterdam., frankfurt., ny., tokyo.…).">
-            <input id="jito-ep" value={f.ep} onChange={(e) => setF({ ...f, ep: e.target.value.trim() })} spellCheck={false} disabled={!f.on} className="field num h-9 text-[12.5px] disabled:opacity-60" aria-invalid={!!errs.ep} />
-          </Field>
-        ) : (
-          <div />
-        )}
+        <Field id="jito-ep" label="Block Engine" error={errs.ep} hint="El global reparte por región. También sirven los regionales (amsterdam., frankfurt., ny., tokyo.…).">
+          <input id="jito-ep" value={f.ep} onChange={(e) => setF({ ...f, ep: e.target.value.trim() })} spellCheck={false} disabled={!f.on} className="field num h-9 text-[12.5px] disabled:opacity-60" aria-invalid={!!errs.ep} />
+        </Field>
         <Field id="jito-tip" label="Propina (SOL por transacción)" error={errs.tip} hint={high ? "Más de 0,01 SOL por transacción: revisa que sea lo que quieres." : "Se suma en cada vista previa, en el dry-run y en el P&L."}>
           <input id="jito-tip" inputMode="decimal" value={f.tip} onChange={(e) => setF({ ...f, tip: e.target.value })} disabled={!f.on} className="field num h-9 disabled:opacity-60" aria-invalid={!!errs.tip} />
         </Field>
@@ -430,16 +458,7 @@ function JitoSection({ s, save, profile, admin }: { s: SettingsDto; save: (p: Pa
       )}
       <div className="mt-4 flex items-center justify-between gap-3">
         <p className="text-[11.5px] text-faint">Se aplica desde el siguiente envío. Un lanzamiento ya simulado pide repetir el dry-run si cambia la propina.</p>
-        <SaveBtn
-          busy={busy}
-          disabled={!dirty || Object.values(errs).some(Boolean)}
-          onClick={async () => {
-            setBusy(true);
-            await save({ ...(admin ? { jitoEnabled: f.on, jitoEndpoint: f.ep } : {}), jitoTipSol: tip, jitoBundleTipSol: btip }, "Jito");
-            await useChain.getState().refreshStatus();
-            setBusy(false);
-          }}
-        />
+        {saveTips}
       </div>
     </Section>
   );
