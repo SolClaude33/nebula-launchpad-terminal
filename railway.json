@@ -6,7 +6,7 @@
   },
   "deploy": {
     "startCommand": "node scripts/start-prod.mjs",
-    "numReplicas": 1,
+    "multiRegionConfig": { "us-east4-eqdc4a": { "numReplicas": 1 } },
     "healthcheckPath": "/api/health",
     "healthcheckTimeout": 120,
     "restartPolicyType": "ON_FAILURE",
