@@ -1,6 +1,6 @@
 # Nox multiusuario (plan)
 
-Estado: **plan, pendiente de revisión de Codex; sin código** (2026-12-14). Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+Estado: **bloques 1, 2, 3 y 5 hechos en la rama `multiusuario`** (2026-12-15); faltan el panel de admin (4), los docs (6) y la revisión de Codex del código de 1 a 3. Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
 
 ## Decisiones de Nicol (2026-12-14)
 
@@ -90,7 +90,7 @@ Clasificación de las 30 tablas de `db.ts`:
 5. Railway: arranque, variables, Host/Origin, healthcheck; prueba completa en local con build de producción.
 6. Docs: `AGENTS.md` (la premisa cambia: ya no es local ni de un operador), `REQUERIMIENTOS.md`, `docs/SMOKE-MAINNET.md` para el servidor.
 
-Estado: bloque 1 hecho el 2026-12-14 en la rama `multiusuario`. Sin bóveda con contraseña (setup, unlock, bloqueo, step-up y copias en la web fuera); `/login` y `/account/password`; el proxy de Next manda al login sin cookie; exportar, borrar y retirar ya no piden la contraseña. Ojo: hasta el bloque 2 todas las cuentas ven los mismos datos, así que **no se crean cuentas para otros todavía**.
+Estado: bloque 1 hecho el 2026-12-14 en la rama `multiusuario`. Sin bóveda con contraseña (setup, unlock, bloqueo, step-up y copias en la web fuera); `/login` y `/account/password`; el proxy de Next manda al login sin cookie; exportar, borrar y retirar ya no piden la contraseña. Bloques 2 y 3 hechos el 2026-12-15 (detalle abajo). Aun así, **no se crean cuentas para otros** hasta que Codex revise el código de los bloques 1 a 3 y exista el panel de admin.
 
 Cada bloque con `launchpad-verify`. Codex revisa este plan antes del bloque 1 y el código de los bloques 1 a 3 antes de desplegar.
 
@@ -130,6 +130,33 @@ Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
 - Pendiente:
   - El E2E de dos pestañas con dos cuentas espera al panel de admin (bloque 4), porque hasta entonces no se pueden crear cuentas desde la interfaz. La API ya está cubierta por test.
   - La restauración fuera de línea tiene que vaciar `app_session` antes de reabrir; irá en el script de restauración y migración.
+
+## Bloques 2 y 3 (2026-12-15)
+
+Commits `533fe80` a `16cecab`. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (383 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13.
+
+- **Datos por cuenta:** todas las tablas con dueño llevan `user_id`. Las rutas y los motores filtran por él. Un id ajeno o inexistente da el mismo 404 (`NOT_FOUND`), también al borrar. `owner.ts` centraliza el acceso: `uid`, `ownedWallets`, `ownAddresses` y `notFound`. `scripts/check-owner-sql.mjs` (dentro de `pnpm test`) marca cualquier consulta sobre una tabla con dueño que no filtre por `user_id` ni lleve un comentario `// owner:` justificándolo.
+- **Ids elegidos por el cliente (desviación del punto 3 de la revisión):** se mantienen el borrador, el preset, la orden, la tarea y el envío de tokens, porque la web los genera para tener idempotencia. En su lugar:
+  - un upsert condicionado al dueño (`ON CONFLICT … WHERE user_id = excluded.user_id`) da 404 si el id ya es de otra cuenta;
+  - un id de envío o quema de tokens que ya usó otra cuenta también da 404.
+- **kv por cuenta:** `paused:<cuenta>`, `launchMint:<cuenta>:<borrador>` y `vanityMint:<cuenta>:<borrador>`. Al arrancar, `assignOrphans` pasa al admin más antiguo las filas con `user_id` vacío y las claves kv antiguas.
+- **Firma con dueño:** cada envío lleva `owner`, que se registra en `tx.user_id`. La bóveda no firma una clave de otra cuenta (responde `NO_KEY`, igual que si no existiera). El P&L mide el Δ SOL con las wallets del dueño de cada tx.
+- **Una dirección, un dueño:** importar como mint una clave que ya es de otra cuenta da 409 `KEY_IN_USE`. En la importación en bloque de wallets, esa fila sale como «Ya existe», igual que un duplicado propio, sin decir de quién es.
+- **Cuentas desactivadas:** `Ctx.setUserDisabled` cierra las sesiones, cancela el vanity, omite las ventas programadas y pausa lanzamientos, programados, órdenes, operaciones, reclamos, rent y automatizaciones. La bóveda (al firmar) y el tx-sender (antes de emitir, también lo prefirmado y los bundles) rechazan con `ACCOUNT_DISABLED`, y una tx ya emitida no se reenvía. No se puede desactivar la propia cuenta ni dejar el sistema sin un admin activo. La ruta llega con el panel (bloque 4).
+- **Límites por cuenta (429 `LIMIT`):**
+  - 1 lanzamiento en curso;
+  - 3 órdenes manuales en marcha;
+  - 1 búsqueda de vanity (2 en total en el servidor).
+- **Ajustes:**
+  - Globales, solo admin (403 para el resto): RPC y sus claves, límites, Pinata, pasarela, Jito activado y su Block Engine, y snipe anticipado.
+  - De cada cuenta (`user_setting`; los valores globales antiguos hacen de valor por defecto): slippages, priority fee, propinas, tema y teclado.
+  - Una cuenta normal no recibe URLs del RPC ni si hay claves guardadas.
+  - El tx-sender fija la priority fee y la propina del dueño al armar cada tx, y cambiarlas no reconecta el RPC.
+- **Tabla de direcciones (desviación del punto 5 de la revisión):** es **global**, no por usuario. Solo contiene cuentas fijas de programas, no datos de nadie. La crea, ve, desactiva y cierra solo el admin (403 para el resto). El prevuelo de una cuenta normal avisa si falta y que la tiene que crear el admin.
+- **Otros:**
+  - La foto de un mint aún no publicado solo la recibe su dueño y nunca entra en la caché compartida.
+  - El diagnóstico (solo admin) lleva recuentos agregados de todas las cuentas y, con detalle, solo lo del propio admin.
+  - Los cambios de ajustes globales y la copia automática van a `audit_log`.
 
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
