@@ -339,6 +339,52 @@ export const MIGRATIONS: string[] = [
   -- Envoltura de la DEK: 'password' (bóveda local antigua, Argon2id) o 'master' (NOX_MASTER_KEY del servidor)
   ALTER TABLE vault_meta ADD COLUMN wrap TEXT NOT NULL DEFAULT 'password';
   `,
+  `
+  -- Multiusuario, bloque 2 (docs/MULTIUSUARIO.md): cada fila de usuario lleva su dueño. '' = sin asignar
+  -- (filas de antes de las cuentas; al arrancar se asignan al primer admin). Las tablas hijas heredan el dueño
+  -- de su madre. Corre con las claves foráneas apagadas (ver migrate) porque reconstruye tablas con hijas.
+  ALTER TABLE wallet ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX wallet_user ON wallet(user_id);
+  ALTER TABLE task ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX task_user ON task(user_id);
+  ALTER TABLE mint_key ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX mint_key_user ON mint_key(user_id);
+  ALTER TABLE operation ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX operation_user ON operation(user_id);
+  ALTER TABLE launch ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX launch_user ON launch(user_id);
+  ALTER TABLE launch_draft ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX launch_draft_user ON launch_draft(user_id);
+  ALTER TABLE preset ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX preset_user ON preset(user_id);
+  ALTER TABLE trade_order ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX trade_order_user ON trade_order(user_id);
+  ALTER TABLE claim ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX claim_user ON claim(user_id);
+  ALTER TABLE reclaim ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX reclaim_user ON reclaim(user_id);
+  ALTER TABLE activity_log ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX activity_log_user ON activity_log(user_id);
+  ALTER TABLE tx ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+  CREATE INDEX tx_user ON tx(user_id);
+  -- Unicidades que pasan a ser por usuario: hay que reconstruir (crear, copiar, borrar, renombrar).
+  CREATE TABLE folder_new (id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (user_id, name));
+  INSERT INTO folder_new(id, user_id, name, created_at) SELECT id, '', name, created_at FROM folder;
+  DROP TABLE folder;
+  ALTER TABLE folder_new RENAME TO folder;
+  CREATE TABLE address_book_new (user_id TEXT NOT NULL DEFAULT '', address TEXT NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, address));
+  INSERT INTO address_book_new(user_id, address, label, created_at) SELECT '', address, label, created_at FROM address_book;
+  DROP TABLE address_book;
+  ALTER TABLE address_book_new RENAME TO address_book;
+  CREATE TABLE tracked_new (user_id TEXT NOT NULL DEFAULT '', mint TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (user_id, mint));
+  INSERT INTO tracked_new(user_id, mint, added_at) SELECT '', mint, added_at FROM tracked;
+  DROP TABLE tracked;
+  ALTER TABLE tracked_new RENAME TO tracked;
+  DROP INDEX preset_kind_name;
+  CREATE UNIQUE INDEX preset_kind_name ON preset(user_id, kind, name COLLATE NOCASE);
+  -- Ajustes de cada usuario (slippage, priority fee, propina, teclado, tema); los globales siguen en kv.
+  CREATE TABLE user_setting (user_id TEXT PRIMARY KEY REFERENCES app_user(id) ON DELETE CASCADE, value TEXT NOT NULL);
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */
@@ -370,12 +416,37 @@ export function migrate(db: DB) {
   // contraseña del operador. Se rechaza sin aplicar ninguna migración (la base queda tal cual estaba).
   if (v > 0 && v <= MULTIUSER_MIGRATION && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta'").get() && db.prepare("SELECT 1 FROM vault_meta LIMIT 1").get())
     throw new LegacyDbError("Esta base es de la versión local, con una bóveda protegida con contraseña. Migrala con scripts/migrate-multiuser.mjs antes de arrancar el servidor; no se ha cambiado nada.");
-  for (let i = v; i < MIGRATIONS.length; i++) {
-    db.transaction(() => {
-      db.exec(MIGRATIONS[i]);
-      db.pragma(`user_version = ${i + 1}`);
-    })();
+  if (v >= MIGRATIONS.length) return;
+  // Las migraciones que reconstruyen tablas con hijas (folder → wallet_folder) necesitan las claves foráneas
+  // apagadas: con ellas, DROP TABLE borraría en cascada. El pragma no cambia dentro de una transacción.
+  const fk = db.pragma("foreign_keys", { simple: true }) as number;
+  db.pragma("foreign_keys = OFF");
+  try {
+    for (let i = v; i < MIGRATIONS.length; i++) {
+      db.transaction(() => {
+        db.exec(MIGRATIONS[i]);
+        const broken = db.pragma("foreign_key_check") as unknown[];
+        if (broken.length) throw new Error(`La migración ${i + 1} deja ${broken.length} referencias rotas; no se aplica.`);
+        db.pragma(`user_version = ${i + 1}`);
+      })();
+    }
+  } finally {
+    db.pragma(`foreign_keys = ${fk ? "ON" : "OFF"}`);
   }
+}
+
+/** Tablas con dueño (columna user_id). Las hijas (wallet_folder, *_item, launch_buy/sell, task_run) heredan el de su madre. */
+export const OWNED_TABLES = ["wallet", "folder", "task", "mint_key", "operation", "address_book", "launch", "launch_draft", "preset", "tracked", "trade_order", "claim", "reclaim", "activity_log", "tx"] as const;
+
+/** Filas de antes de las cuentas (user_id = ''): pasan al admin más antiguo. Idempotente. */
+export function assignOrphans(db: DB) {
+  const admin = db.prepare("SELECT id FROM app_user WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as { id: string } | undefined;
+  if (!admin) return 0;
+  let n = 0;
+  db.transaction(() => {
+    for (const t of OWNED_TABLES) n += db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ''`).run(admin.id).changes;
+  })();
+  return n;
 }
 
 export const kvGet = (db: DB, key: string) => (db.prepare("SELECT value FROM kv WHERE key = ?").get(key) as { value: string } | undefined)?.value;
