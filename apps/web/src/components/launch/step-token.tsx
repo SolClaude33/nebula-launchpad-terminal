@@ -9,7 +9,7 @@ import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe,
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { uiZoom } from "@/lib/ui-zoom";
-import { useTokenImage } from "@/lib/token-image";
+import { TokenMark } from "@/components/token-avatar";
 import { fieldErrors, useDraft, type Draft } from "@/lib/draft";
 import { FieldCard, GroupLabel } from "./ui";
 import { LaunchpadIsle } from "./step-chain";
@@ -440,7 +440,6 @@ function useClonePreview(address: string): PreviewState {
 
 function ClonePreviewLine({ preview }: { preview: PreviewState }) {
   const found = preview.state === "found" ? preview.token : null;
-  const img = useTokenImage(found?.hasImage ? found.mint : null);
   if (preview.state === "loading")
     return (
       <span className="flex min-w-0 flex-1 items-center gap-2" aria-label="Buscando el token">
@@ -455,14 +454,7 @@ function ClonePreviewLine({ preview }: { preview: PreviewState }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       <span className="sr-only">Token encontrado:</span>
-      <span aria-hidden className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-[var(--radius-sm)] bg-fill text-[11px] font-semibold text-muted">
-        {img ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={img} alt="" className="size-full object-cover" />
-        ) : (
-          (found.symbol || found.name || "?").slice(0, 2).toUpperCase()
-        )}
-      </span>
+      <TokenMark mint={found.hasImage ? found.mint : null} symbol={found.symbol} size={32} rounded="rounded-[var(--radius-sm)]" />
       <span aria-hidden className="min-w-0 leading-tight">
         <span className="block truncate text-[13px] font-semibold">{found.name || "Sin nombre"}</span>
         <span className="num block truncate text-[12px] text-muted">{found.symbol ? `$${found.symbol}` : "sin símbolo"}</span>

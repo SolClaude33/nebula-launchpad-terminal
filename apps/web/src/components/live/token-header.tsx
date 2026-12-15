@@ -6,29 +6,14 @@ import { trackToken, untrackToken, useTracked } from "@/lib/tracker";
 import { Address } from "@/components/address";
 import { LiveNumber } from "@/components/live-number";
 import { GraduationOrbit } from "./graduation-orbit";
-import { useTokenImage } from "@/lib/token-image";
+import { TokenMark } from "@/components/token-avatar";
 import { fmtMoney, lamToSol, useLive } from "@/lib/live";
 import { fmtNum, fmtSol, timeAgo } from "@/lib/format";
 import { BRAND } from "@/lib/brand";
 
+/** La foto del token del Live y su selector: el marcador común (`TokenMark`) con el radio cuadrado de esta pantalla. */
 export function TokenGlyph({ symbol, size = 52, mint }: { symbol: string; size?: number; mint?: string | null }) {
-  const src = useTokenImage(mint);
-  return (
-    <span
-      aria-hidden
-      className="relative grid shrink-0 place-items-center overflow-hidden rounded-[var(--radius-md)] border border-line-strong"
-      style={{ width: size, height: size, background: "radial-gradient(circle at 30% 25%, #c4b5fd, var(--accent-a) 45%, #0b1030 100%)" }}
-    >
-      <span className="absolute inset-[18%] rounded-full border border-white/25" />
-      <span className="absolute size-[28%] translate-x-[38%] -translate-y-[30%] rounded-full bg-accent-b/80 blur-[1px]" />
-      <span className="font-display relative text-[22px] text-white" style={{ fontSize: size * 0.42 }}>
-        {(symbol[0] ?? "?").toUpperCase()}
-      </span>
-      {/* la foto del token, encima de la inicial cuando ya está descargada */}
-      {/* eslint-disable-next-line @next/next/no-img-element -- blob: local, no pasa por el optimizador */}
-      {src && <img src={src} alt="" className="absolute inset-0 size-full object-cover" />}
-    </span>
-  );
+  return <TokenMark mint={mint} symbol={symbol} size={size} rounded="rounded-[var(--radius-md)]" />;
 }
 
 function XIcon({ className }: { className?: string }) {

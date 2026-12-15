@@ -13,7 +13,7 @@ import { buysAfterCreate, useDraft } from "@/lib/draft";
 import { REVIEW_LABEL } from "@/lib/presets";
 import { fmtLamports } from "@/lib/chain";
 import { useLaunchRun } from "@/lib/launch-run";
-import { TokenGlyph } from "@/components/live/token-header";
+import { TokenMark } from "@/components/token-avatar";
 import { SaveChip, useLaunchBlockers, useLaunchCosts } from "./summary";
 
 export type StepMeta = { name: string; title: string; lead: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> };
@@ -159,14 +159,7 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
 
       <aside aria-label="Lanzamiento" className="flex shrink-0 items-center gap-2 text-[12.5px]">
         <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-fill py-0.5 pr-3 pl-0.5" title={vanity ? "Mint personalizado reservado para ti" : ca ? "Dirección reservada para este borrador" : "La dirección se reserva al llegar a Revisar, o elige una personalizada en Token"}>
-          {d.image?.url && !d.image.type.startsWith("video") ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={d.image.url} alt="" className="size-7 shrink-0 rounded-full object-cover" />
-          ) : (
-            <span className="grid size-7 shrink-0 place-items-center overflow-hidden rounded-full">
-              <TokenGlyph symbol={d.symbol || "?"} size={28} />
-            </span>
-          )}
+          <TokenMark src={d.image?.url && !d.image.type.startsWith("video") ? d.image.url : null} symbol={d.symbol} size={28} />
           <span className={`max-w-[96px] min-[1440px]:max-w-[170px] truncate font-semibold ${d.name ? "" : "text-muted"}`}>{d.name || "Sin nombre"}</span>
           <span className="num text-muted">{d.symbol ? `$${d.symbol}` : ""}</span>
           {ca && (
