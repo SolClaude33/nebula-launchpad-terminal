@@ -339,6 +339,31 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       const buyTokens = buys.map(step);
       return { devTokens, buyTokens, supply: INIT.supply, marketCapLamports: mcOf(c.vSol, c.vTok), graduationPct: Number(((INIT.realTok - c.realTok) * 10_000n) / INIT.realTok) / 100, padFeeBps: Number(FEE_BPS) };
     },
+    launchSim: async () => {
+      const c = fresh();
+      return {
+        buy: (l) => {
+          if (l <= 0n || c.realTok <= 0n) return 0n;
+          const out = MockLedger.buyOut(c, l);
+          c.vSol += l - bpsOf(l, FEE_BPS);
+          c.vTok -= out;
+          c.realTok -= out;
+          return out;
+        },
+        sell: (tokens) => {
+          if (tokens <= 0n) return 0n;
+          const k = c.vSol * c.vTok;
+          const gross = c.vSol - k / (c.vTok + tokens);
+          const out = MockLedger.sellOut(c, tokens);
+          c.vSol -= gross;
+          c.vTok += tokens;
+          c.realTok += tokens;
+          return out;
+        },
+        marketCapLamports: () => mcOf(c.vSol, c.vTok),
+        graduationPct: () => Number(((INIT.realTok - c.realTok) * 10_000n) / INIT.realTok) / 100,
+      };
+    },
     buildCreateTx: async (p) => {
       const q = quoteOf(fresh(), undefined, "buy", p.devBuyLamports, p.slippagePct);
       return { kind: "create", payer: p.creator, signers: [p.creator, p.mint], mint: p.mint, quote: q, payload: { op: "create", mint: p.mint, creator: p.creator, devBuy: p.devBuyLamports, tokens: q.amountOut, maxSol: q.limit, name: p.name, symbol: p.symbol, uri: p.uri, mayhem: p.mayhem } satisfies Op };

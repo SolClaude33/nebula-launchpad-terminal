@@ -1,6 +1,6 @@
 // REQ-LAUNCH-005: clonar los metadatos de un token rellena el borrador (todo editable) y la descarga de
 // URIs ajenas está acotada (solo https a hosts públicos, tamaño y tipo de imagen).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isSolanaAddress } from "@nebula/shared";
 import { PublicKey } from "@solana/web3.js";
 import { buildTestApp, type TestCtx } from "./helpers";
@@ -46,6 +46,16 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     expect((ctx.db().prepare("SELECT COUNT(*) AS n FROM launch").get() as { n: number }).n).toBe(launchesBefore);
     expect((await call("POST", "/api/launches/clone", { mint: "no-es-una-direccion" })).status).toBe(400);
     expect((await call("POST", "/api/launches/clone", { mint: "z".repeat(44) })).status).toBe(400);
+
+    // Vista previa (el clonado no se aplica hasta pulsar «Clonar»): nombre, símbolo y si hay foto, sin subir nada
+    const store = (ctx.cloner as unknown as { store: { putMedia: (...a: unknown[]) => unknown } }).store;
+    const putMedia = vi.spyOn(store, "putMedia");
+    const p = await call("GET", `/api/launches/clone/preview?mint=${mint}`);
+    expect(p.status, JSON.stringify(p.json)).toBe(200);
+    expect(p.json).toEqual({ mint, name: "Original Coin", symbol: "ORIG", hasImage: true });
+    expect(putMedia).not.toHaveBeenCalled();
+    expect((await call("GET", "/api/launches/clone/preview?mint=no-es-una-direccion")).status).toBe(400);
+    expect((await call("GET", `/api/launches/clone/preview?mint=${new PublicKey(new Uint8Array(32).fill(7)).toBase58()}`)).status).toBe(404);
 
     // El Live pide la imagen del token a la API local (la web no carga imágenes de otros orígenes)
     const img = await app.inject({ method: "GET", url: `/api/live/${mint}/image`, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie } });
