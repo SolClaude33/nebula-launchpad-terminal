@@ -12,7 +12,7 @@ export function GuardPanel() {
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
   return (
-    <fieldset className="rounded-[var(--radius-md)] border border-line bg-surface-1 p-3">
+    <fieldset className="rounded-[var(--radius-md)] bg-fill p-3">
       <legend className="sr-only">Launch Guard</legend>
       <label className="flex cursor-pointer items-start gap-3">
         <input type="checkbox" checked={d.guardEnabled} onChange={(e) => set({ guardEnabled: e.target.checked })} className="mt-1 accent-[var(--pick)]" />

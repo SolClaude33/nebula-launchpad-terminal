@@ -117,9 +117,9 @@ export function LaunchWizard() {
   const pending = (n: number) => (n < STEPS.length ? pendings.filter((i) => i.step === n).length : pendings.length);
 
   return (
-    <div className="flex min-h-[calc(var(--vh100)-var(--topbar-h)-var(--status-h)-var(--banner-h))] flex-col">
+    <div className="launch-wizard flex min-h-[calc(var(--vh100)-var(--topbar-h)-var(--status-h)-var(--banner-h))] flex-col">
       {/* Pestañas de pasos, centradas */}
-      <div className="sticky top-11 z-20 grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-line bg-bg px-4">
+      <div className="sticky top-11 z-20 grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 bg-bg px-4">
         <span aria-hidden />
         <nav aria-label="Pasos del lanzamiento">
           <ol className="flex items-center gap-0.5">
@@ -150,7 +150,7 @@ export function LaunchWizard() {
       </div>
 
       {/* Columna reglada */}
-      <div className="mx-auto flex w-full max-w-[1180px] flex-1 flex-col border-line min-[1420px]:border-x min-[106rem]:max-w-[1500px]">
+      <div className="mx-auto flex w-full max-w-[1180px] flex-1 flex-col px-2 min-[106rem]:max-w-[1500px]">
         <LaunchHeader step={step} meta={STEP_META[step - 1]} names={STEPS} goto={goto} />
 
         <main key={step} className="flex-1">
@@ -162,7 +162,7 @@ export function LaunchWizard() {
           {step === 6 && <StepReview goto={goto} />}
         </main>
 
-        <footer className="sticky bottom-[var(--status-h)] z-20 flex items-center gap-2 border-t border-line bg-bg px-6 py-2">
+        <footer className="sticky bottom-[var(--status-h)] z-20 flex items-center gap-2 bg-bg px-4 py-2">
           <button
             onClick={async () => {
               await flush();

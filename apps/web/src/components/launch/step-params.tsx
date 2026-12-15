@@ -69,7 +69,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
     const raw = sellRaw(d, r.id);
     const badValue = !!sell && Number.isNaN(sell.kind === "time" ? sell.afterMs : sell.mcUsd);
     return (
-      <li key={`${r.kind}-${r.id}`} className={`grid ${cols} items-center gap-3 border-b border-line/70 px-3 py-1.5 text-[12.5px] last:border-0 hover:bg-surface-2/40`}>
+      <li key={`${r.kind}-${r.id}`} className={`grid ${cols} items-center gap-3 px-3 py-1.5 text-[12.5px] hover:bg-surface-2/40`}>
         <span className="flex items-center gap-1">
           <span className={`chip h-[22px] px-2 text-[10.5px] ${r.kind === "dev" ? "chip-violet" : r.kind === "bundle" ? "chip-cyan" : "chip-buy"}`}>{r.kind === "dev" ? "dev" : r.kind === "bundle" ? `bundle ${r.i + 1}` : `snipe ${r.i + 1}`}</span>
           {r.kind === "snipe" && (
@@ -166,7 +166,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
   const group = (title: string, note: string, tone: string, rows: Row[]) =>
     rows.length > 0 && (
       <div>
-        <p className="flex items-baseline gap-2.5 border-b border-line bg-surface-2/40 px-3 py-1.5">
+        <p className="flex items-baseline gap-2.5 bg-surface-2/40 px-3 py-1.5">
           <span aria-hidden className={`size-2 translate-y-px rounded-[2px] ${tone}`} />
           <span className="telemetry text-[10px] text-fg">{title}</span>
           <span className="text-[11.5px] text-faint">{note}</span>
@@ -175,15 +175,15 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
       </div>
     );
 
-  const head = "sec-head px-6";
+  const head = "sec-head";
   const planError = fe.delays ?? fe.amounts ?? fe.sells;
   return (
-    <div>
+    <div className="space-y-2">
       {/* ── Compra (slippage y coste) y Perfil, lado a lado. Los montos están en el paso Wallets ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-        <section aria-label="Compra" className="border-line xl:border-r">
+      <div className="grid grid-cols-1 gap-2 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <section aria-label="Compra" className="isle">
           <p className={head}>Compra</p>
-          <div className="flex flex-wrap items-start gap-x-6 gap-y-2 px-6 py-3.5">
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-2 px-4 pt-2 pb-3">
             <div className="w-[150px]">
               <Field id="slippage" label="Slippage" error={fe.slippage} hint="Se envía tal cual.">
                 <div className="relative">
@@ -196,8 +196,8 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
               <dl className="num grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px] whitespace-nowrap" aria-label="Coste por lanzamiento">
                 <dt className="telemetry text-[9.5px] leading-[18px]">Fees, propinas y rent</dt>
                 <dd className="text-right">≈ {fmtLamports(cost.extra, 4)}</dd>
-                <dt className="telemetry border-t border-line pt-1 text-[9.5px] leading-[18px] text-fg">Total por lanzamiento</dt>
-                <dd className="border-t border-line pt-1 text-right text-[13.5px] font-medium">≈ {fmtLamports(cost.total, 3)}</dd>
+                <dt className="telemetry pt-1 text-[9.5px] leading-[18px] text-fg">Total por lanzamiento</dt>
+                <dd className="pt-1 text-right text-[13.5px] font-medium">≈ {fmtLamports(cost.total, 3)}</dd>
               </dl>
               <p className="mt-1.5 text-[11.5px] text-faint">
                 El dev buy y lo que compra cada wallet se ponen en{" "}
@@ -209,16 +209,16 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             </div>
           </div>
         </section>
-        <section aria-label="Perfil" className="border-t border-line xl:border-t-0">
+        <section aria-label="Perfil" className="isle">
           <p className={head}>Perfil</p>
-          <div className="px-6 py-3.5">
+          <div className="px-4 pt-2 pb-3">
             <ProfileBar />
           </div>
         </section>
       </div>
 
       {/* ── El plan: como línea de tiempo o como tabla ── */}
-      <section aria-label="Plan" className="border-t border-line">
+      <section aria-label="Plan" className="isle">
         <div className={`${head} justify-between`}>
           <span>
             Plan <span className="tracking-normal text-faint normal-case">· {block.length + snipes.length} wallets{sellCount ? ` · ${sellCount} venta${sellCount === 1 ? "" : "s"} programada${sellCount === 1 ? "" : "s"}` : ""}</span>
@@ -232,7 +232,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             </button>
           </div>
         </div>
-        <div className="px-6 py-3.5">
+        <div className="px-4 pt-2 pb-3">
           {planError && (
             <p className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] px-3 py-1.5 text-[12px] text-sell">
               {planError}
@@ -248,7 +248,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
           ) : (
             <section aria-label="Cada wallet">
           {(pro && plan.length > 0) || (buys && sellers.length > 0) ? (
-            <div className="mb-3 space-y-1.5 rounded-[var(--radius-md)] border border-line bg-surface-1 px-3.5 py-2.5 text-[12.5px] text-muted">
+            <div className="mb-3 space-y-1.5 rounded-[var(--radius-md)] bg-fill px-3.5 py-2.5 text-[12.5px] text-muted">
               <p className="telemetry text-[9.5px]">Aplicar a todas</p>
               {pro && plan.length > 0 && (
                 <form
@@ -322,9 +322,9 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
               )}
             </div>
           ) : null}
-          <div className="overflow-x-auto rounded-[var(--radius-md)] border border-line">
+          <div className="overflow-x-auto rounded-[var(--radius-md)] bg-surface-2/40">
             <div className={buys ? "min-w-[820px]" : "min-w-[700px]"}>
-              <div aria-hidden className={`grid ${cols} gap-3 border-b border-line px-3 py-2`}>
+              <div aria-hidden className={`grid ${cols} gap-3 px-3 py-2`}>
                 <span className="telemetry">Papel</span>
                 <span className="telemetry">Wallet</span>
                 {buys && <span className="telemetry text-right">{pro ? "Espera · entra" : "Entra"}</span>}
@@ -353,8 +353,8 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
       </section>
 
       {/* ── Saldo ── */}
-      <section aria-label="Saldo" className="border-t border-line">
-        <div id="funding" className="flex flex-wrap items-center gap-x-7 gap-y-2 px-6 py-3">
+      <section aria-label="Saldo" className="isle">
+        <div id="funding" className="flex flex-wrap items-center gap-x-7 gap-y-2 px-4 py-3">
           <div>
             <p className="telemetry flex items-center gap-1.5">
               <Landmark className="size-3" aria-hidden /> Funder predeterminado

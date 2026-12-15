@@ -49,7 +49,7 @@ function CostPill() {
               <span>{v}</span>
             </span>
           ))}
-          <span className="!mt-2 flex justify-between gap-3 border-t border-line pt-2 font-semibold">
+          <span className="!mt-2 flex justify-between gap-3 pt-2 font-semibold">
             <span>Total</span>
             <span>≈ {fmtLamports(c.total, 3)}</span>
           </span>
@@ -148,7 +148,7 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
   const Icon = meta.icon;
 
   return (
-    <header className="relative z-10 flex min-h-[52px] items-center gap-x-4 gap-y-1.5 border-b border-line px-6 py-2">
+    <header className="relative z-10 flex min-h-[52px] items-center gap-x-4 gap-y-1.5 px-4 py-2">
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span aria-hidden className="text-muted">
           <Icon className="size-5" strokeWidth={1.8} />
@@ -170,7 +170,7 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
           <span className={`max-w-[96px] min-[1440px]:max-w-[170px] truncate font-semibold ${d.name ? "" : "text-muted"}`}>{d.name || "Sin nombre"}</span>
           <span className="num text-muted">{d.symbol ? `$${d.symbol}` : ""}</span>
           {ca && (
-            <span className="hidden items-center gap-1.5 border-l border-line-strong pl-2 xl:flex">
+            <span className="hidden items-center gap-1.5 pl-2 xl:flex">
               <span className="telemetry text-[9.5px]">CA</span>
               <Address value={ca} kind="token" head={4} tail={4} className="text-[12px] text-fg" />
             </span>

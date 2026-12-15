@@ -231,7 +231,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
     const byTime = s.kind === "time";
     const bad = Number.isNaN(s.pct) ? "el porcentaje va de 1 a 100" : byTime ? (Number.isNaN(s.afterMs) ? `de ${fmtMs(s.minMs)} a ${fmtMs(MAX_SELL_MS)}` : null) : Number.isNaN(s.mcUsd) ? "en miles de USD (50 = 50K)" : null;
     return (
-      <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line/70 bg-[color-mix(in_oklab,var(--sell)_6%,var(--surface-1))] px-4 py-2.5 text-[12.5px] text-muted">
+      <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 bg-[color-mix(in_oklab,var(--sell)_6%,var(--surface-1))] px-4 py-2.5 text-[12.5px] text-muted">
         <span className="font-semibold text-sell">Venta de {name}</span>
         <span>vende el</span>
         <span className="relative">
@@ -368,7 +368,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
 
     return (
       <Fragment key={key}>
-        <div className={`${GRID} border-b border-line/60`}>
+        <div className={GRID}>
           <div className="flex min-w-0 items-center gap-2.5 py-1 pr-3 pl-4">
             <span aria-hidden className="tile role-badge size-[28px] text-[11px] font-bold" style={{ "--tc": color } as React.CSSProperties}>
               {badge}
@@ -397,7 +397,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
             )}
           </div>
           {hasCol && (
-            <div className="relative flex items-center justify-center border-l border-line/60 px-2">
+            <div className="relative flex items-center justify-center px-2">
               {readOnly ? (
                 mc ? (
                   <span className={mcPill}>
@@ -456,7 +456,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
 
   return (
     <section aria-labelledby={titleId} className="isle">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
         <h3 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em]">
           Línea de tiempo
         </h3>
@@ -479,9 +479,9 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
 
       <div>
         {/* Eje: tramo de compras y, si hay ventas más allá, tramo de ventas con otra escala */}
-        <div className={`${GRID} border-b border-line`}>
+        <div className={GRID}>
           <p className="flex items-end px-4 pb-1.5 text-[11px] font-semibold text-faint">Wallet</p>
-          <div ref={track} className="relative h-10">
+          <div ref={track} className="relative h-10 border-b border-line-strong">
             {play > 0 && <span key={play} aria-hidden className="tl-head" />}
             <span className="absolute top-1.5 left-2 text-[11px] font-semibold text-faint">Compras{sc.split ? "" : " · desde la creación"}</span>
             {sc.split && (
@@ -492,6 +492,9 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
                 </span>
               </>
             )}
+            {[...ticks, ...sellTicks].map((t) => (
+              <span key={`tick${t}`} aria-hidden className="absolute bottom-0 h-1 w-px bg-fg/30" style={{ left: pct(t) }} />
+            ))}
             {ticks.map((t) => (
               <span key={t} className={`num absolute bottom-1 text-[11px] whitespace-nowrap ${t === 0 ? "pl-2 font-semibold text-fg" : "-translate-x-1/2 text-faint"}`} style={{ left: pct(t) }}>
                 {tick(t)}
@@ -503,11 +506,11 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
               </span>
             ))}
           </div>
-          {hasCol && <p className="flex items-end justify-center border-l border-line/60 pb-1.5 text-[11px] font-semibold text-faint">{readOnly ? "Por market cap" : "Venta de cada wallet"}</p>}
+          {hasCol && <p className="flex items-end justify-center pb-1.5 text-[11px] font-semibold text-faint">{readOnly ? "Por market cap" : "Venta de cada wallet"}</p>}
         </div>
 
         <div className="relative">
-          {/* rejilla vertical de las marcas y el tramo de ventas, detrás de las pistas */}
+          {/* Cabezal y cambio de escala entre compras y ventas */}
           <div aria-hidden className={`${GRID} pointer-events-none absolute inset-0`}>
             <span />
             <span className="relative">
@@ -518,17 +521,11 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
                   <span className="absolute inset-y-0 border-l border-dashed border-line-strong" style={{ left: `${SPLIT * 100}%` }} />
                 </>
               )}
-              {ticks.map((t) => (
-                <span key={t} className={`absolute inset-y-0 w-px ${t === 0 ? "bg-fg/30" : "bg-line/60"}`} style={{ left: pct(t) }} />
-              ))}
-              {sellTicks.map((t) => (
-                <span key={`s${t}`} className="absolute inset-y-0 w-px bg-line/60" style={{ left: pct(t) }} />
-              ))}
             </span>
           </div>
           <div className="relative">{lanes}</div>
         </div>
-        {buys && plan.length === 0 && bundle.length === 0 && <p className="border-t border-line px-4 py-3 text-center text-[13px] text-muted">Aún no hay wallets en el bundle ni en el snipe. Asígnalas en el paso Wallets.</p>}
+        {buys && plan.length === 0 && bundle.length === 0 && <p className="px-4 py-3 text-center text-[13px] text-muted">Aún no hay wallets en el bundle ni en el snipe. Asígnalas en el paso Wallets.</p>}
       </div>
 
       {buys && (

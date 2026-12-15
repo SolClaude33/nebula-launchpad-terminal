@@ -126,7 +126,7 @@ export function LaunchCostBreakdown() {
   };
   const compras = c.devBuy + bundleBuys + snipeBuys;
   return (
-    <div className="panel p-4">
+    <div className="isle overflow-visible p-4">
       <div className="flex items-end justify-between gap-3">
         <div>
           <p className="telemetry">Coste de este lanzamiento</p>
@@ -172,7 +172,7 @@ export function LaunchEstimates() {
     ["Fee del pad", q ? `${(q.padFeeBps / 100).toLocaleString("es-ES")} %` : "N/D", "Incluida en cada compra."],
   ];
   return (
-    <div className="panel p-4">
+    <div className="isle overflow-visible p-4">
       <p className="mb-2.5 text-[15px] font-semibold">Estimación</p>
       <dl className="space-y-1.5 text-[12.5px]">
         {rows.map(([k, v, t]) => (
@@ -344,7 +344,7 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
         <ScheduledCard />
       ) : (
         <>
-          <p className="mt-4 flex items-end justify-between gap-3 border-t border-line pt-3">
+          <p className="mt-4 flex items-end justify-between gap-3 pt-1">
             <span className="telemetry pb-0.5">Coste total</span>
             <span className="font-display num text-[25px] leading-none">≈ {fmtLamports(costs.total, 3)}</span>
           </p>
@@ -430,7 +430,7 @@ function ScheduleForm({ disabled }: { disabled: boolean }) {
       </button>
     );
   return (
-    <div className="mt-3 rounded-[var(--radius-md)] border border-line bg-surface-2/50 p-3">
+    <div className="mt-3 rounded-[var(--radius-md)] bg-fill p-3">
       <label htmlFor="launch-at" className="mb-1.5 block text-[12px] font-medium">
         Lanzar a esta hora (local)
       </label>

@@ -76,7 +76,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
         )}
       </div>
 
-      <div role="tablist" aria-label="Cómo obtener el mint" className="mt-3 inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
+      <div role="tablist" aria-label="Cómo obtener el mint" className="mt-3 inline-flex gap-1 rounded-[var(--radius-sm)] bg-fill p-1">
         {(
           [
             ["gen", "Generar"],

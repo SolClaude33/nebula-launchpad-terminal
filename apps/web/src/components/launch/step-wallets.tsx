@@ -106,7 +106,7 @@ export function StepWallets() {
         <span className={`num text-[13.5px] font-semibold ${ids.length ? "" : "text-faint"}`}>{ids.length ? fmtLamports(total, 3) : "0 SOL"}</span>
       </header>
       {ids.length === 0 ? (
-        <p className="mt-2 rounded-[var(--radius-sm)] border border-dashed border-line-strong px-2.5 py-1.5 text-[11.5px] text-faint">{empty}</p>
+        <p className="mt-2 rounded-[var(--radius-sm)] bg-fill px-2.5 py-1.5 text-[11.5px] text-faint">{empty}</p>
       ) : (
         <ul className="mt-2 space-y-1">
           {ids.map((id) => (
@@ -131,13 +131,13 @@ export function StepWallets() {
 
   return (
     <div>
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section aria-label="Tus wallets" className={`min-w-0${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
-          <p className="sec-head px-6">
+      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px]">
+        <section aria-label="Tus wallets" className={`isle min-w-0${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
+          <p className="sec-head">
             Tus wallets <span className="tracking-normal text-faint normal-case">· papel y compra de cada una</span>
           </p>
           {/* Montos: el dev buy y el monto común de las demás, en tarjetas de campo */}
-          <div className="border-b border-line px-6 py-3">
+          <div className="px-4 py-3">
             <div className="grid grid-cols-1 gap-3 min-[900px]:grid-cols-[230px_minmax(0,1fr)] [&_.fcard]:h-full">
               <FieldCard id="devBuy" label="Dev buy" hint="con la creación" icon={<Diamond className="size-[18px]" strokeWidth={2.3} />} on={num(d.devBuy) > 0}>
                 <span className="flex items-baseline gap-1.5">
@@ -186,7 +186,7 @@ export function StepWallets() {
             {amountError && <p className="mt-2 text-[12px] text-sell">{amountError}</p>}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-6 py-2">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2">
             <span className="relative min-w-[160px] flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint" aria-hidden />
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nombre o dirección" aria-label="Buscar wallets" className="field h-8 pl-8 text-[12.5px]" />
@@ -216,7 +216,7 @@ export function StepWallets() {
               Gestionar wallets
             </Link>
           </div>
-          <div aria-hidden className={`${COLS} border-b border-line py-1.5 pr-[calc(1.5rem+8px)] pl-6`}>
+          <div aria-hidden className={`${COLS} py-1.5 pr-[calc(1rem+8px)] pl-4`}>
             <span className="telemetry">Wallet</span>
             <span className="telemetry text-right">Saldo</span>
             <span className="telemetry text-center">Papel</span>
@@ -224,12 +224,12 @@ export function StepWallets() {
           </div>
           <ul id="plan" tabIndex={0} aria-label="Wallets y su papel" className={`scroll-thin relative overflow-y-scroll ${LIST_H}`}>
             {!loaded && <li className="skeleton mx-6 my-3 h-10" />}
-            {loaded && shown.length === 0 && <li className="px-6 py-6 text-center text-[12.5px] text-muted">{usable.length ? "Ninguna wallet con este filtro." : "Aún no tienes wallets. Créalas en Wallets."}</li>}
+            {loaded && shown.length === 0 && <li className="px-4 py-6 text-center text-[12.5px] text-muted">{usable.length ? "Ninguna wallet con este filtro." : "Aún no tienes wallets. Créalas en Wallets."}</li>}
             {shown.map((w) => {
               const r = roleOf(w.id);
               const text = r === "dev" ? d.devBuy : amountOf(w.id);
               return (
-                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative border-b border-line/60 py-1 pr-6 pl-6 ${r !== "none" ? "bg-surface-1/60 hover:bg-surface-2" : "hover:bg-surface-1"}`}>
+                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative py-1 pr-4 pl-4 ${r !== "none" ? "bg-surface-2/60 hover:bg-fill" : "hover:bg-fill"}`}>
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span aria-hidden className={`tile size-[26px] text-[10.5px] font-bold ${r === "none" ? "tile-off" : "role-badge"}`}>
                       {badgeOf(w.id)}
@@ -267,8 +267,8 @@ export function StepWallets() {
           </ul>
         </section>
 
-        <aside aria-label="Catálogo del lanzamiento" className="flex min-h-0 flex-col border-t border-line lg:border-t-0 lg:border-l">
-          <p className="sec-head px-5">
+        <aside aria-label="Catálogo del lanzamiento" className="flex min-h-0 flex-col isle">
+          <p className="sec-head">
             Catálogo <span className="tracking-normal text-faint normal-case">· quién hace qué</span>
           </p>
           <div className={`scroll-thin relative space-y-2.5 overflow-y-auto px-4 py-3 lg:max-h-[max(280px,calc(var(--vh100)-340px-var(--banner-h)))]`}>
@@ -283,7 +283,7 @@ export function StepWallets() {
               <p className="px-1 text-[12px] text-muted">Modo Manual: solo la wallet dev. Cambia el modo en el paso Modo para añadir bundle o snipe.</p>
             )}
           </div>
-          <p className="mt-auto flex items-baseline justify-between border-t border-line px-5 py-2 text-[12.5px]">
+          <p className="mt-auto flex items-baseline justify-between px-4 py-2 text-[12.5px]">
             <span className="text-muted">Dev buy + compras</span>
             <span className="num text-[14px] font-semibold">{fmtLamports(toLamports(d.devBuy) + (buys ? totalBuys : 0n), 3)}</span>
           </p>

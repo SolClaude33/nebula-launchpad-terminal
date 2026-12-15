@@ -88,11 +88,11 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
 
   return (
     <div>
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
         {/* ── TOKEN ── */}
-        <section aria-label="Token" className="border-line lg:border-r">
-          <p className="sec-head px-6">Token</p>
-          <div className="space-y-3 px-6 pt-4 pb-5">
+        <section aria-label="Token" className="isle">
+          <p className="sec-head">Token</p>
+          <div className="space-y-3 px-4 pt-2 pb-4">
             <div>
               <GroupLabel>Identidad</GroupLabel>
               <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
@@ -125,9 +125,9 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
         </section>
 
         {/* ── IMAGEN ── */}
-        <section aria-label="Imagen" className="border-t border-line lg:border-t-0">
+        <section aria-label="Imagen" className="isle">
           <p className="sec-head">Imagen</p>
-          <div className="px-6 pt-4 pb-5">
+          <div className="px-4 pt-2 pb-4">
             <div className="fcard !items-stretch !gap-4 !p-3">
               <div
                 onDragOver={(e) => {

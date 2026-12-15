@@ -57,12 +57,12 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
 
   return (
     <div>
-      <div className="grid grid-cols-1 items-start gap-5 px-6 py-4 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="grid grid-cols-1 items-start gap-2 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
         {/* ── Izquierda: el token como se verá y las cuatro cifras del plan. Derecha: el prevuelo con el botón. Debajo, a todo el ancho, la línea de tiempo y los costes */}
-        <div className="min-w-0 space-y-5">
+        <div className="min-w-0 space-y-2">
           <section aria-labelledby="review-token" className="isle min-w-0 p-5">
             <div className="flex items-start gap-5">
-              <div className="relative grid size-[112px] shrink-0 place-items-center overflow-hidden rounded-[var(--radius-xl)] border border-line-strong bg-surface-2">
+              <div className="relative grid size-[112px] shrink-0 place-items-center overflow-hidden rounded-[var(--radius-xl)] bg-surface-2">
                 {d.image?.url ? (
                   video ? (
                     <video src={d.image.url} className="size-full object-cover" muted loop autoPlay playsInline aria-label={`Vídeo de ${d.name || "el token"}`} />
@@ -105,7 +105,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
           </section>
 
         {/* ── El plan */}
-        <section aria-labelledby="review-plan" className="min-w-0 space-y-3">
+        <section aria-labelledby="review-plan" className="isle min-w-0 space-y-3 p-4">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="review-plan" className="text-[15px] font-semibold">
               Plan de compra
@@ -136,7 +136,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
         </div>
 
         {/* ── Lo que cuesta y lo que resulta */}
-        <div className="grid grid-cols-1 gap-3 lg:col-span-2 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 lg:col-span-2 lg:grid-cols-2">
           <LaunchCostBreakdown />
           <LaunchEstimates />
         </div>

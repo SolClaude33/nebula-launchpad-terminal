@@ -28,16 +28,16 @@ export function StepChain({ clone, onClone }: { clone: ReturnType<typeof useClon
   const set = useDraft((s) => s.set);
   return (
     <div>
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <section aria-label="Cadena y launchpad" className="border-line lg:border-r">
-          <p className="sec-head px-6">Cadena y launchpad</p>
-          <div className="space-y-4 px-6 py-4">
-            <dl className="grid grid-cols-2 gap-3 rounded-[var(--radius-md)] bg-surface-1 px-4 py-3">
+      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        <section aria-label="Cadena y launchpad" className="isle">
+          <p className="sec-head">Cadena y launchpad</p>
+          <div className="space-y-4 px-4 pt-2 pb-4">
+            <dl className="grid grid-cols-2 gap-3 rounded-[var(--radius-md)] bg-fill px-4 py-3">
               <div>
                 <dt className="text-[12px] text-muted">Red</dt>
                 <dd className="mt-1 flex items-center gap-2 text-[15px] font-semibold"><SolanaGlyph className="size-4" mono /> Solana</dd>
               </div>
-              <div className="border-l border-line-strong pl-4">
+              <div className="pl-4">
                 <dt className="text-[12px] text-muted">Launchpad</dt>
                 <dd className="mt-1 flex items-center gap-2 text-[15px] font-semibold"><PumpGlyph className="size-5" /> Pump.fun</dd>
               </div>
@@ -65,13 +65,13 @@ export function StepChain({ clone, onClone }: { clone: ReturnType<typeof useClon
           </div>
         </section>
 
-        <section aria-label="Dirección del token" className="border-t border-line lg:border-t-0">
-          <p className="sec-head px-6">
+        <section aria-label="Dirección del token" className="isle">
+          <p className="sec-head">
             Dirección del token <span className="tracking-normal text-faint normal-case">· opcional</span>
           </p>
-          <div className="space-y-4 px-6 py-4">
+          <div className="space-y-4 px-4 pt-2 pb-4">
             <VanityMint draftId={d.draftId} />
-            <div className="border-t border-line pt-4">
+            <div className="rounded-[var(--radius-md)] bg-fill p-3">
               <p className="mb-2 text-[13px] font-medium text-muted">{clone.suggestion ? "Sustituir metadatos del borrador" : "¿Partes de un token que ya existe?"}</p>
               {clone.suggestion ? <CloneSuggestion clone={clone} /> : <button type="button" onClick={onClone} disabled={clone.busy} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Lee el CA del portapapeles y copia los metadatos al borrador. No lanza nada.">
                 <Copy className="size-3.5" aria-hidden /> Clonar sus metadatos

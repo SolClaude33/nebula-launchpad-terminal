@@ -94,7 +94,7 @@ export function PresetMenu() {
               e.preventDefault();
               void save();
             }}
-            className="mt-3 border-t border-line pt-3"
+            className="mt-3 pt-2"
           >
             <label htmlFor="preset-name" className="telemetry">
               Guardar la configuración actual
