@@ -16,7 +16,7 @@ import { useLaunchRun } from "@/lib/launch-run";
 import { TokenGlyph } from "@/components/live/token-header";
 import { SaveChip, useLaunchBlockers, useLaunchCosts } from "./summary";
 
-export type StepMeta = { name: string; title: string; lead: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; tone: string };
+export type StepMeta = { name: string; title: string; lead: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> };
 
 /** Lo pendiente del borrador: lo que bloquea «Lanzar» y, tras cargar un perfil, lo que conviene revisar. */
 export function usePendings() {
@@ -64,6 +64,7 @@ function CostPill() {
 function Pendings({ goto, names }: { goto: (step: number, field?: string) => void; names: string[] }) {
   const { items, blockers } = usePendings();
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -74,6 +75,7 @@ function Pendings({ goto, names }: { goto: (step: number, field?: string) => voi
       if (e.key !== "Escape") return;
       // Esc cierra la lista y nada más: sin esto llegaría también al asistente, que con Esc se cierra entero
       e.stopPropagation();
+      trigger.current?.focus();
       setOpen(false);
     };
     document.addEventListener("pointerdown", away);
@@ -91,14 +93,13 @@ function Pendings({ goto, names }: { goto: (step: number, field?: string) => voi
     );
   return (
     <div ref={box} className="relative">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" className="flex h-8 items-center gap-1.5 rounded-full bg-[var(--warn-soft)] px-3 text-[12.5px] font-semibold text-warn transition-colors hover:bg-[color-mix(in_oklab,var(--warn)_26%,transparent)]">
-        <TriangleAlert className="size-3.5" aria-hidden />
-        <span className="num">{items.length}</span> pendiente{items.length === 1 ? "" : "s"}
+      <button ref={trigger} type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" className={`btn h-8 gap-1.5 px-3 text-[12.5px] font-semibold ${blockers.length ? "bg-[var(--warn-soft)] text-warn" : "text-accent"}`}>
+        {blockers.length ? <><TriangleAlert className="size-3.5" aria-hidden /><span className="num">{blockers.length}</span> pendiente{blockers.length === 1 ? "" : "s"}</> : "Revisar perfil"}
         <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden />
       </button>
       {open && (
         <div role="dialog" aria-label="Pendientes del lanzamiento" className="absolute top-full right-0 z-40 mt-2 w-[400px] max-w-[calc(100vw-2rem)] rounded-[var(--radius-lg)] border border-line-strong bg-surface-3 p-2 shadow-[var(--shadow-float)]">
-          <p className="telemetry px-2 pt-1.5 pb-2">{blockers.length ? `Falta para lanzar · ${blockers.length}` : "Antes de lanzar, revisa"}</p>
+          <p className="telemetry px-2 pt-1.5 pb-2">{blockers.length ? `Falta para lanzar · ${blockers.length}` : "Sugerencias del perfil"}</p>
           <ul className="scroll-thin relative max-h-[min(60vh,420px)] space-y-0.5 overflow-y-auto">
             {items.map((it) => (
               <li key={it.key}>
@@ -110,11 +111,11 @@ function Pendings({ goto, names }: { goto: (step: number, field?: string) => voi
                   }}
                   className="group/it flex w-full items-start gap-2.5 rounded-[var(--radius-sm)] px-2 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--fill)]"
                 >
-                  <span aria-hidden className={`mt-[5px] size-2 shrink-0 rounded-full ${it.kind === "blocker" ? "bg-warn" : "bg-[var(--c-yellow)]"}`} />
+                  <span aria-hidden className={`mt-[5px] size-2 shrink-0 rounded-full ${it.kind === "blocker" ? "bg-warn" : "bg-accent"}`} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-[11px] font-semibold text-muted">
                       {names[it.step - 1]}
-                      {it.kind === "review" ? " · del perfil cargado" : ""}
+                      {it.kind === "review" ? " · sugerencia del perfil" : ""}
                     </span>
                     <span className="block leading-snug">{it.text}</span>
                   </span>
@@ -147,12 +148,12 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
   const Icon = meta.icon;
 
   return (
-    <header className="relative z-10 flex min-h-[52px] flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line px-6 py-2">
+    <header className="relative z-10 flex min-h-[52px] items-center gap-x-4 gap-y-1.5 border-b border-line px-6 py-2">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <span aria-hidden className="tile size-7" style={{ "--tc": meta.tone } as React.CSSProperties}>
-          <Icon className="size-4" strokeWidth={2.2} />
+        <span aria-hidden className="text-muted">
+          <Icon className="size-5" strokeWidth={1.8} />
         </span>
-        <h2 className="font-display text-[19px] leading-tight whitespace-nowrap">{meta.title}</h2>
+        <h2 className="font-display truncate text-[20px] leading-tight">{meta.title}</h2>
         <p className="hidden min-w-0 truncate text-[13.5px] text-muted min-[1500px]:block">{meta.lead}</p>
       </div>
 
@@ -166,8 +167,8 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
               <TokenGlyph symbol={d.symbol || "?"} size={28} />
             </span>
           )}
-          <span className={`max-w-[170px] truncate font-semibold ${d.name ? "" : "text-muted"}`}>{d.name || "Sin nombre"}</span>
-          <span className="num text-muted">{d.symbol ? `$${d.symbol}` : "$—"}</span>
+          <span className={`max-w-[96px] min-[1440px]:max-w-[170px] truncate font-semibold ${d.name ? "" : "text-muted"}`}>{d.name || "Sin nombre"}</span>
+          <span className="num text-muted">{d.symbol ? `$${d.symbol}` : ""}</span>
           {ca && (
             <span className="hidden items-center gap-1.5 border-l border-line-strong pl-2 xl:flex">
               <span className="telemetry text-[9.5px]">CA</span>

@@ -1,7 +1,7 @@
 "use client";
 
 // Asistente de lanzamiento en 6 pasos: Cadena · Metadatos · Modo · Wallets · Parámetros · Revisar y lanzar.
-// Sin raíl: las pestañas de pasos van centradas arriba, cada una con su estado (marca verde si está completo, punto
+// Sin raíl: las pestañas de pasos van centradas arriba, cada una con su estado (marca si está completo, punto
 // naranja si le falta algo), y el paso ocupa una columna reglada bajo UNA sola cabecera (`LaunchHeader`: el paso, el
 // token, el coste y el contador de pendientes), con un pie fijo para la navegación.
 // «Lanzar» es un solo clic: el servidor comprueba y lanza en la misma llamada (sin dry-run aparte).
@@ -11,7 +11,6 @@ import { ArrowLeft, ArrowRight, Check, Palette, Rocket, RotateCcw, Save, Send, S
 import { useDraft } from "@/lib/draft";
 import { applyLaunchPreset, listPresets } from "@/lib/presets";
 import { toast } from "@/lib/toast";
-import { useAmbient, useImageTint } from "@/lib/token-image";
 import { PresetMenu } from "./preset-menu";
 import { useLaunchRun } from "@/lib/launch-run";
 import { useLaunchData } from "./use-launch-data";
@@ -23,14 +22,14 @@ import { StepParams } from "./step-params";
 import { StepReview } from "./step-review";
 import { LaunchHeader, usePendings, type StepMeta } from "./launch-header";
 
-/** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono y color). */
+/** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono). */
 const STEP_META: StepMeta[] = [
-  { name: "Cadena", title: "Nuevo lanzamiento", lead: "La cadena, el launchpad y las opciones del pad.", icon: Rocket, tone: "var(--c-blue)" },
-  { name: "Metadatos", title: "Datos del token", lead: "Cómo se ve tu token en el launchpad, los exploradores y las wallets.", icon: Palette, tone: "var(--c-pink)" },
-  { name: "Modo", title: "Modo de lanzamiento", lead: "Cómo entran las compras de tus wallets respecto a la creación.", icon: Settings2, tone: "var(--c-purple)" },
-  { name: "Wallets", title: "Wallets", lead: "Un papel por wallet (dev, bundle o snipe) y cuánto compra cada una.", icon: Wallet, tone: "var(--c-teal)" },
-  { name: "Parámetros", title: "Parámetros", lead: "Cuándo entra cada wallet y, si quieres, cuándo vende.", icon: SlidersHorizontal, tone: "var(--c-orange)" },
-  { name: "Revisar y lanzar", title: "Revisar y lanzar", lead: "Un clic en Lanzar comprueba y lanza. Si algo no cuadra, no se envía nada.", icon: Send, tone: "var(--c-green)" },
+  { name: "Cadena", title: "Nuevo lanzamiento", lead: "Elige el modo y el destino de las comisiones.", icon: Rocket },
+  { name: "Metadatos", title: "Datos del token", lead: "Cómo se ve tu token en el launchpad, los exploradores y las wallets.", icon: Palette },
+  { name: "Modo", title: "Modo de lanzamiento", lead: "Define el orden de las compras.", icon: Settings2 },
+  { name: "Wallets", title: "Wallets", lead: "Un papel por wallet (dev, bundle o snipe) y cuánto compra cada una.", icon: Wallet },
+  { name: "Parámetros", title: "Parámetros", lead: "Cuándo entra cada wallet y, si quieres, cuándo vende.", icon: SlidersHorizontal },
+  { name: "Revisar y lanzar", title: "Revisar y lanzar", lead: "Comprueba el token, el plan y el coste total.", icon: Send },
 ];
 const STEPS = STEP_META.map((s) => s.name);
 
@@ -53,9 +52,7 @@ export function LaunchWizard() {
   // ?step=6: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
   const stepParam = Number(params.get("step"));
   const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 && stepParam <= STEPS.length ? stepParam : 1);
-  const { items: pendings } = usePendings();
-  // en cuanto el token tiene imagen, la luz de fondo del asistente toma su color (los vídeos no)
-  useAmbient(useImageTint(d.image?.url && !d.image.type.startsWith("video") ? d.image.url : null));
+  const { blockers: pendings } = usePendings();
 
   useEffect(() => {
     void hydrate(draftParam, fresh);
@@ -102,12 +99,12 @@ export function LaunchWizard() {
 
   const goto = (s: number, field?: string) => {
     setStep(Math.min(STEPS.length, Math.max(1, s)));
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     if (field)
       setTimeout(() => {
         const el = document.getElementById(field);
-        el?.scrollIntoView({ block: "center", behavior: "smooth" });
-        (el?.matches("input,textarea,select,button") ? el : el?.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
+        el?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        (el?.matches("input,textarea,select,button,[tabindex]") ? el : el?.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
       }, 60);
   };
 
@@ -130,9 +127,9 @@ export function LaunchWizard() {
               return (
                 <li key={name}>
                   <button onClick={() => goto(n)} aria-current={n === step ? "step" : undefined} className="mtab pl-2">
-                    {/* estado del paso, en lugar del número: marca verde si está completo, punto naranja si le falta algo */}
+                    {/* estado del paso, en lugar del número: marca si está completo, punto naranja si le falta algo */}
                     <span aria-hidden className="grid size-4 shrink-0 place-items-center">
-                      {p > 0 ? n < STEPS.length ? <span className="size-[7px] rounded-full bg-warn shadow-[0_0_0_3px_var(--warn-soft)]" /> : <span className="size-[7px] rounded-full border border-[var(--text-faint)]" /> : <span className="grid size-4 place-items-center rounded-full bg-buy text-[#04130a]"><Check className="size-2.5" strokeWidth={3.5} /></span>}
+                      {p > 0 ? n < STEPS.length ? <span className="size-[7px] rounded-full bg-warn" /> : <span className="size-[7px] rounded-full border border-[var(--text-faint)]" /> : <span className="grid size-4 place-items-center rounded-full bg-fill text-current"><Check className="size-2.5" strokeWidth={3.5} /></span>}
                     </span>
                     {name}
                     <span className="sr-only">{n === STEPS.length ? (p > 0 ? " · aún faltan cosas en otros pasos" : " · todo listo") : p > 0 ? ` · ${p} pendiente${p === 1 ? "" : "s"}` : " · completo"}</span>

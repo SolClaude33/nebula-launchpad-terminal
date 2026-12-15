@@ -133,7 +133,7 @@ export function StepWallets() {
   return (
     <div>
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section aria-label="Tus wallets" className={`min-w-0${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_2px_color-mix(in_oklab,var(--warn)_60%,transparent)]" : ""}`}>
+        <section aria-label="Tus wallets" className={`min-w-0${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
           <p className="sec-head px-6">
             Tus wallets <span className="tracking-normal text-faint normal-case">· papel y compra de cada una</span>
           </p>
@@ -241,7 +241,7 @@ export function StepWallets() {
                   </span>
                   <span className="num text-right text-[12px]">{fmtLamports(balances[w.address], 3)}</span>
                   <span role="radiogroup" aria-label={`Papel de ${w.label}`} className="flex gap-0.5 rounded-[var(--radius-sm)] bg-[var(--field)] p-0.5">
-                    {opt(w.id, "none", "—", false)}
+                    {opt(w.id, "none", "Sin", false, "Sin asignar")}
                     {opt(w.id, "dev", "Dev", false, "Crea el token y hace el dev buy (solo una)")}
                     {opt(w.id, "bundle", "Bundle", !buys || bundle.length >= MAX_BUNDLE_BUYS, !buys ? "Manual no tiene bundle" : bundle.length >= MAX_BUNDLE_BUYS ? `Máximo ${MAX_BUNDLE_BUYS} en el bundle` : "Compra atómica con la creación")}
                     {opt(w.id, "snipe", "Snipe", !buys, !buys ? "Manual no tiene snipe" : "Compra justo después de la creación")}
