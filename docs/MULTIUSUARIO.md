@@ -136,7 +136,7 @@ Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
 Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (388 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts` y los de `test/accounts.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13 en la segunda pasada. La primera dio 11/13 con Surfpool ya respondiendo, así que no es el arranque en frío documentado: E2E-25 (venta programada de la dev rechazada por el mínimo exento de rent) y E2E-11 (lanzamiento PAUSED con una compra en SENT). No se reprodujeron en dos pasadas más; quedan sin explicar.
 
 - **Datos por cuenta:** todas las tablas con dueño llevan `user_id`. Las rutas y los motores filtran por él. Un id ajeno o inexistente da el mismo 404 (`NOT_FOUND`), también al borrar. `owner.ts` centraliza el acceso: `uid`, `ownedWallets`, `ownAddresses` y `notFound`. `scripts/check-owner-sql.mjs` (dentro de `pnpm test`) marca cualquier consulta sobre una tabla con dueño que no filtre por `user_id` ni lleve un comentario `// owner:` justificándolo.
-- **Ids elegidos por el cliente (desviación del punto 3 de la revisión):** se mantienen el borrador, el preset, la orden, la tarea y el envío de tokens, porque la web los genera para tener idempotencia. En su lugar:
+- **Ids elegidos por el cliente (desviación del punto 3 de la revisión, aprobada por Nicol el 2026-12-15):** se mantienen el borrador, el preset, la orden, la tarea y el envío de tokens, porque la web los genera para tener idempotencia. En su lugar:
   - un upsert condicionado al dueño (`ON CONFLICT … WHERE user_id = excluded.user_id`) da 404 si el id ya es de otra cuenta;
   - un id de envío o quema de tokens que ya usó otra cuenta también da 404;
   - en el tx-sender (real y mock), una clave de idempotencia que es de otra cuenta da 404 antes de nada: no se devuelve su firma como «reutilizada» y el upsert de `tx` solo pisa filas del mismo dueño.
@@ -153,7 +153,7 @@ Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test
   - De cada cuenta (`user_setting`; los valores globales antiguos hacen de valor por defecto): slippages, priority fee, propinas, tema y teclado.
   - Una cuenta normal no recibe URLs del RPC ni si hay claves guardadas.
   - El tx-sender fija la priority fee y la propina del dueño al armar cada tx, y cambiarlas no reconecta el RPC.
-- **Tabla de direcciones (desviación del punto 5 de la revisión):** es **global**, no por usuario. Solo contiene cuentas fijas de programas, no datos de nadie. La crea, ve, desactiva y cierra solo el admin (403 para el resto). El prevuelo de una cuenta normal avisa si falta y que la tiene que crear el admin.
+- **Tabla de direcciones (desviación del punto 5 de la revisión, aprobada por Nicol el 2026-12-15):** es **global**, no por usuario. Solo contiene cuentas fijas de programas, no datos de nadie. La crea, ve, desactiva y cierra solo el admin (403 para el resto). El prevuelo de una cuenta normal avisa si falta y que la tiene que crear el admin.
 - **Otros:**
   - La foto de un mint aún no publicado solo la recibe su dueño y nunca entra en la caché compartida.
   - El diagnóstico (solo admin) lleva recuentos agregados de todas las cuentas y, con detalle, solo lo del propio admin.
