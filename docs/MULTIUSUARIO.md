@@ -133,12 +133,13 @@ Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
 
 ## Bloques 2 y 3 (2026-12-15)
 
-Commits `533fe80` a `16cecab`. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (383 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13.
+Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (388 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts` y los de `test/accounts.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13 en la segunda pasada. La primera dio 11/13 con Surfpool ya respondiendo, así que no es el arranque en frío documentado: E2E-25 (venta programada de la dev rechazada por el mínimo exento de rent) y E2E-11 (lanzamiento PAUSED con una compra en SENT). No se reprodujeron en dos pasadas más; quedan sin explicar.
 
 - **Datos por cuenta:** todas las tablas con dueño llevan `user_id`. Las rutas y los motores filtran por él. Un id ajeno o inexistente da el mismo 404 (`NOT_FOUND`), también al borrar. `owner.ts` centraliza el acceso: `uid`, `ownedWallets`, `ownAddresses` y `notFound`. `scripts/check-owner-sql.mjs` (dentro de `pnpm test`) marca cualquier consulta sobre una tabla con dueño que no filtre por `user_id` ni lleve un comentario `// owner:` justificándolo.
 - **Ids elegidos por el cliente (desviación del punto 3 de la revisión):** se mantienen el borrador, el preset, la orden, la tarea y el envío de tokens, porque la web los genera para tener idempotencia. En su lugar:
   - un upsert condicionado al dueño (`ON CONFLICT … WHERE user_id = excluded.user_id`) da 404 si el id ya es de otra cuenta;
-  - un id de envío o quema de tokens que ya usó otra cuenta también da 404.
+  - un id de envío o quema de tokens que ya usó otra cuenta también da 404;
+  - en el tx-sender (real y mock), una clave de idempotencia que es de otra cuenta da 404 antes de nada: no se devuelve su firma como «reutilizada» y el upsert de `tx` solo pisa filas del mismo dueño.
 - **kv por cuenta:** `paused:<cuenta>`, `launchMint:<cuenta>:<borrador>` y `vanityMint:<cuenta>:<borrador>`. Al arrancar, `assignOrphans` pasa al admin más antiguo las filas con `user_id` vacío y las claves kv antiguas.
 - **Firma con dueño:** cada envío lleva `owner`, que se registra en `tx.user_id`. La bóveda no firma una clave de otra cuenta (responde `NO_KEY`, igual que si no existiera). El P&L mide el Δ SOL con las wallets del dueño de cada tx.
 - **Una dirección, un dueño:** importar como mint una clave que ya es de otra cuenta da 409 `KEY_IN_USE`. En la importación en bloque de wallets, esa fila sale como «Ya existe», igual que un duplicado propio, sin decir de quién es.

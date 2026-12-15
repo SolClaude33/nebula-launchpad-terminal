@@ -7,6 +7,7 @@ import { firstSignature } from "./sig";
 import { txFee } from "./fees";
 import { kvGet, kvSet, type DB } from "../db";
 import { VaultError } from "../signer";
+import { notFound } from "../owner";
 import type { RpcPool } from "./rpc";
 import { isNetworkError, isRateLimited } from "./rpc";
 import type { BundleSendResult, MessageSigner, PreparedTx, Presigned, SendErrorCode, SendResult, TxSender } from "./types";
@@ -72,7 +73,7 @@ export function classify(logs: string[] | null | undefined, err: unknown): { cod
   return { code: "SIMULATION_FAILED", message: (logs ?? []).filter((l) => /Error|failed/i.test(l)).slice(-2).join(" · ") || "La simulación falló." };
 }
 
-type Row = { idempotency_key: string; status: string; signature: string | null; last_valid_block_height: number | null; error_code: string | null; error: string | null; fee_lamports: number | null; tip_lamports: number | null };
+type Row = { idempotency_key: string; user_id: string; status: string; signature: string | null; last_valid_block_height: number | null; error_code: string | null; error: string | null; fee_lamports: number | null; tip_lamports: number | null };
 
 export class SolanaSender implements TxSender {
   constructor(
@@ -84,6 +85,13 @@ export class SolanaSender implements TxSender {
 
   private row(key: string) {
     return this.db().prepare("SELECT * FROM tx WHERE idempotency_key = ?").get(key) as Row | undefined; // owner: por clave, la fila que este envío creó
+  }
+
+  /** La fila de esa clave, solo si es de `owner`: una clave de otra cuenta es «No encontrado» (ni se reutiliza ni se pisa). */
+  private ownRow(key: string, owner: string) {
+    const r = this.row(key);
+    if (r && r.user_id !== owner) throw notFound();
+    return r;
   }
 
   private jitoClient: JitoClient | null = null;
@@ -248,7 +256,7 @@ export class SolanaSender implements TxSender {
   }
 
   async send(tx: PreparedTx, { idempotencyKey, owner, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; owner: string; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
-    const prev = this.row(idempotencyKey);
+    const prev = this.ownRow(idempotencyKey, owner);
     if (prev?.status === "CONFIRMED") return { status: "confirmed", signature: prev.signature!, reused: true, feeLamports: prev.fee_lamports != null ? BigInt(prev.fee_lamports) : undefined, tipLamports: BigInt(prev.tip_lamports ?? 0) };
     if (prev?.status === "FAILED" && prev.signature && (await this.statusOf(prev.signature).catch(() => "unknown" as const)) === "confirmed") {
       return this.markConfirmed(idempotencyKey, prev.signature);
@@ -300,7 +308,7 @@ export class SolanaSender implements TxSender {
       this.db()
         .prepare(
           `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
+           ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
         )
         .run(idempotencyKey, tx.kind, built.signature, built.lastValidBlockHeight, tx.payer, tx.mint ?? null, Number(built.tipLamports), now, now, owner);
 
@@ -451,8 +459,10 @@ export class SolanaSender implements TxSender {
     const transport = bundleTransport(this.jitoConfig(), "rpc");
     if (transport !== "block-engine") return { status: "failed", code: "SIMULATION_FAILED", message: "No se envía el bundle: Jito no está en el Block Engine. No se ha llamado a sendBundle ni al RPC." };
 
+    for (const it of items) this.ownRow(it.idempotencyKey, owner);
     const prev = this.readBundle(bundleKey);
     if (prev) {
+      for (const k of prev.keys) this.ownRow(k, owner);
       const again = await this.settleBundle(prev, true);
       // Confirmado, a medias o aún en vuelo: no se firma otro. Un rechazo o un blockhash caducado sí se puede rehacer.
       if (again.status !== "failed") return again;
@@ -501,7 +511,7 @@ export class SolanaSender implements TxSender {
     assertActive(this.db(), owner);
     const insert = this.db().prepare(
       `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
+       ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
     );
     built.forEach((b, i) => insert.run(b.key, items[i].tx.kind, b.signature, block.lastValidBlockHeight, items[i].tx.payer, items[i].tx.mint ?? null, Number(b.tip), now, now, owner));
     const raws = built.map((b) => b.vtx.serialize());

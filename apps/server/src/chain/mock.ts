@@ -4,6 +4,7 @@
 // Cada envío confirmado queda como una "transacción" con eventos codificados en sus logs, para que
 // el indexer en vivo funcione igual que contra el RPC (firmas, transacciones y suscripción a logs).
 import type { DB } from "../db";
+import { notFound } from "../owner";
 import type { ChainEnv, ChainEvent, ChainReader, CurveQuote, LaunchQuote, LaunchpadAdapter, MessageSigner, PreparedTx, RawTx, SendErrorCode, SendResult, TokenInfo, TransferBuilder, TxSender } from "./types";
 import { RENT_EXEMPT_MIN_DEFAULT, transferCuLimit, txFee } from "./fees";
 import { chunkTransfers } from "./transfers";
@@ -433,9 +434,16 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
     buildMigrateTx: async ({ mint, payer }) => ({ kind: "migrate", payer, signers: [payer], mint, cuLimit: 600_000, payload: { op: "migrate", mint, payer } satisfies Op }),
   };
 
+  // Como el sender real: una clave de envío de otra cuenta es «No encontrado».
+  const ownKey = (key: string, owner: string) => {
+    const r = db?.().prepare("SELECT user_id FROM tx WHERE idempotency_key = ?").get(key) as { user_id: string } | undefined; // owner: por clave
+    if (r && r.user_id !== owner) throw notFound();
+  };
+
   const sender: TxSender = {
     send: async (tx: PreparedTx, { idempotencyKey, owner, simulateOnly, watch, tipLamports: tipOverride }) => {
       if (ledger.sendDelayMs) await new Promise((r) => setTimeout(r, ledger.sendDelayMs));
+      ownKey(idempotencyKey, owner);
       const prev = ledger.sent.get(idempotencyKey);
       if (prev && prev.status === "confirmed") return { ...prev, reused: true };
       // Firmar con la bóveda igual que el sender real (falla si alguna clave no está)
@@ -480,7 +488,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         db?.()
           .prepare(
             `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
+             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
           )
           .run(idempotencyKey, tx.kind, res.signature, Number(res.feeLamports ?? 0n), Number(tip), tx.payer, tx.mint ?? null, now, now, owner);
       }
@@ -488,6 +496,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       return res;
     },
     sendBundle: async (items, { owner, bundleKey }) => {
+      for (const it of items) ownKey(it.idempotencyKey, owner);
       const prev = ledger.bundles.get(bundleKey);
       if (prev?.status === "confirmed") return { ...prev, reused: true };
       if (items.length < 1 || items.length > 5) return { status: "failed", code: "SIMULATION_FAILED", message: "Un bundle admite de 1 a 5 transacciones." };
@@ -540,7 +549,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         db?.()
           .prepare(
             `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
+             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
           )
           .run(s.key, s.kind, s.signature, Number(s.fee), Number(s.tip), s.payer, s.mint ?? null, now, now, owner);
       }
