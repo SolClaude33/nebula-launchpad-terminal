@@ -21,7 +21,7 @@ test.beforeAll(async () => {
   shared.set({ devL: dev });
 });
 
-test("REQ-LAUNCH-005 · con permiso, Token clona solo y al recuperar el foco no repite el CA", async ({ page, context }, info) => {
+test("REQ-LAUNCH-005 · con permiso, Token detecta el CA y enseña el token, pero solo «Clonar» copia los metadatos", async ({ page, context }, info) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
   await page.setViewportSize({ width: 1920, height: 1080 });
   const a = await loginApi();
@@ -40,23 +40,28 @@ test("REQ-LAUNCH-005 · con permiso, Token clona solo y al recuperar el foco no 
   await loginUi(page);
   await page.evaluate((ca) => navigator.clipboard.writeText(`  ${ca}\n`), mint);
   await page.goto("/launch/new?new=1");
-  await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const field = page.locator("#clone-mint");
+  // detectar sí: el CA entra en el campo y debajo sale el token (nombre y ticker), aunque el borrador esté vacío
   await expect(field).toHaveValue(mint);
-  await expect(page.locator("#name")).toHaveValue("Aurora");
-  await expect(page.locator("#symbol")).toHaveValue("AURA");
-  await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeHidden();
-  await expect(page.getByText("Guardado", { exact: true })).toBeVisible();
+  await expect(page.getByText("$AURA", { exact: true })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  // aplicar no: los metadatos siguen vacíos y no se ha pedido la clonación
+  await expect(page.locator("#name")).toHaveValue("");
+  await expect(page.locator("#symbol")).toHaveValue("");
+  expect(requests).toEqual([]);
   await page.screenshot({ path: info.outputPath("token-1920.png") });
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBe(720);
   await page.screenshot({ path: info.outputPath("token-1280.png") });
-  await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
+  await page.getByRole("button", { name: "Clonar", exact: true }).click();
+  await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeVisible();
+  await expect(page.locator("#name")).toHaveValue("Aurora");
+  await expect(page.locator("#symbol")).toHaveValue("AURA");
+  await expect(page.getByText("Guardado", { exact: true })).toBeVisible();
   expect(requests).toEqual([{ mint }]);
 });
 
-test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el descarte y permite clonar con un clic", async ({ page, context }) => {
+test("REQ-LAUNCH-005 · con datos, el CA detectado no toca el borrador, un token sin metadatos avisa y «Clonar» pide confirmación", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
   await loginUi(page);
   const { cloneMint: mint } = shared.get();
@@ -71,22 +76,30 @@ test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el 
   await copyAndFocus("A".repeat(88));
   await page.goto("/launch/new?new=1&step=1");
   const name = page.locator("#name");
+  const field = page.locator("#clone-mint");
   await name.fill("Mi borrador");
+  // una dirección válida sin metadatos: se detecta y la vista previa dice que no hay token
   await copyAndFocus("11111111111111111111111111111111");
-  await expect(page.getByRole("button", { name: "Clonar 11111…11111" })).toBeVisible();
-  await page.getByRole("button", { name: "Descartar sugerencia" }).click();
+  await expect(field).toHaveValue("11111111111111111111111111111111");
+  await expect(page.getByText("No se encontró ese token")).toBeVisible();
+  // si el operador borra el campo, el mismo CA no vuelve a entrar al recuperar el foco
+  await field.fill("");
   await copyAndFocus("11111111111111111111111111111111");
-  await expect(page.locator("#clone-mint")).toHaveValue("");
-  await expect(name).toHaveValue("Mi borrador");
-  await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
+  await expect(field).toHaveValue("");
   await step(page, "Modo");
   await copyAndFocus(mint);
   await step(page, "Token");
-  const suggestion = page.getByRole("button", { name: `Clonar ${mint.slice(0, 5)}…${mint.slice(-5)}` });
-  await expect(suggestion).toBeVisible();
+  await expect(field).toHaveValue(mint);
+  await expect(page.getByText("$AURA", { exact: true })).toBeVisible();
   await expect(name).toHaveValue("Mi borrador");
   expect(requests).toBe(0);
-  await suggestion.click();
+  // con datos, «Clonar» pide confirmación antes de sustituirlos
+  page.once("dialog", (d) => void d.dismiss());
+  await page.getByRole("button", { name: "Clonar", exact: true }).click();
+  await expect(name).toHaveValue("Mi borrador");
+  expect(requests).toBe(0);
+  page.once("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Clonar", exact: true }).click();
   await expect(name).toHaveValue("Aurora");
   expect(requests).toBe(1);
   await page.evaluate(() => navigator.clipboard.writeText(""));

@@ -296,7 +296,7 @@ function LaunchTable({ title, icon, rows, fmt, recent }: { title: string; icon: 
 /** REQ-DASH-005: guía hacia la primera wallet, el funder y el primer lanzamiento. */
 function EmptyState({ d }: { d: Dashboard }) {
   const steps = [
-    { done: d.counts.funders > 0, title: "Crea un funder y deposita SOL", body: "La wallet desde la que se financia todo. Su dirección y QR están en Funder.", href: "/funder", cta: "Ir a Funder", icon: Landmark },
+    { done: d.counts.funders > 0, title: "Crea un funder y deposita SOL", body: "La wallet desde la que se financia todo. Lo tienes arriba en Wallets, con su dirección y QR.", href: "/wallets?folder=funders", cta: "Ir a Funders", icon: Landmark },
     { done: d.counts.wallets > 0, title: "Crea tus wallets", body: "Una dev para lanzar y las holder que compran en el modo Quick.", href: "/wallets", cta: "Crear wallets", icon: Wallet },
     { done: d.counts.launches > 0, title: "Lanza tu primer token", body: d.counts.drafts ? `Tienes ${d.counts.drafts} borrador${d.counts.drafts === 1 ? "" : "es"} esperando.` : "Asistente de 6 pasos: un clic comprueba y lanza.", href: d.counts.drafts ? "/launches/drafts" : "/launch/new", cta: d.counts.drafts ? "Ver borradores" : "Lanzar token", icon: Rocket },
   ];

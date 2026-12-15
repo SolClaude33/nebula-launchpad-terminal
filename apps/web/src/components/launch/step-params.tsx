@@ -4,6 +4,7 @@
 // gráfico simulado en lo que sobre debajo), como gráfico o como tabla (montos, esperas y ventas de cada wallet), y al
 // pie el Saldo.
 import { useState } from "react";
+import Link from "next/link";
 import { ArrowDown, ArrowUp, CheckCircle2, Landmark } from "lucide-react";
 import { MAX_DELAY_MS, MAX_SELL_MS, QUICK_GAP_MS, amountText, bundleAmounts, buysAfterCreate, delayOf, delayTimeline, fieldErrors, fmtMc, fmtMs, fundingNeeds, num, patchSell, planAmounts, sellOf, sellOk, sellRaw, toLamports, useDraft, type SellDraft } from "@/lib/draft";
 import { fmtLamports, useBundleTip, useJitoTip } from "@/lib/chain";
@@ -358,7 +359,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             <p className="telemetry flex items-center gap-1.5">
               <Landmark className="size-3" aria-hidden /> Funder predeterminado
             </p>
-            {def ? <p className="num mt-0.5 text-[15px]">{fmtLamports(balances[def.address], 3)}</p> : <p className="mt-0.5 text-[13px] text-muted">Aún no hay funder</p>}
+            {def ? <p className="num mt-0.5 text-[15px]">{fmtLamports(balances[def.address], 3)}</p> : <p className="mt-0.5 text-[13px] text-muted">Aún no hay funder · <Link href="/wallets?folder=funders" className="text-accent underline underline-offset-2">Crear en Wallets</Link></p>}
           </div>
           <div>
             <p className="telemetry">Falta dispersar</p>

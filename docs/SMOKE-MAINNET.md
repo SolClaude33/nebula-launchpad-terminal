@@ -56,7 +56,7 @@ El RPC, IPFS, la tabla de direcciones, Jito (activado y endpoint), el snipe anti
 - [ ] La **tabla de direcciones** se crea en el paso 3, cuando ya haya una wallet con SOL.
 - Ya no hay «Bloquear» ni bóveda que desbloquear: con la clave maestra las claves están disponibles mientras el servidor corre.
 
-## 3. Fondos (`/wallets`, `/funder`)
+## 3. Fondos (`/wallets`; el funder está en su carpeta «Funders» y en la tarjeta de arriba)
 
 - [ ] Crea un funder y 2 wallets: una con rol **dev** y otra con rol **holder**.
 - [ ] Deposita unos 0,15 SOL en el funder con su dirección o QR desde tu wallet externa. El saldo se actualiza en 5 s o menos.

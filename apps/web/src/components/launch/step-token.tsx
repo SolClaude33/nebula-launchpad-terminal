@@ -453,7 +453,8 @@ function ClonePreviewLine({ preview }: { preview: PreviewState }) {
     );
   if (!found) return null;
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2" aria-label={`Token encontrado: ${found.name || "sin nombre"}${found.symbol ? `, $${found.symbol}` : ""}`}>
+    <span className="flex min-w-0 flex-1 items-center gap-2">
+      <span className="sr-only">Token encontrado:</span>
       <span aria-hidden className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-[var(--radius-sm)] bg-fill text-[11px] font-semibold text-muted">
         {img ? (
           // eslint-disable-next-line @next/next/no-img-element

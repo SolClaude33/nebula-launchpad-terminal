@@ -324,7 +324,7 @@ Aunque la herramienta sea privada, guarda claves con dinero real. Todo lo de est
 | `/launches`, `/launches/drafts` | Lanzamientos y borradores |
 | `/t/[address]` | Live Workspace |
 | `/wallets` | Wallets (3 columnas: carpetas, tabla y acciones) |
-| `/funder` | Funder |
+| `/funder` | Redirige a `/wallets?folder=funders` (el funder vive en Wallets desde el 2026-12-15) |
 | `/automations` | Todas las tareas |
 | `/rewards` | Comisiones de creador |
 | `/tracker` | Seguimiento |

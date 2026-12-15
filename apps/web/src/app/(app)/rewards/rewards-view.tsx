@@ -145,7 +145,7 @@ export function RewardsView() {
           ) : (
             <p className="flex-1 text-muted">
               {unfunded === 1 ? "Una wallet no tiene" : `${unfunded} wallets no tienen`} SOL para la fee de red.{" "}
-              <Link href="/funder" className="text-accent-b underline underline-offset-2">
+              <Link href="/wallets?folder=funders" className="text-accent-b underline underline-offset-2">
                 Crea un funder
               </Link>{" "}
               para recargarlas al reclamar.

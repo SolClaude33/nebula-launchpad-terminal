@@ -11,6 +11,7 @@ import {
   Folder as FolderIcon,
   FolderMinus,
   KeyRound,
+  Landmark,
   Layers,
   Loader2,
   Pencil,
@@ -19,7 +20,7 @@ import {
   QrCode,
   Search,
   Send,
-  Split,
+  HandCoins,
   Star,
   Tag,
   Trash2,
@@ -32,7 +33,8 @@ import { toast } from "@/lib/toast";
 import { Address } from "@/components/address";
 import { ConfirmDialog, Modal, RevealDialog } from "./dialogs";
 import { fmtLamports, useChain } from "@/lib/chain";
-import { CollectDialog, DepositDialog, DisperseDialog, TransferDialog } from "./funds-dialogs";
+import { CollectDialog, DepositDialog, TransferDialog } from "./funds-dialogs";
+import { FundWalletsDialog } from "./fund-wallets";
 import { ReclaimDialog } from "./reclaim-dialog";
 import { WalletActivity } from "./wallet-activity";
 import { useSession } from "@/lib/session";
@@ -41,10 +43,16 @@ import { BRAND } from "@/lib/brand";
 type Kind = "wallet" | "funder";
 const ROW_H = 38;
 
-export function WalletsView({ kind }: { kind: Kind }) {
+/**
+ * Wallets y funders en una sola pantalla (la de Funder se quitó el 2026-12-15): los funders son la entrada «Funders» de la
+ * columna de carpetas, con las mismas herramientas (crear, importar, predeterminado, archivar, exportar, borrar). Arriba,
+ * la tarjeta del funder predeterminado (saldo, depositar, retirar) y en la barra «Fund wallets».
+ */
+export function WalletsView({ initialFolder = "all", openFund = false }: { initialFolder?: string; openFund?: boolean }) {
   const [wallets, setWallets] = useState<WalletDto[] | null>(null);
   const [folders, setFolders] = useState<FolderDto[]>([]);
-  const [folder, setFolder] = useState<string>("all");
+  const [folder, setFolderRaw] = useState<string>(initialFolder);
+  const kind: Kind = folder === "funders" ? "funder" : "wallet";
   const [query, setQuery] = useState("");
   const [role, setRole] = useState("all");
   const [showArchived, setShowArchived] = useState(false);
@@ -56,7 +64,21 @@ export function WalletsView({ kind }: { kind: Kind }) {
   const profile = useSession((s) => s.status?.profile);
   const [airdropping, setAirdropping] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const [dialog, setDialog] = useState<null | "create" | "import" | "delete" | "role" | "rename" | "folder" | "deposit" | "transfer" | "disperse" | "collect" | "reclaim">(null);
+  const [dialog, setDialog] = useState<null | "create" | "import" | "delete" | "role" | "rename" | "folder" | "deposit" | "transfer" | "fund" | "collect" | "reclaim" | "funder-deposit" | "funder-withdraw">(openFund ? "fund" : null);
+  // Cambiar entre wallets y funders vacía la selección: las herramientas no son las mismas
+  const setFolder = (f: string) => {
+    if ((f === "funders") !== (folder === "funders")) setSel(new Set());
+    setFolderRaw(f);
+  };
+  // La paleta y los enlaces llegan con ?folder= o ?fund=1 también cuando la pantalla ya está abierta
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sincroniza con la URL nueva
+    setFolderRaw(initialFolder);
+  }, [initialFolder]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sincroniza con la URL nueva
+    if (openFund) setDialog("fund");
+  }, [openFund]);
   const [revealed, setRevealed] = useState<{ label: string; address: string; secretKey: string }[] | null>(null);
   const [loadError, setLoadError] = useState("");
 
@@ -81,7 +103,7 @@ export function WalletsView({ kind }: { kind: Kind }) {
     const q = query.trim().toLowerCase();
     return ofKind.filter(
       (w) =>
-        (folder === "all" || (folder === "none" ? w.folderIds.length === 0 : w.folderIds.includes(folder))) &&
+        (folder === "all" || folder === "funders" || (folder === "none" ? w.folderIds.length === 0 : w.folderIds.includes(folder))) &&
         (role === "all" || (role === "none" ? !w.role : w.role === role)) &&
         (!q || w.label.toLowerCase().includes(q) || w.address.toLowerCase().includes(q)) &&
         (!hideEmpty || (balances[w.address] ?? 0n) > 0n),
@@ -113,6 +135,8 @@ export function WalletsView({ kind }: { kind: Kind }) {
   const title = kind === "funder" ? "Funders" : "Wallets";
   const chainOff = !chainStatus || chainStatus.mode === "off";
   const allActive = (wallets ?? []).filter((w) => !w.archived);
+  const funders = allActive.filter((w) => w.kind === "funder");
+  const defaultFunder = funders.find((w) => w.isDefaultFunder) ?? null;
   const withBalance = selected.filter((w) => (balances[w.address] ?? 0n) > 0n);
   const ids = selected.map((w) => w.id);
   // Exportar no pide la contraseña (decisión de Nicol): las claves salen tapadas y con temporizador, y queda en el registro.
@@ -125,14 +149,14 @@ export function WalletsView({ kind }: { kind: Kind }) {
     }
   };
 
-  const folderName = folder === "all" ? "Todas" : folder === "none" ? "Sin carpeta" : (folders.find((f) => f.id === folder)?.name ?? "Todas");
+  const folderName = folder === "all" ? "Todas" : folder === "none" ? "Sin carpeta" : folder === "funders" ? "Funders" : (folders.find((f) => f.id === folder)?.name ?? "Todas");
   const one = selected.length === 1;
   const none = selected.length === 0;
 
   return (
     <div className="app-fill relative flex min-h-[480px] overflow-hidden">
       {/* ── Carpetas ── */}
-      <FoldersColumn folders={folders} wallets={ofKind} current={folder} onPick={setFolder} reload={load} onDeposit={one && !chainOff ? () => setDialog("deposit") : undefined} />
+      <FoldersColumn folders={folders} wallets={(wallets ?? []).filter((w) => w.kind === "wallet")} funders={(wallets ?? []).filter((w) => w.kind === "funder").length} current={folder} onPick={setFolder} reload={load} onDeposit={one && !chainOff ? () => setDialog("deposit") : undefined} />
 
       {/* ── Barra de acciones y tabla, a todo el ancho ── */}
       <section aria-label={title} className="flex min-w-0 flex-1 flex-col">
@@ -146,7 +170,18 @@ export function WalletsView({ kind }: { kind: Kind }) {
           </span>
         </div>
 
-        <div className="mx-3 mt-3 shrink-0 rounded-[var(--radius-md)] border border-line bg-surface-1">
+        <FunderCard
+          funder={defaultFunder}
+          funders={funders}
+          loading={wallets === null}
+          chainOff={chainOff}
+          onDeposit={() => setDialog("funder-deposit")}
+          onWithdraw={() => setDialog("funder-withdraw")}
+          onCreate={() => (setFolder("funders"), setDialog("create"))}
+          onDefault={(id) => run(() => api("/funders/default", { method: "POST", body: { id } }), "Funder predeterminado cambiado")}
+        />
+
+        <div className="mx-3 mt-2.5 shrink-0 rounded-[var(--radius-md)] border border-line bg-surface-1">
           {/* filtros */}
           <div className="flex flex-wrap items-center gap-2 p-1.5">
             <span className="chip num h-8 rounded-[var(--radius-sm)] bg-surface-2 px-2.5 text-[12px] text-fg">
@@ -177,9 +212,9 @@ export function WalletsView({ kind }: { kind: Kind }) {
             <ToolBtn icon={Plus} label="Crear" primary onClick={() => setDialog("create")} />
             <ToolBtn icon={Upload} label="Importar" onClick={() => setDialog("import")} />
             <span aria-hidden className="mx-1.5 h-5 w-px bg-line" />
-            <ToolBtn icon={ArrowDownToLine} label="Depositar" disabled={!one || chainOff} hint="Selecciona una wallet" onClick={() => setDialog("deposit")} />
+            {/* Depositar en una wallet está al pie de la columna de carpetas, y en el funder, en su tarjeta */}
             <ToolBtn icon={Send} label="Transferir" disabled={!one || chainOff} hint="Selecciona una wallet" onClick={() => setDialog("transfer")} />
-            {kind === "wallet" && <ToolBtn icon={Split} label="Dispersar" disabled={none || chainOff} hint="Selecciona las wallets de destino" onClick={() => setDialog("disperse")} />}
+            {kind === "wallet" && <ToolBtn icon={HandCoins} label="Fund wallets" disabled={chainOff || !defaultFunder} hint={defaultFunder ? "Sin RPC" : "Crea un funder primero"} onClick={() => setDialog("fund")} />}
             <ToolBtn icon={Layers} label="Recolectar" disabled={none || chainOff} hint="Selecciona las wallets de origen" onClick={() => setDialog("collect")} />
             <ToolBtn icon={Recycle} label="Recuperar rent" disabled={none || chainOff} hint="Selecciona wallets" onClick={() => setDialog("reclaim")} />
             <span aria-hidden className="mx-1.5 h-5 w-px bg-line" />
@@ -254,7 +289,7 @@ export function WalletsView({ kind }: { kind: Kind }) {
             <span className="text-warn">{chainStatus.error ?? "Sin RPC configurado."}</span>
           ) : (
             <span className="min-w-0 truncate">
-              {kind === "wallet" ? "Selecciona una wallet para depositar o transferir, o varias para dispersar o recolectar." : "Elige otro funder predeterminado antes de archivar o borrar el actual."}
+              {kind === "wallet" ? "Fund wallets envía SOL desde el funder predeterminado. Selecciona una wallet para depositar o transferir, o varias para recolectar." : "Elige otro funder predeterminado antes de archivar o borrar el actual."}
             </span>
           )}
         </p>
@@ -273,7 +308,11 @@ export function WalletsView({ kind }: { kind: Kind }) {
       {dialog === "folder" && <FolderDialog folders={folders} count={ids.length} onClose={() => setDialog(null)} onPick={(fid, op) => run(() => api(`/folders/${fid}/members`, { method: "POST", body: { walletIds: ids, op } }), op === "add" ? "Añadidas a la carpeta" : "Quitadas de la carpeta").then(() => setDialog(null))} />}
       {dialog === "deposit" && selected[0] && <DepositDialog wallet={selected[0]} onClose={() => setDialog(null)} />}
       {dialog === "transfer" && selected[0] && <TransferDialog from={selected[0]} own={allActive} onClose={() => setDialog(null)} onDone={load} />}
-      {dialog === "disperse" && <DisperseDialog funders={allActive.filter((w) => w.kind === "funder")} targets={selected} onClose={() => setDialog(null)} onDone={load} />}
+      {dialog === "fund" && defaultFunder && wallets && (
+        <FundWalletsDialog funder={defaultFunder} wallets={allActive.filter((w) => w.kind === "wallet")} folders={folders} preselected={kind === "wallet" ? ids : []} onClose={() => setDialog(null)} onDone={load} />
+      )}
+      {dialog === "funder-deposit" && defaultFunder && <DepositDialog wallet={defaultFunder} onClose={() => setDialog(null)} />}
+      {dialog === "funder-withdraw" && defaultFunder && <TransferDialog from={defaultFunder} own={allActive} onClose={() => setDialog(null)} onDone={load} />}
       {dialog === "reclaim" && <ReclaimDialog owners={selected} destinations={allActive} onClose={() => setDialog(null)} onDone={() => void refreshBalances()} />}
       {dialog === "collect" && <CollectDialog sources={selected} destinations={allActive.filter((w) => !sel.has(w.id) && (w.kind === "funder" || kind === "funder"))} onClose={() => setDialog(null)} onDone={load} />}
       {dialog === "delete" && withBalance.length > 0 && (
@@ -397,6 +436,57 @@ function VirtualTable({ list, folders, sel, toggle, allSel, toggleAll, balances,
   );
 }
 
+/** El funder predeterminado, en una línea: de dónde sale el SOL de «Fund wallets», con su saldo, depositar y retirar. */
+function FunderCard({ funder, funders, loading, chainOff, onDeposit, onWithdraw, onCreate, onDefault }: { funder: WalletDto | null; funders: WalletDto[]; loading: boolean; chainOff: boolean; onDeposit: () => void; onWithdraw: () => void; onCreate: () => void; onDefault: (id: string) => void }) {
+  const balances = useChain((s) => s.balances);
+  if (loading) return <div className="skeleton mx-3 mt-3 h-12 shrink-0 rounded-[var(--radius-md)]" />;
+  return (
+    <section aria-label="Funder predeterminado" className="mx-3 mt-3 flex h-12 shrink-0 items-center gap-3 rounded-[var(--radius-md)] bg-surface-1 px-3">
+      <span aria-hidden className="tile grid size-8 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-fill text-muted">
+        <Landmark className="size-4" />
+      </span>
+      {funder ? (
+        <>
+          <div className="min-w-0">
+            <p className="text-[11px] leading-tight text-faint">Funder predeterminado</p>
+            {funders.length > 1 ? (
+              <select aria-label="Funder predeterminado" value={funder.id} onChange={(e) => onDefault(e.target.value)} className="-ml-1 max-w-[220px] cursor-pointer truncate rounded bg-transparent px-1 text-[13px] font-semibold text-fg hover:bg-fill">
+                {funders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className="truncate text-[13px] leading-tight font-semibold">{funder.label}</p>
+            )}
+          </div>
+          <Address value={funder.address} className="hidden text-[12px] lg:inline-flex" />
+          <p className="ml-auto text-right">
+            <span className="sr-only">Saldo: </span>
+            <span className="num text-[17px] font-semibold">{fmtLamports(balances[funder.address], 4)}</span>
+          </p>
+          <button onClick={onDeposit} disabled={chainOff} className="btn h-8 text-[12.5px]">
+            <QrCode className="size-3.5" aria-hidden /> Depositar
+          </button>
+          <button onClick={onWithdraw} disabled={chainOff} className="btn h-8 text-[12.5px]">
+            <Send className="size-3.5" aria-hidden /> Retirar
+          </button>
+        </>
+      ) : (
+        <>
+          <p className="min-w-0 text-[13px] text-muted">
+            <span className="font-semibold text-fg">Aún no hay funder.</span> Es la wallet desde la que financias las demás.
+          </p>
+          <button onClick={onCreate} className="btn btn-primary ml-auto h-8 px-3.5 text-[12.5px] font-semibold">
+            <Plus className="size-3.5" aria-hidden /> Crear funder
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
 function EmptyState({ kind, onCreate, onImport }: { kind: Kind; onCreate: () => void; onImport: () => void }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
@@ -427,7 +517,7 @@ function FolderItem({ id, label, n, icon, current, onPick }: { id: string; label
   );
 }
 
-function FoldersColumn({ folders, wallets, current, onPick, reload, onDeposit }: { folders: FolderDto[]; wallets: WalletDto[]; current: string; onPick: (id: string) => void; reload: () => Promise<void>; onDeposit?: () => void }) {
+function FoldersColumn({ folders, wallets, funders, current, onPick, reload, onDeposit }: { folders: FolderDto[]; wallets: WalletDto[]; funders: number; current: string; onPick: (id: string) => void; reload: () => Promise<void>; onDeposit?: () => void }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -448,6 +538,7 @@ function FoldersColumn({ folders, wallets, current, onPick, reload, onDeposit }:
       <p className="telemetry px-2 pt-2 pb-2.5">Carpetas</p>
       <FolderItem current={current} onPick={onPick} id="all" label="Todas" n={wallets.length} icon={<Layers className="size-3.5 shrink-0" aria-hidden />} />
       <FolderItem current={current} onPick={onPick} id="none" label="Sin carpeta" n={wallets.filter((w) => w.folderIds.length === 0).length} icon={<FolderMinus className="size-3.5 shrink-0" aria-hidden />} />
+      <FolderItem current={current} onPick={onPick} id="funders" label="Funders" n={funders} icon={<Landmark className="size-3.5 shrink-0" aria-hidden />} />
       <div className="my-2 h-px bg-line" />
       <div className="scroll-thin min-h-0 flex-1 space-y-0.5 overflow-y-auto">
         {folders.map((f) =>

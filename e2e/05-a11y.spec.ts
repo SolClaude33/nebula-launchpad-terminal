@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DATA_ROOT } from "./harness";
 import { shared, loginUi } from "./helpers";
 
-const ROUTES = ["/", "/wallets", "/funder", "/launches", "/launches/drafts", "/launch/new", "/t/LIVE", "/automations", "/rewards", "/activity", "/tracker", "/settings", "/admin", "/account/password"];
+const ROUTES = ["/", "/wallets", "/wallets?folder=funders", "/launches", "/launches/drafts", "/launch/new", "/t/LIVE", "/automations", "/rewards", "/activity", "/tracker", "/settings", "/admin", "/account/password"];
 const SIZES = [
   { width: 1024, height: 768 },
   { width: 1440, height: 900 },

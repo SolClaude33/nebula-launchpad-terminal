@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { WalletsView } from "@/components/wallets/wallets-view";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Funder" };
-
+// El funder vive ahora dentro de Wallets (carpeta «Funders» y la tarjeta de arriba): la ruta antigua lleva allí.
 export default function FunderPage() {
-  return <WalletsView kind="funder" />;
+  redirect("/wallets?folder=funders");
 }

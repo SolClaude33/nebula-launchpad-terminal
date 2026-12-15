@@ -356,7 +356,7 @@ export function DisperseDialog({ funders, targets, onClose, onDone, defaultAmoun
       {input ? (
         <OperationPanel input={input} title="Dispersión" onClose={onClose} onDone={onDone} />
       ) : funders.length === 0 ? (
-        <p className="mt-3 text-[13px] text-muted">Crea un funder primero en la pantalla Funder.</p>
+        <p className="mt-3 text-[13px] text-muted">Crea un funder primero en Wallets (carpeta Funders).</p>
       ) : (
         <form
           className="mt-4 space-y-3"

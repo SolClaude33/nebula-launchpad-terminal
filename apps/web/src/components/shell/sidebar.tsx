@@ -8,7 +8,6 @@ import {
   Bot,
   PanelLeft,
   Coins,
-  Landmark,
   LayoutDashboard,
   Layers,
   Radar,
@@ -41,7 +40,6 @@ const NAV: { group: string; items: Item[] }[] = [
     group: "Fondos",
     items: [
       { label: "Wallets", href: "/wallets", icon: Wallet, ready: true },
-      { label: "Funder", href: "/funder", icon: Landmark, ready: true },
       { label: "Comisiones", href: "/rewards", icon: Coins, ready: true },
     ],
   },

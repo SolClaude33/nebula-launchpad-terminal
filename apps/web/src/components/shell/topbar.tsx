@@ -18,7 +18,6 @@ function titleFor(path: string) {
   if (path === "/t") return ["Live", "Abrir token"];
   if (path.startsWith("/launch/")) return ["Lanzar", "Nuevo lanzamiento"];
   if (path.startsWith("/wallets")) return ["Fondos", "Wallets"];
-  if (path.startsWith("/funder")) return ["Fondos", "Funder"];
   if (path.startsWith("/rewards")) return ["Fondos", "Comisiones"];
   if (path.startsWith("/settings")) return ["Sistema", "Ajustes"];
   if (path.startsWith("/activity")) return ["Sistema", "Actividad"];
@@ -114,7 +113,7 @@ function FunderPill() {
   }, [unlocked]);
   if (funder === undefined) return null;
   return (
-    <Link href="/funder" title={funder ? `Funder predeterminado · ${funder.label}` : "Aún no hay funder"} className="flex h-7 items-center gap-2 rounded-full bg-fill px-3 text-[12.5px] transition-colors hover:bg-fill-hi">
+    <Link href="/wallets?folder=funders" title={funder ? `Funder predeterminado · ${funder.label}` : "Aún no hay funder"} className="flex h-7 items-center gap-2 rounded-full bg-fill px-3 text-[12.5px] transition-colors hover:bg-fill-hi">
       <Landmark className="size-3.5 text-muted" aria-hidden />
       <span className="sr-only">Funder predeterminado:</span>
       {funder ? <span className="num">{fmtLamports(balances[funder.address], 3)}</span> : <span className="text-muted">Sin funder</span>}
