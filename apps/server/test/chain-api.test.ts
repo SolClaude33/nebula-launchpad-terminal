@@ -12,7 +12,7 @@ describe("API de cadena", () => {
   it("E2E-04 (parcial) · airdrop de prueba y saldos reales por wallet", async () => {
     const a: App = await makeApp();
     apps.push(a);
-    expect((await a.call("GET", "/api/chain/status")).json).toMatchObject({ profile: "test", mode: "mock", healthy: true });
+    expect((await a.call("GET", "/api/chain/status")).json).toMatchObject({ profile: "test", mode: "mock", healthy: true, solUsd: { usd: 150 } });
     const ws = (await a.call("POST", "/api/wallets", { count: 3, kind: "funder" })).json.wallets;
     const ids = ws.map((w: { id: string }) => w.id);
     expect((await a.call("POST", "/api/dev/airdrop", { walletIds: ids.slice(0, 2), sol: 10 })).json.ok).toBe(2);
@@ -31,7 +31,7 @@ describe("API de cadena", () => {
       app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body ? { "content-type": "application/json" } : {}) }, payload: body ? JSON.stringify(body) : undefined });
     await inj("PUT", "/api/settings", { rpcPrimaryHttp: "https://api.mainnet-beta.solana.com" });
     const st = (await inj("GET", "/api/chain/status")).json();
-    expect(st).toMatchObject({ mode: "off", healthy: false });
+    expect(st).toMatchObject({ mode: "off", healthy: false, solUsd: null });
     expect(st.error).toMatch(/debe ser local/);
     expect((await inj("GET", "/api/wallets/balances")).statusCode).toBe(409);
   });

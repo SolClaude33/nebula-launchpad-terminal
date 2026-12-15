@@ -11,16 +11,30 @@ import { ownedWallets, uid } from "../owner";
 export const chainRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
+    const solUsdQuick = async () => {
+      let t: NodeJS.Timeout | undefined;
+      const late = new Promise<null>((r) => (t = setTimeout(() => r(null), 1500)));
+      try {
+        return await Promise.race([ctx.chain.get().reader.solUsd().catch(() => null), late]);
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(t);
+      }
+    };
     // Estado del RPC para la topbar: no expone nada sensible y no cuenta como actividad
     // sendPerSec: límite de envíos por segundo de Ajustes (p. ej. 1 en Helius Free); 0 = sin límite
     // jito: propina por compra, venta y creación (0 si está apagado) para las vistas previas de la web; `simulated` en
     // el perfil de pruebas (la propina va en la tx, pero no se envía nada al Block Engine)
+    // solUsd: precio de SOL del oráculo para la barra de estado (el lector lo guarda 30 s: una lectura del RPC cada
+    // 30 s para todas las cuentas); si el RPC tarda más de 1,5 s, va sin precio y no frena el resto del estado
     app.get("/chain/status", async (req) => {
       // la propina es de cada cuenta; Jito activado y el RPC, de todos
       const me = req.user?.id ?? null;
       const j = ctx.chain.jito(me);
       const mode = ctx.chain.state().mode;
-      return { profile: ctx.profile, ...ctx.chain.state(), sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
+      const solUsd = mode === "off" ? null : await solUsdQuick();
+      return { profile: ctx.profile, ...ctx.chain.state(), solUsd, sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
     });
 
     // Saldos de todas las wallets activas (lecturas en lotes de 100)

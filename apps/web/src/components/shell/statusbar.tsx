@@ -1,7 +1,7 @@
 "use client";
 
-// Barra de estado inferior, en todas las pantallas: el RPC (estado y latencia), Jito, el precio de SOL cuando el
-// Live lo tiene, el perfil y el tema. La cuenta y «Cerrar sesión» van en la barra superior.
+// Barra de estado inferior, en todas las pantallas: el RPC (estado y latencia), Jito, el precio de SOL, el perfil y
+// el tema. La cuenta y «Cerrar sesión» van en la barra superior.
 import { useEffect } from "react";
 import Link from "next/link";
 import { Moon, Sun } from "lucide-react";
@@ -77,9 +77,11 @@ function JitoStatus() {
   );
 }
 
-/** Precio SOL/USD del oráculo (Pyth) que usa el Live; sin precio aún, no se muestra. */
+/** Precio SOL/USD del oráculo (Pyth): el del Live si hay uno abierto y, si no, el de /chain/status; sin precio, no se muestra. */
 function SolPrice() {
-  const p = useLive((s) => s.solUsd);
+  const live = useLive((s) => s.solUsd);
+  const status = useChain((s) => s.status?.solUsd ?? null);
+  const p = live ?? status;
   if (!p) return null;
   return (
     <span title={`Pyth SOL/USD · publicado ${new Date(p.publishedAt).toLocaleString("es-ES")}`}>
