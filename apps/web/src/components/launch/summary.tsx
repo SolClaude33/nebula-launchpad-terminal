@@ -134,7 +134,7 @@ export function LaunchCostBreakdown() {
             <span className="num text-fg">{fmtLamports(compras, 3)}</span> en compras · <span className="num text-fg">≈ {fmtLamports(total - compras, 4)}</span> en fees, propinas y rent
           </p>
         </div>
-        <p className="font-display num text-[22px] leading-none">≈ {fmtLamports(total, 4)}</p>
+        <p className="font-display num shrink-0 text-[22px] leading-none whitespace-nowrap">≈ {fmtLamports(total, 4)}</p>
       </div>
       {/* la barra: decorativa para lectores de pantalla, que tienen las mismas cifras en la lista de debajo */}
       <div aria-hidden className="costbar mt-3">
@@ -158,7 +158,10 @@ export function LaunchCostBreakdown() {
   );
 }
 
-/** Estimaciones del adaptador para la revisión: market cap, supply del dev y de los holders, graduación. */
+/**
+ * Estimaciones del adaptador para la revisión: market cap, supply del dev y de tus wallets, fee del pad y graduación.
+ * Va dentro de la isla del token en Revisar (es lo que resulta para ese token), las cuatro cifras en una fila.
+ */
 export function LaunchEstimates() {
   const c = useLaunchCosts();
   const q = useQuote(c.devBuy, c.amounts);
@@ -166,34 +169,36 @@ export function LaunchEstimates() {
   const devTokens = q ? BigInt(q.devTokens) : 0n;
   const holderTokens = q ? q.buyTokens.reduce((a, t) => a + BigInt(t), 0n) : 0n;
   const rows: [string, string, string][] = [
-    ["Market cap tras las compras", q ? fmtLamports(BigInt(q.marketCapLamports), 2) : "N/D", "Reservas de la curva tras el dev buy y las compras del plan, calculadas por el adaptador de Pump.fun."],
-    ["Supply del dev", q ? `${pct(devTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Tokens del dev buy ÷ supply total, con las fees del programa."],
-    ["Supply de tus wallets", q ? `${pct(holderTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Suma de las compras del bundle y del snipe, en orden, sobre la misma curva."],
+    ["Market cap", q ? fmtLamports(BigInt(q.marketCapLamports), 2) : "N/D", "Tras el dev buy y las compras del plan: reservas de la curva calculadas por el adaptador de Pump.fun."],
+    ["Dev", q ? `${pct(devTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Supply del dev: tokens del dev buy ÷ supply total, con las fees del programa."],
+    ["Tus wallets", q ? `${pct(holderTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Supply de tus wallets: suma de las compras del bundle y del snipe, en orden, sobre la misma curva."],
     ["Fee del pad", q ? `${(q.padFeeBps / 100).toLocaleString("es-ES")} %` : "N/D", "Incluida en cada compra."],
   ];
   return (
-    <div className="isle overflow-visible p-4">
-      <p className="mb-2.5 text-[15px] font-semibold">Estimación</p>
-      <dl className="space-y-1.5 text-[12.5px]">
-        {rows.map(([k, v, t]) => (
-          <div key={k} className="flex items-center justify-between gap-2">
-            <dt className="flex items-center gap-1 text-muted">
-              {k} <Tip text={t} align="right" />
+    <section aria-labelledby="review-estimates" className="rounded-[var(--radius-md)] bg-fill px-3.5 py-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 id="review-estimates" className="text-[13px] font-semibold">
+          Estimación
+        </h3>
+        <p className="flex min-w-0 flex-1 items-center justify-end gap-2 text-[11.5px] text-muted">
+          <span className="shrink-0">Hacia la graduación</span>
+          <span aria-hidden className="h-1.5 max-w-[120px] flex-1 overflow-hidden rounded-full bg-surface-3">
+            <span className="block h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${q?.graduationPct ?? 0}%` }} />
+          </span>
+          <span className="num shrink-0 text-fg">{q ? `${q.graduationPct.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` : "N/D"}</span>
+        </p>
+      </div>
+      <dl className="mt-2 grid grid-cols-4 gap-x-3 text-[12.5px]">
+        {rows.map(([k, v, t], i) => (
+          <div key={k} className="min-w-0">
+            <dt className="flex items-center gap-1 text-[12px] text-muted">
+              <span className="truncate">{k}</span> <Tip text={t} align={i > 1 ? "right" : "left"} />
             </dt>
-            <dd className="num">{v}</dd>
+            <dd className="num mt-0.5 text-[14px] font-medium">{v}</dd>
           </div>
         ))}
       </dl>
-      <div className="mt-3">
-        <div className="flex justify-between text-[11.5px] text-muted">
-          <span>Hacia la graduación</span>
-          <span className="num">{q ? `${q.graduationPct.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` : "N/D"}</span>
-        </div>
-        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
-          <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${q?.graduationPct ?? 0}%` }} />
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
