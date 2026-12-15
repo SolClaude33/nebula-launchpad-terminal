@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-type Opts = { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown; raw?: boolean };
+type Opts = { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown; raw?: boolean; signal?: AbortSignal };
 
 /**
  * Cuenta con la que esta pestaña cree estar (la fija `useSession`). Va en cada petición (`x-nox-user`): si otra
@@ -33,8 +33,10 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
   if (expectedUser) headers["x-nox-user"] = expectedUser;
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body), cache: "no-store", credentials: "same-origin" });
-  } catch {
+    res = await fetch(`/api${path}`, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body), cache: "no-store", credentials: "same-origin", signal: opts.signal });
+  } catch (e) {
+    // una petición cancelada (`signal`) no es «sin conexión»: quien la canceló ya no espera respuesta
+    if (opts.signal?.aborted) throw e;
     throw new ApiError(0, "OFFLINE", "No hay conexión con el servidor.");
   }
   if (opts.raw && res.ok) return (await res.blob()) as T;

@@ -5,10 +5,11 @@
 // del token (vanity, opcional y plegable). Cabe entero a 1280 × 720.
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { isSolanaAddress } from "@nebula/shared";
-import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload, X } from "lucide-react";
+import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { uiZoom } from "@/lib/ui-zoom";
+import { useTokenImage } from "@/lib/token-image";
 import { fieldErrors, useDraft, type Draft } from "@/lib/draft";
 import { FieldCard, GroupLabel } from "./ui";
 import { LaunchpadIsle } from "./step-chain";
@@ -270,6 +271,7 @@ function VanityIsle({ draftId }: { draftId: string }) {
 }
 
 type CloneResult = { mint: string; source: "nebula" | "chain"; name: string; symbol: string; description: string; links: { x: string; telegram: string; web: string }; image: { cid: string; contentType: string; size: number; preview: string | null } | null; warnings: string[] };
+type ClonePreview = { mint: string; name: string; symbol: string; hasImage: boolean };
 
 /** El texto sin validar no sale de esta función ni pasa por el estado del formulario. */
 function clipboardMint(text: string) {
@@ -290,13 +292,16 @@ function canRead(state: PermissionState) {
   return true;
 }
 
-/** REQ-LAUNCH-005. Lectura del portapapeles y sugerencia del paso Token (el único que lee). */
+/**
+ * REQ-LAUNCH-005. Lectura del portapapeles del paso Token (el único que lee). Detectar no es aplicar (Nicol,
+ * 2026-12-15: «que no se aplique a nuestra metadata a menos que aprietes el botón Clonar»): un CA detectado, pegado
+ * o escrito solo rellena el campo y enseña su vista previa; los metadatos del borrador cambian únicamente con «Clonar».
+ */
 export function useClone(draftId: string, step: number) {
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
   const lastRead = useRef("");
   const pasting = useRef(false);
-  const [suggestion, suggest] = useState("");
   const [mint, setMint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -306,17 +311,17 @@ export function useClone(draftId: string, step: number) {
   function edit(value: string) {
     request.current++;
     pasting.current = false;
-    suggest("");
     setMint(value);
     setError(null);
     setBusy(false);
   }
 
-  async function run(address: string, source: "manual" | "automatic" | "suggestion" = "manual") {
+  /** «Clonar»: lo único que copia los metadatos (y sube la imagen) al borrador. */
+  async function run(address: string) {
     if (!isSolanaAddress(address)) return;
     const { draft: d, set } = useDraft.getState();
     if (d.draftId !== draftId || d.upload.status === "uploading") return;
-    if (source === "manual" && hasMetadata(d) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
+    if (hasMetadata(d) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
     edit(address);
     lastRead.current = address;
     const id = ++request.current;
@@ -326,7 +331,6 @@ export function useClone(draftId: string, step: number) {
       const c = await api<CloneResult>("/launches/clone", { method: "POST", body: { mint: address } });
       if (id !== request.current) return;
       if (useDraft.getState().draft !== d) {
-        if (source === "automatic") return suggest(address);
         setError("El borrador cambió. Vuelve a clonar si quieres sustituir los metadatos.");
         return;
       }
@@ -345,13 +349,13 @@ export function useClone(draftId: string, step: number) {
     }
   }
 
+  // Un CA nuevo en el portapapeles rellena el campo (si el operador no está escribiendo otro); nunca clona.
   const detected = useEffectEvent((address: string) => {
-    if (!address || address === lastRead.current || pasting.current) return;
+    if (!address || address === lastRead.current || pasting.current || busy) return;
     const { draft, hydrated } = useDraft.getState();
     if (!hydrated || draft.draftId !== draftId) return;
     lastRead.current = address;
-    if (busy || hasMetadata(draft) || draft.upload.status === "uploading") suggest(address);
-    else void run(address, "automatic");
+    edit(address);
   });
 
   useEffect(() => {
@@ -379,13 +383,11 @@ export function useClone(draftId: string, step: number) {
     };
   }, [draftId, step]);
 
+  /** «Pegar» o Ctrl+V: el CA validado entra en el campo; los metadatos no cambian hasta «Clonar». */
   function accept(address: string) {
     edit(address);
     input.current?.focus();
-    if (address) {
-      lastRead.current = address;
-      void run(address);
-    }
+    if (address) lastRead.current = address;
   }
 
   async function paste() {
@@ -401,21 +403,70 @@ export function useClone(draftId: string, step: number) {
     if (id === request.current) accept(address);
   }
 
-  return { mint, busy, error, input, edit, run, paste, accept, suggestion, dismiss: () => suggest(""), clear: () => edit("") };
+  return { mint, busy, error, input, edit, run, paste, accept, clear: () => edit("") };
 }
 
-export function CloneSuggestion({ clone }: { clone: ReturnType<typeof useClone> }) {
-  const uploading = useDraft((s) => s.draft.upload.status === "uploading");
-  const ca = clone.suggestion;
+type PreviewState = { state: "idle" } | { state: "loading" } | { state: "found"; token: ClonePreview } | { state: "missing"; message: string };
+
+/**
+ * Nombre, símbolo y foto del token de un CA válido, sin tocar el borrador: `GET /launches/clone/preview` (no sube
+ * nada) y la foto por la misma ruta que el Live. Al cambiar de CA se cancela la petición anterior.
+ */
+function useClonePreview(address: string): PreviewState {
+  const valid = isSolanaAddress(address);
+  const [got, setGot] = useState<{ mint: string; token: ClonePreview | null; message: string } | null>(null);
+  useEffect(() => {
+    if (!valid) return;
+    const ctl = new AbortController();
+    // un respiro para no pedir nada mientras se escribe a mano
+    const t = setTimeout(() => {
+      api<ClonePreview>(`/launches/clone/preview?mint=${encodeURIComponent(address)}`, { signal: ctl.signal })
+        .then((token) => setGot({ mint: address, token, message: "" }))
+        .catch((e: unknown) => {
+          if (ctl.signal.aborted) return;
+          const err = e as ApiError;
+          setGot({ mint: address, token: null, message: err.status === 404 ? "No se encontró ese token." : err.message || "No se pudo consultar el token." });
+        });
+    }, 150);
+    return () => {
+      clearTimeout(t);
+      ctl.abort();
+    };
+  }, [address, valid]);
+  if (!valid) return { state: "idle" };
+  if (!got || got.mint !== address) return { state: "loading" };
+  return got.token ? { state: "found", token: got.token } : { state: "missing", message: got.message };
+}
+
+function ClonePreviewLine({ preview }: { preview: PreviewState }) {
+  const found = preview.state === "found" ? preview.token : null;
+  const img = useTokenImage(found?.hasImage ? found.mint : null);
+  if (preview.state === "loading")
+    return (
+      <span className="flex min-w-0 flex-1 items-center gap-2" aria-label="Buscando el token">
+        <span aria-hidden className="size-8 shrink-0 animate-pulse rounded-[var(--radius-sm)] bg-fill-hi" />
+        <span aria-hidden className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <span className="h-2.5 w-28 max-w-full animate-pulse rounded-full bg-fill-hi" />
+          <span className="h-2 w-14 animate-pulse rounded-full bg-fill" />
+        </span>
+      </span>
+    );
+  if (!found) return null;
   return (
-    <div className="flex items-center gap-1" aria-live="polite">
-      <button type="button" className="btn h-8 px-3 text-[12.5px] text-accent" disabled={clone.busy || uploading} title="Sustituir los metadatos del borrador por los de este token" onClick={() => void clone.run(ca, "suggestion")}>
-        <Copy className="size-3.5" aria-hidden /> Clonar {ca.slice(0, 5)}…{ca.slice(-5)}
-      </button>
-      <button type="button" className="btn btn-ghost size-8 shrink-0 p-0" aria-label="Descartar sugerencia" onClick={clone.dismiss}>
-        <X className="size-4" aria-hidden />
-      </button>
-    </div>
+    <span className="flex min-w-0 flex-1 items-center gap-2" aria-label={`Token encontrado: ${found.name || "sin nombre"}${found.symbol ? `, $${found.symbol}` : ""}`}>
+      <span aria-hidden className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-[var(--radius-sm)] bg-fill text-[11px] font-semibold text-muted">
+        {img ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={img} alt="" className="size-full object-cover" />
+        ) : (
+          (found.symbol || found.name || "?").slice(0, 2).toUpperCase()
+        )}
+      </span>
+      <span aria-hidden className="min-w-0 leading-tight">
+        <span className="block truncate text-[13px] font-semibold">{found.name || "Sin nombre"}</span>
+        <span className="num block truncate text-[12px] text-muted">{found.symbol ? `$${found.symbol}` : "sin símbolo"}</span>
+      </span>
+    </span>
   );
 }
 
@@ -423,6 +474,8 @@ function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
   const { mint, busy, error, input, edit, run, paste, accept } = clone;
   const uploading = useDraft((s) => s.draft.upload.status === "uploading");
   const address = mint.trim();
+  const preview = useClonePreview(address);
+  const hint = error ?? (busy ? "Copiando metadatos…" : uploading ? "Espera a que termine la subida." : preview.state === "missing" ? preview.message : preview.state === "idle" ? "Pega un CA para ver el token. Solo «Clonar» copia sus datos." : "");
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (!busy) void run(address); }}>
       <div className="fcard !block !py-1.5" data-invalid={error ? "true" : undefined}>
@@ -449,19 +502,15 @@ function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
           aria-describedby="clone-hint"
         />
       </div>
-      {clone.suggestion ? (
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <p id="clone-hint" className="text-[12px] text-muted">Sustituir metadatos</p>
-          <CloneSuggestion clone={clone} />
-        </div>
-      ) : <div className="mt-2 flex items-center gap-3">
-        <p id="clone-hint" aria-live="polite" className={error ? "flex-1 text-[12px] text-sell" : "flex-1 text-[12px] text-muted"}>
-          {error ?? (busy ? "Cargando metadatos…" : uploading ? "Espera a que termine la subida." : "Se copian al borrador y puedes editarlos.")}
+      <div className="mt-2 flex min-h-8 items-center gap-3">
+        {!error && !busy && (preview.state === "loading" || preview.state === "found") ? <ClonePreviewLine preview={preview} /> : null}
+        <p id="clone-hint" aria-live="polite" className={`${hint ? "flex-1" : "sr-only"} text-[12px] ${error || preview.state === "missing" ? "text-sell" : "text-muted"}`}>
+          {hint}
         </p>
         <button type="submit" disabled={!isSolanaAddress(address) || busy || uploading} className="btn h-8 shrink-0 px-3 text-[12.5px]">
           {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Copy className="size-3.5" aria-hidden />} Clonar
         </button>
-      </div>}
+      </div>
     </form>
   );
 }
