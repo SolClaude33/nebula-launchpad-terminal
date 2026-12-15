@@ -1,10 +1,9 @@
 "use client";
 
-// Paso 2 · Metadatos, en el lenguaje de Cadena y Modo: cada dato es una tarjeta de campo (`FieldCard`) con el azulejo
-// de su color, apagado mientras está vacío y encendido cuando tiene valor. A la izquierda, el token (nombre, símbolo,
-// descripción y enlaces); a la derecha, la imagen con su subida y el atajo para clonar otro token.
-import { useRef, useState } from "react";
-import { AtSign, BookOpen, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload } from "lucide-react";
+// Paso 2 · Metadatos editables del token, imagen y clonación por CA.
+import { useEffect, useRef, useState } from "react";
+import { isSolanaAddress } from "@nebula/shared";
+import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { fieldErrors, useDraft } from "@/lib/draft";
@@ -41,7 +40,7 @@ function uploadFile(file: File, onProgress: (p: number) => void): Promise<string
   });
 }
 
-export function StepToken() {
+export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
@@ -222,8 +221,8 @@ export function StepToken() {
             <p className="mt-3 text-[12px] leading-relaxed text-muted">La imagen se sube al elegirla; los metadatos, al lanzar. Sin subida terminada no se puede lanzar.</p>
 
             <div className="mt-5">
-              <GroupLabel>O clona uno que ya existe</GroupLabel>
-              <CloneBar />
+              <GroupLabel>Clonar metadatos</GroupLabel>
+              <CloneBar clone={clone} />
             </div>
           </div>
         </section>
@@ -234,21 +233,44 @@ export function StepToken() {
 
 type CloneResult = { mint: string; source: "nebula" | "chain"; name: string; symbol: string; description: string; links: { x: string; telegram: string; web: string }; image: { cid: string; contentType: string; size: number; preview: string | null } | null; warnings: string[] };
 
-/** REQ-LAUNCH-005: clonar solo rellena el formulario; todo se puede editar después. */
-function CloneBar() {
-  const d = useDraft((s) => s.draft);
-  const set = useDraft((s) => s.set);
+/** El texto sin validar no sale de esta función ni pasa por el estado del formulario. */
+function clipboardMint(text: string) {
+  const address = text.trim();
+  return isSolanaAddress(address) ? address : "";
+}
+
+/** REQ-LAUNCH-005. Cadena y Metadatos comparten la misma acción de pegado. */
+export function useClone(draftId: string) {
+  const input = useRef<HTMLInputElement>(null);
+  const request = useRef(0);
   const [mint, setMint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const valid = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint.trim());
-  const run = async () => {
-    if (!valid || busy) return;
-    if ((d.name || d.symbol || d.image) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
+
+  useEffect(() => () => { request.current++; }, [draftId]);
+
+  function edit(value: string) {
+    request.current++;
+    setMint(value);
+    setError(null);
+    setBusy(false);
+  }
+
+  async function run(address: string) {
+    if (!isSolanaAddress(address)) return;
+    const { draft: d, set } = useDraft.getState();
+    if (d.draftId !== draftId || d.upload.status === "uploading") return;
+    if ((d.name || d.symbol || d.description || d.image || Object.values(d.links).some(Boolean)) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
+    const id = ++request.current;
     setBusy(true);
     setError(null);
     try {
-      const c = await api<CloneResult>("/launches/clone", { method: "POST", body: { mint: mint.trim() } });
+      const c = await api<CloneResult>("/launches/clone", { method: "POST", body: { mint: address } });
+      if (id !== request.current) return;
+      if (useDraft.getState().draft !== d) {
+        setError("El borrador cambió. Vuelve a clonar si quieres sustituir los metadatos.");
+        return;
+      }
       set({
         name: c.name,
         symbol: c.symbol,
@@ -257,39 +279,72 @@ function CloneBar() {
         ...(c.image ? { image: { name: `${c.symbol || "token"}.${c.image.contentType.split("/")[1]}`, size: c.image.size, type: c.image.contentType, url: c.image.preview ?? "" }, upload: { status: "done" as const, progress: 100, cid: c.image.cid } } : {}),
       });
       toast({ tone: c.warnings.length ? "warn" : "buy", title: `Metadatos de $${c.symbol || "?"} copiados`, body: c.warnings.length ? c.warnings.join(" ") : "Revisa y edita lo que quieras antes de lanzar." });
-      setMint("");
     } catch (e) {
-      setError((e as ApiError).message);
+      if (id === request.current) setError((e as ApiError).message);
+    } finally {
+      if (id === request.current) setBusy(false);
     }
-    setBusy(false);
-  };
-  return (
-    <div>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void run();
-        }}
-        className="fcard"
-        data-invalid={error ? "true" : undefined}
+  }
 
-      >
-        <span aria-hidden className={`tile size-9 ${valid ? "" : "tile-off"}`}>
-          <Copy className="size-[18px]" strokeWidth={2.3} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <label htmlFor="clone-mint" className="block text-[12px] leading-tight font-semibold text-muted">
-            Dirección de mint a clonar
-          </label>
-          <input id="clone-mint" value={mint} onChange={(e) => (setMint(e.target.value), setError(null))} spellCheck={false} autoComplete="off" placeholder="Pega la dirección" className="fcard-input num !text-[13px]" aria-invalid={!!error} />
+  function accept(address: string) {
+    edit(address);
+    input.current?.focus();
+    if (address) void run(address);
+  }
+
+  async function paste() {
+    const id = ++request.current;
+    let address = "";
+    try {
+      // Se invoca directamente en el clic, también al pasar de Cadena a Metadatos.
+      address = clipboardMint(await navigator.clipboard.readText());
+    } catch {
+      // Sin permiso o sin API, queda disponible la entrada manual.
+    }
+    if (id === request.current) accept(address);
+  }
+
+  return { mint, busy, error, input, edit, run, paste, accept, clear: () => edit("") };
+}
+
+function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
+  const { mint, busy, error, input, edit, run, paste, accept } = clone;
+  const uploading = useDraft((s) => s.draft.upload.status === "uploading");
+  const address = mint.trim();
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); if (!busy) void run(address); }}>
+      <div className="fcard !block !py-1.5" data-invalid={error ? "true" : undefined}>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label htmlFor="clone-mint" className="text-[12px] font-semibold text-muted">Dirección del token (CA)</label>
+          <button type="button" onClick={paste} disabled={busy || uploading} className="btn h-7 shrink-0 px-2.5 text-[12px]">
+            <ClipboardPaste className="size-3.5" aria-hidden /> Pegar
+          </button>
         </div>
-        <button type="submit" disabled={!valid || busy} className="btn h-8 shrink-0 px-3 text-[12.5px]">
+        <input
+          ref={input}
+          id="clone-mint"
+          value={mint}
+          onChange={(e) => edit(e.target.value)}
+          onPaste={(e) => {
+            e.preventDefault();
+            accept(clipboardMint(e.clipboardData.getData("text/plain")));
+          }}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="Pega o escribe el CA"
+          className="fcard-input font-mono !text-[12px]"
+          aria-invalid={!!error}
+          aria-describedby="clone-hint"
+        />
+      </div>
+      <div className="mt-2 flex items-center gap-3">
+        <p id="clone-hint" aria-live="polite" className={error ? "flex-1 text-[12px] text-sell" : "flex-1 text-[12px] text-muted"}>
+          {error ?? (busy ? "Cargando metadatos…" : uploading ? "Espera a que termine la subida." : "Al pegar un CA se copian los datos al borrador. Puedes editarlos antes de lanzar.")}
+        </p>
+        <button type="submit" disabled={!isSolanaAddress(address) || busy || uploading} className="btn h-8 shrink-0 px-3 text-[12.5px]">
           {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Copy className="size-3.5" aria-hidden />} Clonar
         </button>
-      </form>
-      <p aria-live="polite" className={`mt-1.5 text-[11.5px] leading-snug ${error ? "text-sell" : "text-faint"}`}>
-        {error ?? "Copia nombre, símbolo, descripción, enlaces e imagen. No lanza nada y todo se puede editar."}
-      </p>
-    </div>
+      </div>
+    </form>
   );
 }

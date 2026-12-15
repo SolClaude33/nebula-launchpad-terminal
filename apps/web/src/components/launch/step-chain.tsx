@@ -22,7 +22,7 @@ function PumpGlyph({ className }: { className?: string }) {
   );
 }
 
-export function StepChain({ goto }: { goto: (step: number, field?: string) => void }) {
+export function StepChain({ onClone }: { onClone: () => void }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   return (
@@ -72,9 +72,10 @@ export function StepChain({ goto }: { goto: (step: number, field?: string) => vo
             <VanityMint draftId={d.draftId} />
             <div className="border-t border-line pt-4">
               <p className="mb-2 text-[13px] font-medium text-muted">¿Partes de un token que ya existe?</p>
-              <button onClick={() => goto(2, "clone-mint")} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Copia nombre, símbolo, descripción, enlaces e imagen de un token que ya existe. No lanza nada.">
+              <button type="button" onClick={onClone} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Lee el CA del portapapeles y copia los metadatos al borrador. No lanza nada.">
                 <Copy className="size-3.5" aria-hidden /> Clonar sus metadatos
               </button>
+              <p className="mt-2 text-[12px] text-faint">Usa el CA del portapapeles si das permiso.</p>
             </div>
           </div>
         </section>
