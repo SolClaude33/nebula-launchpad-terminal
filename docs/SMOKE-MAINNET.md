@@ -67,8 +67,7 @@ El RPC, IPFS, la tabla de direcciones, Jito (activado y endpoint), el snipe anti
 
 ## 4. Lanzamiento Manual con dev buy mínimo (`/launch/new`)
 
-- [ ] **Cadena.** Solana y Pump.fun, modo **Classic** y destino de las comisiones a la wallet dev; marca la confirmación del aviso irreversible.
-- [ ] **Metadatos.** Nombre, símbolo, descripción e imagen (PNG pequeña). La subida a Pinata termina sin errores.
+- [ ] **Token.** Nombre, símbolo, descripción e imagen (PNG pequeña); la subida a Pinata termina sin errores. Solana y Pump.fun, modo **Classic** y destino de las comisiones a la wallet dev (el aviso de irreversibilidad es informativo, sin confirmación).
 - [ ] **Modo.** **Manual** (solo la dev).
 - [ ] **Wallets.** La wallet dev y un dev buy de **0,01 SOL**.
 - [ ] **Parámetros.** Slippage del 15 %.
