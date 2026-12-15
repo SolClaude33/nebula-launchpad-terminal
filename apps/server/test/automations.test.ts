@@ -132,7 +132,7 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
     const alt = await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     expect(alt.status, JSON.stringify(alt.json)).toBe(200);
     const draftId = `d-${randomUUID()}`;
-    const cfg = { draftId, name: "Órbita Auto", symbol: "ORBA", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 2n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Órbita Auto", symbol: "ORBA", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 2n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     expect((await call("POST", "/api/launches/preflight", cfg)).json.preflight.ok).toBe(true);
     await call("POST", `/api/launches/${draftId}/execute`);
     const v = await ctx.launches.waitIdle(draftId);

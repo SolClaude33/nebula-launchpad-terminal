@@ -50,7 +50,7 @@ describe.each(backends)("Dashboard y P&L · %s", (backend) => {
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     expect((await call("POST", "/api/launches/alt", { payerWalletId: dev.id })).status).toBe(200);
     const draftId = `d-${randomUUID()}`;
-    const cfg = { draftId, name: "Cuadre", symbol: "PNL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: ((SOL * 3n) / 10n).toString(), mode: "quick", holders: holders.map((h) => ({ walletId: h.id, lamports: (SOL / 5n).toString() })), slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Cuadre", symbol: "PNL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: ((SOL * 3n) / 10n).toString(), mode: "quick", holders: holders.map((h) => ({ walletId: h.id, lamports: (SOL / 5n).toString() })), slippagePct: 15, mayhem: false, feeMode: "creator" };
     const pf = (await call("POST", "/api/launches/preflight", cfg)).json;
     expect(pf.preflight.ok, JSON.stringify(pf.preflight)).toBe(true);
     await call("POST", `/api/launches/${draftId}/execute`);

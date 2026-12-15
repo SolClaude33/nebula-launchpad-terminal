@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { makeApp, PW } from "./helpers";
 
 describe("REQ-LAUNCH-018 / REQ-AUTO-009 · presets", () => {
-  it("guarda, lista, renombra y borra; nunca guarda la identidad del token, la confirmación de comisiones ni el mint", async () => {
+  it("guarda, lista, renombra y borra; nunca guarda la identidad del token, la antigua casilla de comisiones ni el mint", async () => {
     const { call, app } = await makeApp();
     const draft = { draftId: "d-123456789", name: "Mi token", symbol: "MIO", description: "x", image: { url: "data:..." }, links: { x: "https://x.com/a" }, feeAck: true, feeMode: "creator", launchMode: "pro", devBuy: "0,5", plan: ["w1", "w2"], delaysMs: { w2: "500" } };
     const p = await call("PUT", "/api/presets/preset-001", { kind: "launch", name: "Pro 2 SNIPE", data: draft });

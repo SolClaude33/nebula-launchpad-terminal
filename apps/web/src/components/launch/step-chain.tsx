@@ -2,7 +2,7 @@
 
 // Paso 1 · Cadena, en dos columnas para que quepa sin scroll: a la izquierda la blockchain y el launchpad (solo
 // Solana y Pump.fun, decisión de Nicol, 2026-11-07) y las opciones del pad —Classic o Mayhem y el destino de las
-// comisiones con su confirmación (irreversible)—; a la derecha, la dirección del token (mint personalizado) y el
+// comisiones (irreversible)—; a la derecha, la dirección del token (mint personalizado) y el
 // atajo para clonar los metadatos de otro token. Las tarjetas son `.pick`: la elegida se tiñe y marca sus esquinas.
 import { Copy, Crown, Flame, TrendingUp, TriangleAlert, Users } from "lucide-react";
 import { useDraft } from "@/lib/draft";
@@ -57,19 +57,13 @@ export function StepChain({ goto }: { goto: (step: number, field?: string) => vo
             <div>
               <GroupLabel id="pad-fees-label">Comisiones</GroupLabel>
               <div role="radiogroup" aria-labelledby="pad-fees-label" className="grid grid-cols-2 gap-3">
-                <PickCard on={d.feeMode === "creator"} onClick={() => set({ feeMode: "creator", feeAck: false })} title="Creator Fees" sub="Van a la wallet dev" icon={<Crown className="size-5" strokeWidth={2.3} />} tone="var(--c-pink)" />
-                <PickCard on={d.feeMode === "holders"} onClick={() => set({ feeMode: "holders", feeAck: false })} title="Holder Rewards" sub="Se reparten entre los holders" icon={<Users className="size-5" strokeWidth={2.3} />} tone="var(--c-mint)" />
+                <PickCard on={d.feeMode === "creator"} onClick={() => set({ feeMode: "creator" })} title="Creator Fees" sub="Van a la wallet dev" icon={<Crown className="size-5" strokeWidth={2.3} />} tone="var(--c-pink)" />
+                <PickCard on={d.feeMode === "holders"} onClick={() => set({ feeMode: "holders" })} title="Holder Rewards" sub="Se reparten entre los holders" icon={<Users className="size-5" strokeWidth={2.3} />} tone="var(--c-mint)" />
               </div>
-              <label
-                id="feeAck"
-                className={`mt-3 flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-sm)] border px-3 py-2 text-[12.5px] ${d.feeAck ? "border-line bg-surface-1" : "border-warn/35 bg-[var(--warn-soft)]"}${d.review?.includes("feeAck") ? " ring-2 ring-warn/60 ring-offset-2 ring-offset-[var(--bg)]" : ""}`}
-              >
-                <input type="checkbox" checked={d.feeAck} onChange={(e) => set({ feeAck: e.target.checked })} className="mt-0.5 size-4 shrink-0 accent-[var(--warn)]" />
-                <span>
-                  <TriangleAlert className="mr-1 inline size-3.5 -translate-y-px text-warn" aria-hidden />
-                  <strong>{d.feeMode === "creator" ? "Creator Fees" : "Holder Rewards"}</strong> no se puede cambiar después de lanzar. {d.feeMode === "creator" ? "Las comisiones de creador van a la wallet dev." : "Se reparten entre holders; no podrás reclamarlas."}
-                </span>
-              </label>
+              <p className="mt-3 flex items-start gap-2 text-[12.5px] leading-snug text-muted" aria-live="polite">
+                <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" aria-hidden />
+                {d.feeMode === "creator" ? "Después de lanzar no podrás cambiar el destino de las comisiones." : "Tras el lanzamiento no podrás cambiar el destino ni reclamar estas comisiones."}
+              </p>
             </div>
           </div>
         </section>

@@ -40,7 +40,6 @@ describe("Snipe rápido · mock", () => {
     slippagePct: 15,
     mayhem: false,
     feeMode: "creator",
-    feeAck: true,
     ...over,
   });
   const until = async (id: string) => {

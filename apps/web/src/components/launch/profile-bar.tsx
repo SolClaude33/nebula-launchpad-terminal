@@ -3,8 +3,7 @@
 // Perfiles de lanzamiento, en el paso Parámetros: una configuración guardada que se elige de un vistazo —dev buy,
 // cuántas wallets van al bundle y cuántas al snipe, cuánto compra cada una, con qué espera y cuándo vende— y se
 // carga de un clic. También guarda el modo y el Launch Guard.
-// Son los mismos presets de REQ-LAUNCH-018 (API local `/presets`): nunca guardan nombre, imagen, enlaces ni la
-// confirmación de comisiones.
+// Son los mismos presets de REQ-LAUNCH-018 (API local `/presets`): nunca guardan nombre, imagen ni enlaces.
 import { useEffect, useState } from "react";
 import { BookmarkPlus, FolderOpen, Loader2, Trash2 } from "lucide-react";
 import { useDraft } from "@/lib/draft";
@@ -83,7 +82,7 @@ export function ProfileBar() {
     try {
       const same = items?.find((p) => p.name.toLowerCase() === n.toLowerCase());
       const saved = await savePreset("launch", n, launchPresetFrom(d), same?.id);
-      toast({ tone: "info", title: same ? "Perfil actualizado" : "Perfil guardado", body: `«${n}»: modo, wallets, montos, esperas, ventas programadas y Launch Guard (sin nombre, imagen ni confirmación de comisiones).` });
+      toast({ tone: "info", title: same ? "Perfil actualizado" : "Perfil guardado", body: `«${n}»: modo, wallets, montos, esperas, ventas programadas y Launch Guard (sin nombre, imagen ni enlaces).` });
       setName("");
       setItems(await listPresets("launch"));
       setPick(saved.id);
@@ -156,7 +155,7 @@ export function ProfileBar() {
           ))}
         </div>
       )}
-      <p className="w-full text-[11.5px] leading-snug text-faint">Guarda modo, wallets por papel, montos, esperas, ventas y Launch Guard; nunca el nombre, la imagen ni la confirmación de comisiones.</p>
+      <p className="w-full text-[11.5px] leading-snug text-faint">Guarda modo, comisiones, wallets, montos, esperas, ventas y Launch Guard. Conserva los datos del token actual.</p>
     </section>
   );
 }

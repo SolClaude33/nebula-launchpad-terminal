@@ -84,7 +84,7 @@ export async function config(call: Call, owner: Awaited<ReturnType<typeof portfo
   const alt = await call("POST", "/api/launches/alt", { payerWalletId: owner.dev.id });
   expect([200, 403]).toContain(alt.status);
   return {
-    draftId, name, symbol: "ISO", imageCid, mode: "quick", feeMode: "creator", feeAck: true,
+    draftId, name, symbol: "ISO", imageCid, mode: "quick", feeMode: "creator",
     devWalletId: owner.dev.id, devBuyLamports: "300000000", slippagePct: 15,
     holders: [{ walletId: owner.holder.id, lamports: "100000000" }],
   };

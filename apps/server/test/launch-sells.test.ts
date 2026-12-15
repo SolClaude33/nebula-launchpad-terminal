@@ -39,7 +39,6 @@ describe("Ventas programadas del lanzamiento · mock", () => {
     slippagePct: 15,
     mayhem: false,
     feeMode: "creator",
-    feeAck: true,
     ...over,
   });
   const done = async (id: string) => {

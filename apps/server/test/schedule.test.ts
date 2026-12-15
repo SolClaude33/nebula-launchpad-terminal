@@ -24,7 +24,7 @@ async function prepare(a: Awaited<ReturnType<typeof open>>, symbol: string) {
   const imageCid = (await a.call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
   await a.call("POST", "/api/launches/alt", { payerWalletId: dev.id });
   const draftId = `d-${randomUUID()}`;
-  const cfg = { draftId, name: `Programado ${symbol}`, symbol, description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+  const cfg = { draftId, name: `Programado ${symbol}`, symbol, description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
   await a.call("PUT", `/api/drafts/${draftId}`, { draftId, name: cfg.name, symbol });
   expect((await a.call("POST", "/api/launches/preflight", cfg)).json.preflight.ok).toBe(true);
   return { draftId, dev };

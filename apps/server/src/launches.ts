@@ -52,7 +52,6 @@ export const LaunchConfig = z.object({
   slippagePct: z.number().min(0.1).max(50),
   mayhem: z.boolean().default(false),
   feeMode: z.enum(["creator", "holders"]),
-  feeAck: z.literal(true, { message: "Confirma el destino de las comisiones (irreversible)" }),
   /**
    * REQ-LAUNCH-014 · Launch Guard («Complete Early» del Sniper Guard, sin Nuke): si las compras externas
    * acumuladas desde la creación superan el umbral dentro de la ventana, las compras planificadas que

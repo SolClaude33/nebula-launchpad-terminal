@@ -22,7 +22,6 @@ export type Draft = {
   links: { x: string; telegram: string; web: string };
   mode: "classic" | "mayhem";
   feeMode: "creator" | "holders";
-  feeAck: boolean;
   devWalletId: string;
   devBuy: string;
   /** quick: compras seguidas tras crear · pro: con espera fija por wallet · manual: solo dev */
@@ -55,7 +54,7 @@ export type Draft = {
    */
   devSell?: SellDraft;
   /** Tras cargar un preset: lo que hay que revisar antes de lanzar (se resalta y se borra al tocarlo) */
-  review: ("devWallet" | "feeAck" | "plan")[];
+  review: ("devWallet" | "plan")[];
   /** REQ-LAUNCH-014: Launch Guard (solo modo Quick) */
   guardEnabled: boolean;
   guardSol: string;
@@ -74,7 +73,6 @@ export const emptyDraft = (): Draft => ({
   links: { x: "", telegram: "", web: "" },
   mode: "classic",
   feeMode: "creator",
-  feeAck: false,
   devWalletId: "",
   devBuy: "0,5",
   launchMode: "quick",
@@ -343,7 +341,6 @@ export function issues(d: Draft, ctx: FundingCtx): Issue[] {
     out.push({ id: `fe-${k}`, step, field: k, message: v });
   }
   if (!d.devWalletId) out.push({ id: "dev", step: 4, field: "devWallet", message: "Elige la wallet dev." });
-  if (!d.feeAck) out.push({ id: "feeAck", step: 1, field: "feeAck", message: "Confirma el destino de las comisiones (irreversible)." });
   if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 4, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
   if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 4, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
   if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 4, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
@@ -394,7 +391,6 @@ export function toConfig(d: Draft) {
     slippagePct: num(d.slippage),
     mayhem: d.mode === "mayhem",
     feeMode: d.feeMode,
-    feeAck: d.feeAck,
     guard: buysAfterCreate(d) && d.guardEnabled ? { thresholdLamports: toLamports(d.guardSol).toString(), windowSec: Number(d.guardSec), whitelist: guardList(d) } : null,
     sells: sellList(d),
   };
@@ -424,7 +420,11 @@ const revive = (data: Partial<Draft>, id: string): Draft => {
   // Una subida en curso no sobrevive a un cierre
   const upload = data.upload?.status === "uploading" ? { status: "idle" as const, progress: 0 } : data.upload;
   const bundle = Array.isArray(data.bundle) ? data.bundle.filter((id) => typeof id === "string") : [];
-  return { ...emptyDraft(), ...data, draftId: id, bundle, sells: reviveSells(data.sells), devSell: reviveSell(data.devSell), upload: upload ?? { status: "idle", progress: 0 } };
+  // Descarta la antigua casilla de comisiones, incluida su entrada en los pendientes del perfil.
+  const saved: Partial<Draft> & { feeAck?: unknown } = { ...data };
+  delete saved.feeAck;
+  const review = Array.isArray(data.review) ? data.review.filter((r) => r === "devWallet" || r === "plan") : [];
+  return { ...emptyDraft(), ...saved, draftId: id, review, bundle, sells: reviveSells(data.sells), devSell: reviveSell(data.devSell), upload: upload ?? { status: "idle", progress: 0 } };
 };
 
 /** Una venta guardada, en el formato actual (las antiguas en segundos pasan a ms); `undefined` si no es una venta. */
@@ -489,7 +489,6 @@ export const useDraft = create<DraftStore>((set, get) => ({
     if (!("review" in p) && next.review?.length) {
       const touched = new Set<string>();
       if ("devWalletId" in p) touched.add("devWallet");
-      if ("feeAck" in p) touched.add("feeAck");
       if (["plan", "bundle", "delaysMs", "amounts", "sells", "devSell", "amountMode", "fixedAmount", "rangeMin", "rangeMax"].some((k) => k in p)) touched.add("plan");
       if (touched.size) next.review = next.review.filter((r) => !touched.has(r));
     }

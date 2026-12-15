@@ -276,7 +276,7 @@ describe.each(backends)("Jito · recorrido completo · %s", (backend) => {
     expect((await call("POST", "/api/launches/alt", { payerWalletId: dev.id })).status).toBe(200);
     const draftId = `d-${randomUUID()}`;
     // nombre y símbolo al máximo: la creación con propina tiene que seguir cabiendo con la URI del perfil
-    const cfg = { draftId, name: "Jito Tip Size Check Max Name 32", symbol: "JITOTIPMAX", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: ((SOL * 2n) / 10n).toString(), mode: "quick", holders: [{ walletId: holder.id, lamports: (SOL / 5n).toString() }], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Jito Tip Size Check Max Name 32", symbol: "JITOTIPMAX", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: ((SOL * 2n) / 10n).toString(), mode: "quick", holders: [{ walletId: holder.id, lamports: (SOL / 5n).toString() }], slippagePct: 15, mayhem: false, feeMode: "creator" };
     const pf = (await call("POST", "/api/launches/preflight", cfg)).json;
     expect(pf.preflight.ok, JSON.stringify(pf.preflight)).toBe(true);
     launch = { draftId, preflight: pf.preflight };

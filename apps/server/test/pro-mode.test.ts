@@ -36,7 +36,6 @@ describe("modo Pro · espera fija por wallet", () => {
     slippagePct: 25,
     mayhem: false,
     feeMode: "creator",
-    feeAck: true,
   });
   const launch = async (c: ReturnType<typeof cfg>) => {
     const pf = await call("POST", "/api/launches/preflight", c);

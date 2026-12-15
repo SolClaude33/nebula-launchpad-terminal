@@ -61,7 +61,7 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
     const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     const draftId = `d-pre-${Date.now()}`;
-    const cfg = { draftId, name: "Pre Snipe", symbol: "PRES", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: buyers.map((b) => ({ walletId: b.id, lamports: (SOL / 25n).toString(), delayMs: 150 })), bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Pre Snipe", symbol: "PRES", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: buyers.map((b) => ({ walletId: b.id, lamports: (SOL / 25n).toString(), delayMs: 150 })), bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     const r = await call("POST", "/api/launches/launch", cfg);
     expect(r.status, show(r.json)).toBe(200);
     let v = r.json;
@@ -102,7 +102,7 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
     };
     try {
       const draftId = `d-early-${Date.now()}`;
-      const cfg = { draftId, name: "Early Snipe", symbol: "ERLY", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: buyers.map((b) => ({ walletId: b.id, lamports: (SOL / 25n).toString(), delayMs: 100 })), bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+      const cfg = { draftId, name: "Early Snipe", symbol: "ERLY", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: buyers.map((b) => ({ walletId: b.id, lamports: (SOL / 25n).toString(), delayMs: 100 })), bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
       const r = await call("POST", "/api/launches/launch", cfg);
       expect(r.status, show(r.json)).toBe(200);
       let v = r.json;
@@ -128,7 +128,7 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
     const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     const draftId = `d-sell-${Date.now()}`;
-    const cfg = { draftId, name: "Timed Sell", symbol: "TSEL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: [{ walletId: buyers[0].id, lamports: (SOL / 25n).toString(), delayMs: 0 }, { walletId: buyers[1].id, lamports: (SOL / 25n).toString(), delayMs: 100 }], bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true, sells: [{ walletId: buyers[0].id, afterMs: 1500, pct: 100 }] };
+    const cfg = { draftId, name: "Timed Sell", symbol: "TSEL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "pro", holders: [{ walletId: buyers[0].id, lamports: (SOL / 25n).toString(), delayMs: 0 }, { walletId: buyers[1].id, lamports: (SOL / 25n).toString(), delayMs: 100 }], bundle: [], slippagePct: 15, mayhem: false, feeMode: "creator", sells: [{ walletId: buyers[0].id, afterMs: 1500, pct: 100 }] };
     const r = await call("POST", "/api/launches/launch", cfg);
     expect(r.status, show(r.json)).toBe(200);
     let v = r.json;

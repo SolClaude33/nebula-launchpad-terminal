@@ -71,8 +71,9 @@ test("E2E-09 · programado a su hora: se reinicia el servidor y se lanza solo; o
   test.setTimeout(420_000);
   const dev = shared.get().devL;
   await loginUi(page, "/launch/new?new=1");
-  // la confirmación de comisiones (irreversible) está en el primer paso, «Cadena»
-  await page.locator("#feeAck input[type=checkbox]").check();
+  await page.getByRole("radio", { name: /Holder Rewards/ }).click();
+  await expect(page.getByRole("radio", { name: /Holder Rewards/ })).toBeChecked();
+  await expect(page.locator("#feeAck")).toHaveCount(0);
   await step(page, "Metadatos");
   await page.locator("#name").fill("Reloj Programado");
   await page.locator("#symbol").fill("CLOCK");
@@ -98,7 +99,7 @@ test("E2E-09 · programado a su hora: se reinicia el servidor y se lanza solo; o
   const imageCid = (await json(a, "POST", "/launches/media", { fileB64: PNG, contentType: "image/png" })).cid;
   const other = `e2e-cancel-${Date.now()}`;
   await json(a, "PUT", `/drafts/${other}`, { draftId: other, name: "Cancelado", symbol: "NOPE" });
-  await json(a, "POST", "/launches/preflight", { draftId: other, name: "Cancelado", symbol: "NOPE", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "50000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true });
+  await json(a, "POST", "/launches/preflight", { draftId: other, name: "Cancelado", symbol: "NOPE", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "50000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" });
   await json(a, "POST", `/launches/${other}/schedule`, { at: Date.now() + 10 * 60_000 });
 
   await restartApi(); // reinicio antes de la hora
@@ -134,7 +135,6 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
     links: { x: "", telegram: "", web: "" },
     mode: "classic",
     feeMode: "creator",
-    feeAck: true,
     devWalletId: dev.id,
     devBuy: "0,1",
     launchMode: "manual",
@@ -149,7 +149,8 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
     amounts: {},
     sells: {},
     devSell: { on: true, by: "time", ms: "3000", mcK: "50", pct: "50" },
-    review: [],
+    feeAck: false, // borrador antiguo, incluso con la casilla pendiente
+    review: ["feeAck"],
     guardEnabled: false,
     guardSol: "1",
     guardSec: "30",

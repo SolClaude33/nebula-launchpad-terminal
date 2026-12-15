@@ -22,8 +22,7 @@ export type StepMeta = { name: string; title: string; lead: string; icon: React.
 export function usePendings() {
   const d = useDraft((s) => s.draft);
   const blockers = useLaunchBlockers();
-  // la confirmación de comisiones ya sale como bloqueo: no se cuenta dos veces
-  const review = (d.review ?? []).filter((r) => r !== "feeAck" || !blockers.some((b) => b.id === "feeAck"));
+  const review = d.review;
   // en el orden de los pasos, para leer la lista de arriba abajo como se recorre el asistente
   const items = [...blockers.map((b) => ({ key: b.id, step: b.step as number, field: b.field as string | undefined, text: b.message, kind: "blocker" as const })), ...review.map((r) => ({ key: `review-${r}`, step: REVIEW_LABEL[r].step as number, field: r as string | undefined, text: `Revisa ${REVIEW_LABEL[r].label}.`, kind: "review" as const }))].sort((a, b) => a.step - b.step);
   return { items, blockers, review };

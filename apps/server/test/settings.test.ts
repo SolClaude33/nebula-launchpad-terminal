@@ -169,7 +169,7 @@ describe("IPFS de mainnet con Pinata (stub de la API v3)", () => {
     expect(media.json.uri).toBe(`https://ipfs.io/ipfs/${media.json.cid}`);
     await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     const draftId = `d-${randomUUID()}`;
-    const v = (await call("POST", "/api/launches/preflight", { draftId, name: "Pinata Test", symbol: "PNT", description: "", imageCid: media.json.cid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true })).json;
+    const v = (await call("POST", "/api/launches/preflight", { draftId, name: "Pinata Test", symbol: "PNT", description: "", imageCid: media.json.cid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" })).json;
     expect(v.preflight.ok, JSON.stringify(v.preflight)).toBe(true);
     expect(stub.uploads.map((u) => u.network)).toEqual(["public", "public"]);
     expect(stub.uploads[0].contentType).toBe("image/png");
@@ -211,7 +211,7 @@ describe("§7.3 · lecturas del Live Workspace con un RPC lento", () => {
     const img = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     const draftId = `d-${randomUUID()}`;
-    const v = (await call("POST", "/api/launches/preflight", { draftId, name: "Lento", symbol: "SLOW", description: "", imageCid: img, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true })).json;
+    const v = (await call("POST", "/api/launches/preflight", { draftId, name: "Lento", symbol: "SLOW", description: "", imageCid: img, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" })).json;
     await call("POST", `/api/launches/${draftId}/execute`);
     await built.ctx.launches.waitIdle(draftId);
     // RPC remoto simulado: cada lectura tarda 200 ms

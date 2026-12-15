@@ -1,6 +1,6 @@
 // REQ-LAUNCH-018 / REQ-AUTO-009: presets reutilizables del asistente de lanzamiento y de las automatizaciones.
 // Se guardan en SQLite (perfil actual). Un preset NUNCA lleva la identidad del token (nombre, símbolo, imagen,
-// enlaces) ni la confirmación irreversible de comisiones: eso se revisa en cada lanzamiento. Uno de tarea no
+// enlaces) ni los avisos de revisión de borradores antiguos. Uno de tarea no
 // lleva el mint, para usarlo con cualquier token.
 import { z } from "zod";
 import { logActivity, type DB } from "./db";

@@ -48,7 +48,7 @@ describe.each(backends)("Recuperar rent · %s", (backend) => {
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     expect((await call("POST", "/api/launches/alt", { payerWalletId: dev.id })).status).toBe(200);
     const draftId = `d-${randomUUID()}`;
-    const cfg = { draftId, name: "Rent Test", symbol: "RENT", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Rent Test", symbol: "RENT", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     expect((await call("POST", "/api/launches/preflight", cfg)).json.preflight.ok).toBe(true);
     await call("POST", `/api/launches/${draftId}/execute`, {});
     mint = (await ctx.launches.waitIdle(draftId)).mint;

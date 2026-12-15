@@ -369,7 +369,6 @@ describe("Lanzamiento · bundle y snipe", () => {
       slippagePct: 15,
       mayhem: false,
       feeMode: "creator",
-      feeAck: true,
     };
     const overlap = await call("POST", "/api/launches/preflight", { ...base, draftId: `d-${randomUUID()}`, bundle: [{ walletId: ws[0].id, lamports: "100000000" }], holders: [{ walletId: ws[0].id, lamports: "100000000" }] });
     expect(overlap.status).toBe(400);

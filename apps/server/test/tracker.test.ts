@@ -18,7 +18,7 @@ describe("REQ-LIVE-006 · tracker", () => {
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     const draftId = `d-${randomUUID()}`;
-    await call("POST", "/api/launches/preflight", { draftId, name: "Seguido", symbol: "SEG", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true });
+    await call("POST", "/api/launches/preflight", { draftId, name: "Seguido", symbol: "SEG", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" });
     await call("POST", `/api/launches/${draftId}/execute`, {});
     const mint = (await ctx.launches.waitIdle(draftId)).mint;
 

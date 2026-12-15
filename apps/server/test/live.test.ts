@@ -66,7 +66,7 @@ describe.each(backends)("Live Workspace real · %s", (backend) => {
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     expect((await call("POST", "/api/launches/alt", { payerWalletId: dev.id })).status).toBe(200);
     const draftId = `d-${randomUUID()}`;
-    const cfg = { draftId, name: "Órbita Live", symbol: "ORBL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 2n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Órbita Live", symbol: "ORBL", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 2n).toString(), mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     const pf = (await call("POST", "/api/launches/preflight", cfg)).json;
     expect(pf.preflight.ok, JSON.stringify(pf.preflight)).toBe(true);
     await call("POST", `/api/launches/${draftId}/execute`);

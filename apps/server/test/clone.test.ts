@@ -20,7 +20,7 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
     await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     const draftId = `d-${randomUUID()}`;
-    await call("POST", "/api/launches/preflight", { draftId, name: "Original Coin", symbol: "ORIG", description: "Una descripción original", imageCid, links: { x: "https://x.com/original", telegram: "https://t.me/original", web: "https://original.example" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true });
+    await call("POST", "/api/launches/preflight", { draftId, name: "Original Coin", symbol: "ORIG", description: "Una descripción original", imageCid, links: { x: "https://x.com/original", telegram: "https://t.me/original", web: "https://original.example" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" });
     await call("POST", `/api/launches/${draftId}/execute`, {});
     const mint = (await ctx.launches.waitIdle(draftId)).mint;
     const launchesBefore = (ctx.db().prepare("SELECT COUNT(*) AS n FROM launch").get() as { n: number }).n;

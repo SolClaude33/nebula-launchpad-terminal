@@ -61,7 +61,7 @@ describe("REQ-LAUNCH-006 · mint vanity (mock)", () => {
     // la clave está en la bóveda (puede firmar) y el dry-run y el lanzamiento usan ese mint
     expect(ctx.db().prepare("SELECT 1 FROM mint_key WHERE address = ?").get(v.bound)).toBeTruthy();
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
-    const cfg = { draftId, name: "Vanity", symbol: "VNTY", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: devId, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId, name: "Vanity", symbol: "VNTY", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: devId, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     const pf = (await call("POST", "/api/launches/preflight", cfg)).json;
     expect(pf.mint).toBe(v.bound);
     await call("POST", `/api/launches/${draftId}/execute`, {});
@@ -89,7 +89,7 @@ describe("REQ-LAUNCH-006 · mint vanity (mock)", () => {
     expect(r.json.bound).toBe(kp.publicKey.toBase58());
     // el mismo mint en otro borrador: ya lo usa este
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
-    await call("POST", "/api/launches/preflight", { draftId, name: "Imp", symbol: "IMP", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: devId, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true });
+    await call("POST", "/api/launches/preflight", { draftId, name: "Imp", symbol: "IMP", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: devId, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" });
     expect((await call("POST", `/api/launches/d-${randomUUID()}/vanity/import`, { secret: b58encode(kp.secretKey) })).status).toBe(409);
     // la clave de una wallet de la bóveda no es un mint
     const w = ctx.db().prepare("SELECT id, encrypted_key FROM wallet WHERE id = ?").get(devId) as { id: string; encrypted_key: Buffer };

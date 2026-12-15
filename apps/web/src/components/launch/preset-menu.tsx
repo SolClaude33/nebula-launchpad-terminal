@@ -48,7 +48,7 @@ export function PresetMenu() {
     try {
       const same = items?.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
       await savePreset("launch", name.trim(), launchPresetFrom(d), same?.id);
-      toast({ tone: "info", title: same ? "Perfil actualizado" : "Perfil guardado", body: `«${name.trim()}»: configuración, wallets y plan (sin nombre, imagen ni confirmación de comisiones).` });
+      toast({ tone: "info", title: same ? "Perfil actualizado" : "Perfil guardado", body: `«${name.trim()}»: configuración, wallets y plan (sin nombre, imagen ni enlaces).` });
       setName("");
       setItems(await listPresets("launch"));
     } catch (e) {
@@ -105,7 +105,7 @@ export function PresetMenu() {
                 {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : "Guardar"}
               </button>
             </div>
-            <p className="mt-1.5 text-[11px] text-faint">Guarda modo, wallets, montos, esperas, ventas programadas y Launch Guard. No guarda nombre, imagen, enlaces ni la confirmación de comisiones.</p>
+            <p className="mt-1.5 text-[11px] text-faint">Guarda modo, comisiones, wallets, montos, esperas, ventas programadas y Launch Guard. No guarda nombre, imagen ni enlaces.</p>
           </form>
         </div>
       )}

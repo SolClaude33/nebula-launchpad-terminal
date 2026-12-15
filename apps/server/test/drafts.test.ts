@@ -53,7 +53,7 @@ describe("REQ-LAUNCH-004 · borradores en el servidor", () => {
     await a.call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     const id = `d-${randomUUID()}`;
     await a.call("PUT", `/api/drafts/${id}`, { draftId: id, name: "Lanzado", symbol: "GONE" });
-    const cfg = { draftId: id, name: "Lanzado", symbol: "GONE", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true };
+    const cfg = { draftId: id, name: "Lanzado", symbol: "GONE", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "100000000", mode: "manual", holders: [], slippagePct: 15, mayhem: false, feeMode: "creator" };
     expect((await a.call("POST", "/api/launches/preflight", cfg)).json.preflight.ok).toBe(true);
     // con el dry-run preparado sigue siendo un borrador
     expect((await a.call("GET", "/api/drafts")).json.items.map((d: { id: string }) => d.id)).toEqual([id]);

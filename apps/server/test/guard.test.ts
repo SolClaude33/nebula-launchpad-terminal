@@ -55,7 +55,7 @@ describe.each(backends)("Launch Guard · %s", (backend) => {
 
   const launch = async (guard: { thresholdLamports: string; windowSec: number; whitelist: string[] } | null) => {
     const draftId = `d-${randomUUID()}`;
-    const cfg = { draftId, name: "Guardia", symbol: "GRD", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "quick", holders: holders.map((h) => ({ walletId: h.id, lamports: (SOL / 10n).toString() })), slippagePct: 25, mayhem: false, feeMode: "creator", feeAck: true, guard };
+    const cfg = { draftId, name: "Guardia", symbol: "GRD", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: (SOL / 10n).toString(), mode: "quick", holders: holders.map((h) => ({ walletId: h.id, lamports: (SOL / 10n).toString() })), slippagePct: 25, mayhem: false, feeMode: "creator", guard };
     const pf = (await call("POST", "/api/launches/preflight", cfg)).json;
     expect(pf.preflight?.ok, JSON.stringify(pf)).toBe(true);
     await call("POST", `/api/launches/${draftId}/execute`, {});
@@ -142,7 +142,7 @@ describe.each(backends)("Launch Guard · %s", (backend) => {
     ctx.launches.testHooks = {};
     expect((v.buys as { status: string }[]).map((b) => b.status)).toEqual(["OK", "OK", "OK"]);
     // la ventana mínima es 1 s
-    const bad = await call("POST", "/api/launches/preflight", { draftId: `d-${randomUUID()}`, name: "X", symbol: "X", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "1", mode: "quick", holders: [{ walletId: holders[0].id, lamports: "1000" }], slippagePct: 15, mayhem: false, feeMode: "creator", feeAck: true, guard: { thresholdLamports: "1", windowSec: 0, whitelist: [] } });
+    const bad = await call("POST", "/api/launches/preflight", { draftId: `d-${randomUUID()}`, name: "X", symbol: "X", description: "", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: dev.id, devBuyLamports: "1", mode: "quick", holders: [{ walletId: holders[0].id, lamports: "1000" }], slippagePct: 15, mayhem: false, feeMode: "creator", guard: { thresholdLamports: "1", windowSec: 0, whitelist: [] } });
     expect(bad.status).toBe(400);
   });
 });

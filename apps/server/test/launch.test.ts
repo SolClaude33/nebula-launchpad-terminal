@@ -1,6 +1,7 @@
 // REQ-LAUNCH-002..017 y E2E-05/07 contra mock y (NEBULA_CHAIN_TESTS=1) Surfpool.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp, type TestCtx } from "./helpers";
+import { LaunchConfig } from "../src/launches";
 import { randomUUID } from "node:crypto";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -35,7 +36,6 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
     slippagePct: 15,
     mayhem: false,
     feeMode: "creator",
-    feeAck: true,
     ...over,
   });
   const until = async (id: string) => {
@@ -63,6 +63,17 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
     const alt = await call("POST", "/api/launches/alt", { payerWalletId: dev.id });
     expect(alt.status, JSON.stringify(alt.json)).toBe(200);
   }, 180_000);
+  it("acepta ambos destinos sin casilla, descarta la antigua y sigue exigiendo un destino válido", () => {
+    for (const feeMode of ["creator", "holders"]) {
+      const data = cfg({ feeMode });
+      const parsed = LaunchConfig.parse(data);
+      expect(parsed.feeMode).toBe(feeMode);
+      expect(LaunchConfig.parse({ ...data, feeAck: false })).toEqual(parsed);
+    }
+    expect(LaunchConfig.safeParse(cfg({ feeMode: undefined })).success).toBe(false);
+    expect(LaunchConfig.safeParse(cfg({ feeMode: "otro" })).success).toBe(false);
+  });
+
   afterAll(async () => {
     await app?.close();
   });

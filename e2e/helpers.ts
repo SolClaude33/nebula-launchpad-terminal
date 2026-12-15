@@ -56,7 +56,7 @@ export async function seedLaunch(a: APIRequestContext, opts: { symbol: string; d
   await json(a, "POST", "/launches/alt", { payerWalletId: opts.dev.id });
   const draftId = `e2e-${opts.symbol.toLowerCase()}-${Date.now()}`;
   const holders = opts.holders ?? [];
-  const cfg = { draftId, name: `Prueba ${opts.symbol}`, symbol: opts.symbol, description: "Token de la suite E2E", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: opts.dev.id, devBuyLamports: String(Math.round((opts.devBuySol ?? 0.2) * 1e9)), mode: holders.length ? "quick" : "manual", holders: holders.map((h) => ({ walletId: h.id, lamports: String(Math.round((opts.holderSol ?? 0.1) * 1e9)) })), slippagePct: 25, mayhem: false, feeMode: "creator", feeAck: true };
+  const cfg = { draftId, name: `Prueba ${opts.symbol}`, symbol: opts.symbol, description: "Token de la suite E2E", imageCid, links: { x: "", telegram: "", web: "" }, devWalletId: opts.dev.id, devBuyLamports: String(Math.round((opts.devBuySol ?? 0.2) * 1e9)), mode: holders.length ? "quick" : "manual", holders: holders.map((h) => ({ walletId: h.id, lamports: String(Math.round((opts.holderSol ?? 0.1) * 1e9)) })), slippagePct: 25, mayhem: false, feeMode: "creator" };
   const pf = await json(a, "POST", "/launches/preflight", cfg);
   expect(pf.preflight.ok, JSON.stringify(pf.preflight)).toBe(true);
   await json(a, "POST", `/launches/${draftId}/execute`);
