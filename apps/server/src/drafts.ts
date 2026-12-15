@@ -3,6 +3,7 @@
 import { z } from "zod";
 import type { DB } from "./db";
 import { notFound } from "./owner";
+import { claimId } from "./client-ids";
 
 export const DraftId = z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/);
 const MAX_BYTES = 3 * 1024 * 1024; // la vista previa de una imagen de 2 MB en base64 cabe
@@ -51,6 +52,7 @@ export class Drafts {
   save(userId: string, id: string, data: Record<string, unknown>) {
     DraftId.parse(id);
     const db = this.db();
+    claimId(db, "launch", id, userId, "Borrador no encontrado.");
     // owner: un id de lanzamiento ajeno no se puede reutilizar como borrador propio
     const foreignLaunch = db.prepare("SELECT 1 FROM launch WHERE id = ? AND user_id != ?").get(id, userId);
     if (foreignLaunch) throw notFound("Borrador no encontrado.");

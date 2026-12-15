@@ -11,6 +11,7 @@ import { notFound } from "./owner";
 import type { Vault } from "./signer";
 import { parseSecret, VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
+import { claimId } from "./client-ids";
 
 export const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 /** Longitud total máxima (prefijo + sufijo): 5 caracteres ≈ 656 M intentos, ~1 h con 8 hilos. */
@@ -63,6 +64,7 @@ export class Vanity {
 
   /** El id del borrador no puede ser de otra cuenta (borrador o lanzamiento): 404 sin decir de quién. */
   private claim(userId: string, draftId: string) {
+    claimId(this.db(), "launch", draftId, userId, "Borrador no encontrado.");
     // owner: comprobación de que el id no es de otra cuenta
     const other = this.db().prepare("SELECT 1 FROM launch WHERE id = ? AND user_id != ? UNION ALL SELECT 1 FROM launch_draft WHERE id = ? AND user_id != ?").get(draftId, userId, draftId, userId);
     if (other) throw notFound("Borrador no encontrado.");
@@ -160,20 +162,25 @@ export class Vanity {
     return this.status(userId, draftId);
   }
 
+  private stopJob(j: { status: string; endedAt?: number | null; workers: { terminate(): unknown }[] }) {
+    if (j.status !== "RUNNING") return;
+    j.status = "CANCELLED";
+    j.endedAt = Date.now();
+    for (const w of j.workers) void w.terminate();
+  }
+
   cancel(userId: string, draftId: string) {
     const j = this.jobs.get(`${userId}:${draftId}`);
-    if (j && j.status === "RUNNING") {
-      j.status = "CANCELLED";
-      j.endedAt = Date.now();
-      for (const w of j.workers) void w.terminate();
-    }
+    if (j) this.stopJob(j);
     return this.status(userId, draftId);
   }
 
-  /** Al bloquear la bóveda o cerrar: se paran todas las búsquedas. */
-  /** Para todas las búsquedas; con `userId`, solo las de esa cuenta (al desactivarla). */
+  /**
+   * Para todas las búsquedas (al bloquear o cerrar); con `userId`, solo las de esa cuenta (al desactivarla). Para
+   * los trabajos directamente, sin mirar el borrador: el de un borrador ya borrado también se para.
+   */
   cancelAll(userId?: string) {
-    for (const j of [...this.jobs.values()]) if (!userId || j.userId === userId) this.cancel(j.userId, j.draftId);
+    for (const j of [...this.jobs.values()]) if (!userId || j.userId === userId) this.stopJob(j);
   }
 
   async importKey(userId: string, draftId: string, secret: string) {
@@ -181,9 +188,14 @@ export class Vanity {
     this.assertEditable(userId, draftId);
     const parsed = await parseSecret(secret);
     if ("error" in parsed) throw Object.assign(new Error(`Clave no válida: ${parsed.error}`), { statusCode: 400 });
-    // owner: una clave de wallet (de cualquier cuenta) nunca se usa como mint
-    const used = this.db().prepare("SELECT 1 FROM wallet WHERE address = ?").get(parsed.address);
-    if (used) {
+    // owner: una clave de wallet nunca se usa como mint, y una dirección que ya es de otra cuenta (wallet o mint)
+    // da el mismo 409 sin decir de quién ni de qué tipo; se mira antes de preguntar a la cadena
+    const used = this.db().prepare("SELECT user_id, 'wallet' AS kind FROM wallet WHERE address = ? UNION ALL SELECT user_id, 'mint' AS kind FROM mint_key WHERE address = ?").get(parsed.address, parsed.address) as { user_id: string; kind: string } | undefined;
+    if (used && used.user_id !== userId) {
+      parsed.sk.fill(0);
+      throw Object.assign(new Error("Esa clave ya está en uso."), { statusCode: 409, code: "KEY_IN_USE" });
+    }
+    if (used?.kind === "wallet") {
       parsed.sk.fill(0);
       throw Object.assign(new Error("Esa clave es de una wallet de la bóveda, no de un mint."), { statusCode: 400 });
     }

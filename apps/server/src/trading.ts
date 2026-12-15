@@ -13,6 +13,8 @@ import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import type { Live } from "./live";
 import { txFee } from "./chain/fees";
+import { claimId } from "./client-ids";
+import { assertActive } from "./active";
 
 export const STAGGER_MS = 800;
 /** Órdenes manuales (ticket, Instant Trade) en marcha a la vez por usuario; las de automatizaciones y lanzamientos no cuentan. */
@@ -189,7 +191,8 @@ export class Trading {
   /** Crea y lanza la orden. Repetir con el mismo id devuelve la misma orden (doble clic). */
   async create(userId: string, input: OrderInput | InternalOrder) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su orden)
+    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su orden); se reserva antes de la primera espera
+    claimId(this.db(), "order", input.id, userId, "Orden no encontrada.");
     // owner: comprobación del dueño del id
     const existing = this.db().prepare("SELECT user_id FROM trade_order WHERE id = ?").get(input.id) as { user_id: string } | undefined;
     if (existing) {
@@ -199,15 +202,17 @@ export class Trading {
     if (input.side === "buy" && !(BigInt(input.lamportsEach ?? "0") > 0n)) throw Object.assign(new Error("Indica el SOL por wallet."), { statusCode: 400 });
     if (input.side === "sell" && !input.pct && !("tokensEach" in input && input.tokensEach && BigInt(input.tokensEach) > 0n)) throw Object.assign(new Error("Indica el porcentaje a vender."), { statusCode: 400 });
     const wallets = this.walletsOf(userId, input.walletIds);
-    if (input.source === "ticket" || input.source === "instant") {
-      const running = (this.db().prepare("SELECT COUNT(*) AS n FROM trade_order WHERE user_id = ? AND status = 'RUNNING' AND json_extract(config, '$.source') IN ('ticket','instant')").get(userId) as { n: number }).n;
-      if (running >= MAX_RUNNING_MANUAL) throw Object.assign(new Error(`Tienes ${running} órdenes en marcha: espera a que termine alguna (máximo ${MAX_RUNNING_MANUAL} a la vez).`), { statusCode: 429, code: "LIMIT" });
-    }
+    // una cuenta desactivada no empieza órdenes nuevas
+    assertActive(this.db(), userId);
+    const manual = input.source === "ticket" || input.source === "instant";
+    if (manual) this.assertManualSlot(userId);
     const info = await this.chain.get().adapter.tokenInfo(input.mint);
     if (info.venue === "migrating") throw Object.assign(new Error("La curva está completa y la migración a PumpSwap aún no ha ocurrido. Espera a que exista el pool."), { statusCode: 409, code: "MIGRATING" });
     const db = this.db();
     const now = Date.now();
     db.transaction(() => {
+      // el cupo se vuelve a contar aquí, en la misma transacción que el alta: cuatro peticiones a la vez no lo pasan
+      if (manual && !db.prepare("SELECT 1 FROM trade_order WHERE id = ?").get(input.id)) this.assertManualSlot(userId); // owner: existencia del id ya reservado
       // INSERT OR IGNORE: dos peticiones simultáneas con el mismo id crean una sola orden
       const r = db.prepare("INSERT OR IGNORE INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES(?, ?, ?, 'RUNNING', ?, ?, ?, ?)").run(input.id, input.mint, input.side, JSON.stringify(input), now, now, userId);
       if (!r.changes) return;
@@ -229,15 +234,29 @@ export class Trading {
     const v = this.view(userId, id);
     if (v.taskId && !internal) throw Object.assign(new Error("Esta orden pertenece a una automatización: se reanuda desde la tarea."), { statusCode: 409 });
     if (v.status !== "PAUSED") return v;
-    this.db().prepare("UPDATE trade_order SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
+    assertActive(this.db(), userId);
+    const db = this.db();
+    const resumed = db.transaction(() => {
+      // reanudar también cuenta para el cupo de órdenes manuales
+      if (v.source === "ticket" || v.source === "instant") this.assertManualSlot(userId);
+      return db.prepare("UPDATE trade_order SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PAUSED'").run(Date.now(), id, userId).changes;
+    })();
+    if (!resumed) return this.view(userId, id);
     void this.run(id);
     return this.show(id);
   }
 
-  async waitIdle(id: string, timeoutMs = 120_000) {
+  /** Espera a que la orden deje de correr. Con `userId`, la vista con dueño (404 si no es suya). */
+  /** Como mucho MAX_RUNNING_MANUAL órdenes manuales (ticket, Instant Trade) en marcha por cuenta. */
+  private assertManualSlot(userId: string) {
+    const running = (this.db().prepare("SELECT COUNT(*) AS n FROM trade_order WHERE user_id = ? AND status = 'RUNNING' AND json_extract(config, '$.source') IN ('ticket','instant')").get(userId) as { n: number }).n;
+    if (running >= MAX_RUNNING_MANUAL) throw Object.assign(new Error(`Tienes ${running} órdenes en marcha: espera a que termine alguna (máximo ${MAX_RUNNING_MANUAL} a la vez).`), { statusCode: 429, code: "LIMIT" });
+  }
+
+  async waitIdle(id: string, timeoutMs = 120_000, userId?: string) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
-    return this.show(id);
+    return userId ? this.view(userId, id) : this.show(id);
   }
 
   private status(id: string) {
@@ -374,15 +393,15 @@ export class Trading {
   }
 
   /** La automatización pausa o para su orden: no se envía nada más (lo ya emitido termina). */
-  halt(id: string) {
-    // owner: la llama la automatización dueña de la orden
-    this.db().prepare("UPDATE trade_order SET status = 'PAUSED', updated_at = ? WHERE id = ? AND status = 'RUNNING'").run(Date.now(), id);
+  halt(userId: string, id: string) {
+    this.db().prepare("UPDATE trade_order SET status = 'PAUSED', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'RUNNING'").run(Date.now(), id, userId);
   }
 
   /** Tarea parada: lo que no llegó a enviarse queda omitido con el motivo y la orden se cierra. */
-  async cancel(id: string, reason: string) {
-    this.halt(id);
-    await this.waitIdle(id, 60_000);
+  async cancel(userId: string, id: string, reason: string) {
+    this.view(userId, id);
+    this.halt(userId, id);
+    await this.waitIdle(id, 60_000, userId);
     const db = this.db();
     const items = db.prepare("SELECT ord, wallet_id FROM trade_order_item WHERE order_id = ? AND status = 'PENDING'").all(id) as { ord: number; wallet_id: string }[];
     for (const it of items) {

@@ -285,7 +285,10 @@ export class Auth {
     if (next === current) throw new AuthError("WEAK_PASSWORD", "La nueva contraseña tiene que ser distinta de la actual.");
     const hash = await this.hashPassword(next);
     const token = this.db.transaction(() => {
-      this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 0, password_reset_by_admin = 0, updated_at = ? WHERE id = ?").run(hash, this.now(), userId);
+      // durante las esperas (verificar y calcular el hash) la cuenta pudo desactivarse o cambiar de contraseña:
+      // entonces no se cambia nada ni se abre una sesión nueva
+      const changed = this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 0, password_reset_by_admin = 0, updated_at = ? WHERE id = ? AND disabled = 0 AND pw_hash = ?").run(hash, this.now(), userId, row.pw_hash);
+      if (!changed.changes) throw new AuthError("NOT_ALLOWED", "La cuenta cambió mientras se guardaba la contraseña. Vuelve a entrar.");
       this.revokeAll(userId);
       return this.issueSession(userId, meta);
     })();

@@ -385,6 +385,20 @@ export const MIGRATIONS: string[] = [
   -- Ajustes de cada usuario (slippage, priority fee, propina, teclado, tema); los globales siguen en kv.
   CREATE TABLE user_setting (user_id TEXT PRIMARY KEY REFERENCES app_user(id) ON DELETE CASCADE, value TEXT NOT NULL);
   `,
+  // Multiusuario (revisión de los bloques 2 y 3): los ids que elige el cliente (borrador = lanzamiento, preset,
+  // orden, tarea, envío o quema de tokens) quedan reservados para su cuenta para siempre, aunque la fila se borre.
+  // Se reservan de forma síncrona antes de la primera espera: dos cuentas nunca comparten un id.
+  `
+  CREATE TABLE client_id (kind TEXT NOT NULL, id TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, PRIMARY KEY(kind, id));
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'launch', id, user_id, created_at FROM launch_draft;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'launch', id, user_id, created_at FROM launch;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'preset', id, user_id, created_at FROM preset;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'order', id, user_id, created_at FROM trade_order;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'task', id, user_id, created_at FROM task;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at)
+    SELECT 'tokenop', substr(idempotency_key, instr(idempotency_key, ':') + 1, instr(substr(idempotency_key, instr(idempotency_key, ':') + 1), ':') - 1), user_id, created_at
+    FROM tx WHERE (idempotency_key LIKE 'tsend:%:%' OR idempotency_key LIKE 'burn:%:%');
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */
@@ -445,6 +459,8 @@ export function assignOrphans(db: DB) {
   let n = 0;
   db.transaction(() => {
     for (const t of OWNED_TABLES) n += db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ''`).run(admin.id).changes;
+    // owner: los ids reservados de la versión de un solo operador pasan al admin, como sus filas
+    n += db.prepare("UPDATE client_id SET user_id = ? WHERE user_id = ''").run(admin.id).changes;
     // claves kv de antes: `paused` (lista de pausas) y `launchMint:<borrador>` / `vanityMint:<borrador>`
     const old = db.prepare("SELECT key, value FROM kv WHERE key IN ('paused', 'paused:') OR (key LIKE 'launchMint:%' AND key NOT LIKE 'launchMint:%:%') OR (key LIKE 'vanityMint:%' AND key NOT LIKE 'vanityMint:%:%')").all() as { key: string; value: string }[];
     for (const r of old) {
@@ -452,7 +468,7 @@ export function assignOrphans(db: DB) {
       const to = isPaused ? `paused:${admin.id}` : r.key.replace(/^(launchMint|vanityMint):/, `$1:${admin.id}:`);
       if (isPaused) {
         const cur = JSON.parse((db.prepare("SELECT value FROM kv WHERE key = ?").get(to) as { value: string } | undefined)?.value ?? "[]") as { id: string }[];
-        const add = (JSON.parse(r.value || "[]") as { id: string }[]).filter((p) => !cur.some((c) => c.id === p.id));
+        const add = (JSON.parse(r.value || "[]") as { id: string; kind?: string }[]).filter((p) => !cur.some((c) => c.id === p.id && (c as { kind?: string }).kind === p.kind));
         db.prepare("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(to, JSON.stringify([...cur, ...add]));
       } else db.prepare("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)").run(to, r.value);
       db.prepare("DELETE FROM kv WHERE key = ?").run(r.key);

@@ -78,12 +78,11 @@ function knownAddresses(db: ReturnType<Ctx["db"]>, adminId: string) {
     ...col("SELECT address AS a FROM address_book WHERE user_id = ?"),
     ...col("SELECT mint AS a FROM launch WHERE user_id = ?"),
     ...col("SELECT DISTINCT mint AS a FROM tx WHERE user_id = ?"),
-    ...col("SELECT mint AS a FROM live_mint"),
-    ...col("SELECT migrated_pool AS a FROM live_mint"),
-    ...col("SELECT DISTINCT user AS a FROM live_trade"),
+    // solo lo del admin: una dirección de otra cuenta (o de un token que solo sigue otra cuenta) sale redactada
     ...col("SELECT DISTINCT mint AS a FROM trade_order WHERE user_id = ?"),
     ...col("SELECT DISTINCT mint AS a FROM task WHERE user_id = ?"),
-    ...col("SELECT DISTINCT address AS a FROM claim_item"),
+    ...col("SELECT mint AS a FROM tracked WHERE user_id = ?"),
+    ...col("SELECT DISTINCT i.address AS a FROM claim_item i JOIN claim c ON c.id = i.claim_id WHERE c.user_id = ?"),
   ];
 }
 

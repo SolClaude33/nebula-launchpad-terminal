@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { logActivity, type DB } from "./db";
 import { notFound } from "./owner";
+import { claimId } from "./client-ids";
 
 export const PresetKind = z.enum(["launch", "task"]);
 export type PresetKind = z.infer<typeof PresetKind>;
@@ -45,6 +46,7 @@ export class Presets {
     const json = JSON.stringify(data);
     if (Buffer.byteLength(json) > MAX_BYTES) throw Object.assign(new Error("El preset es demasiado grande."), { statusCode: 413 });
     const db = this.db();
+    claimId(db, "preset", id, userId, "Preset no encontrado.");
     const clash = db.prepare("SELECT id FROM preset WHERE user_id = ? AND kind = ? AND name = ? COLLATE NOCASE AND id != ?").get(userId, body.kind, body.name, id);
     if (clash) throw Object.assign(new Error(`Ya hay un preset llamado «${body.name}».`), { statusCode: 409 });
     const prev = db.prepare("SELECT kind FROM preset WHERE id = ? AND user_id = ?").get(id, userId) as { kind: string } | undefined;

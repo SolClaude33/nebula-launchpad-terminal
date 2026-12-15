@@ -14,6 +14,7 @@ import type { ChainManager } from "./chain-manager";
 import type { Live } from "./live";
 import { isOnCurve, isValidAddress } from "./chain/transfers";
 import { notFound, ownedWallets } from "./owner";
+import { claimId } from "./client-ids";
 
 const Amount = { pct: z.number().gt(0).max(100).optional(), tokensEach: z.string().regex(/^\d+$/).optional() };
 const Base = z.object({ id: z.string().uuid(), mint: z.string().refine(isValidAddress, "Token no válido"), walletIds: z.array(z.string()).min(1).max(50), ...Amount });
@@ -60,6 +61,8 @@ export class TokenOps {
 
   private async plan(userId: string, kind: "send" | "burn", input: SendInput | BurnInput) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
+    // el id lo elige el cliente: se reserva para esta cuenta antes de la primera espera
+    claimId(this.db(), "tokenop", input.id, userId, "Operación no encontrada.");
     if (this.db().prepare("SELECT 1 FROM tx WHERE (idempotency_key LIKE ? OR idempotency_key LIKE ?) AND user_id <> ? LIMIT 1").get(`tsend:${input.id}:%`, `burn:${input.id}:%`, userId)) throw notFound("Operación no encontrada.");
     const chain = this.chain.get();
     const ws = this.wallets(userId, input.walletIds);
@@ -98,6 +101,7 @@ export class TokenOps {
     // el id lo elige el cliente: se reserva por cuenta y la idempotency key lleva la cuenta, para que el id de
     // otra cuenta no choque con el propio
     const key = `${userId}:${input.id}`;
+    claimId(this.db(), "tokenop", input.id, userId, "Operación no encontrada.");
     if (this.running.has(key)) throw Object.assign(new Error("Esta operación ya está en marcha."), { statusCode: 409 });
     this.running.add(key);
     try {

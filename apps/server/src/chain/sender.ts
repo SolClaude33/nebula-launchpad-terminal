@@ -1,7 +1,7 @@
 // tx-sender (§5.3): compila v0, firma con la bóveda, simula, registra ANTES de emitir y confirma.
 // NFR-TX-001: idempotency key → nunca duplica el efecto. NFR-TX-003: blockhash nuevo si caduca.
 // NFR-TX-005: `reconcile()` al arrancar compara con la cadena lo que quedó en SENT.
-import { assertActive, isActive } from "../active";
+import { assertActive, generation, isActive } from "../active";
 import { ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { firstSignature } from "./sig";
 import { txFee } from "./fees";
@@ -202,6 +202,8 @@ export class SolanaSender implements TxSender {
   private async build(tx: PreparedTx, key: string, owner: string, opts?: { tipLamports?: bigint; blockhash?: { blockhash: string; lastValidBlockHeight: number }; requireTip?: boolean }) {
     // fijada al construir: un cambio de Ajustes a mitad no cambia una tx ya armada
     const price = this.opts.priorityMicroLamports(owner);
+    // la propina también, antes de esperar el blockhash: precio y propina salen de los mismos Ajustes
+    let tipLamports = opts?.tipLamports ?? tipFor(tx.kind, this.jitoConfig(owner));
     const { instructions } = tx.payload as PumpPayload;
     const { blockhash, lastValidBlockHeight } = opts?.blockhash ?? (await this.pool.run((c) => c.getLatestBlockhash("confirmed")));
     const compile = (tip: bigint) =>
@@ -216,7 +218,6 @@ export class SolanaSender implements TxSender {
           ...(tip > 0n ? [tipInstruction(tx.payer, tip, key)] : []),
         ],
       }).compileToV0Message(tx.lookupTables);
-    let tipLamports = opts?.tipLamports ?? tipFor(tx.kind, this.jitoConfig(owner));
     let vtx = new VersionedTransaction(compile(tipLamports));
     // La creación con dev buy va justa: si la propina no cabe en 1.232 bytes, esa tx sale sin propina y solo por el
     // RPC normal. Nunca se parte la creación del dev buy ni se paga una propina en una tx aparte. Es determinista:
@@ -256,6 +257,10 @@ export class SolanaSender implements TxSender {
   }
 
   async send(tx: PreparedTx, { idempotencyKey, owner, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; owner: string; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
+    // Multiusuario: la generación de la cuenta al empezar. Si se desactiva mientras esperamos (cupo, blockhash,
+    // simulación, reintentos), no sale nada más de este envío aunque la reactiven antes de que termine la espera.
+    const gen = generation(owner);
+    const alive = () => isActive(this.db(), owner, gen);
     const prev = this.ownRow(idempotencyKey, owner);
     if (prev?.status === "CONFIRMED") return { status: "confirmed", signature: prev.signature!, reused: true, feeLamports: prev.fee_lamports != null ? BigInt(prev.fee_lamports) : undefined, tipLamports: BigInt(prev.tip_lamports ?? 0) };
     if (prev?.status === "FAILED" && prev.signature && (await this.statusOf(prev.signature).catch(() => "unknown" as const)) === "confirmed") {
@@ -302,15 +307,17 @@ export class SolanaSender implements TxSender {
       }
 
       // Multiusuario: una cuenta desactivada no emite nada (tampoco lo preparado de antemano)
-      assertActive(this.db(), owner);
+      assertActive(this.db(), owner, gen);
       // Registrar antes de emitir: si el proceso muere aquí, la conciliación sabrá qué firma buscar
       const now = Date.now();
-      this.db()
+      const reg = this.db()
         .prepare(
           `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
            ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
         )
         .run(idempotencyKey, tx.kind, built.signature, built.lastValidBlockHeight, tx.payer, tx.mint ?? null, Number(built.tipLamports), now, now, owner);
+      // la clave la tomó otra cuenta mientras esperábamos: no se emite nada ni se toca su fila
+      if (!reg.changes) throw notFound();
 
       // Jito: los MISMOS bytes firmados (misma firma) salen también por el Block Engine, sin esperar ni tocar el resultado
       const live = { done: false };
@@ -320,14 +327,14 @@ export class SolanaSender implements TxSender {
         // Primero las regiones con cupo libre (salen ya); la configurada espera su turno si hace falta
         const others = this.fanOut(jito, raw);
         // Si otra región ya la lleva y la configurada no tiene cupo, no se le hace cola: llegaría tarde
-        void jito.send(raw, { wait: others === 0, alive: () => !live.done });
+        void jito.send(raw, { wait: others === 0, alive: () => !live.done && alive() });
       } else if (built.tipLamports > 0n) this.jitoSimulated.count++;
 
       // La creación: cuándo entra en un bloque (el snipe cuenta su espera desde ahí, no desde la confirmación)
       const seen = tx.kind === "create" ? this.watchSignature(built.signature, ["processed"], onLanded) : null;
       try {
-        await this.broadcast(built.vtx);
-        const stopRebroadcast = this.rebroadcast(built.vtx, jito, () => (live.done = true), owner);
+        await this.broadcast(built.vtx, alive);
+        const stopRebroadcast = this.rebroadcast(built.vtx, jito, () => (live.done = true), alive);
         let conf: Awaited<ReturnType<import("@solana/web3.js").Connection["confirmTransaction"]>>;
         try {
           conf = await this.pool.run((c) => c.confirmTransaction({ signature: built.signature, blockhash: built.blockhash, lastValidBlockHeight: built.lastValidBlockHeight }, "confirmed"));
@@ -368,19 +375,19 @@ export class SolanaSender implements TxSender {
    * Reenvía los MISMOS bytes firmados (misma firma: nunca duplica) cada `rebroadcastMs` hasta que se llame a la
    * función devuelta. Solo usa cupo sobrante del limitador, así que nunca retrasa un envío nuevo.
    */
-  private rebroadcast(vtx: VersionedTransaction, jito: JitoClient | null = null, onStop: () => void = () => {}, owner?: string) {
+  private rebroadcast(vtx: VersionedTransaction, jito: JitoClient | null = null, onStop: () => void = () => {}, alive: () => boolean = () => true) {
     const every = this.opts.rebroadcastMs ?? REBROADCAST_MS;
     if (every <= 0 || typeof this.pool.tryRun !== "function") return onStop;
     const raw = vtx.serialize();
     let done = false;
     const again = () => {
       if (done) return;
-      // una cuenta desactivada no reenvía: lo ya emitido solo se concilia
-      if (owner && !isActive(this.db(), owner)) return;
-      void this.pool.tryRun((c) => c.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }), { send: true }).catch(() => {});
+      // una cuenta desactivada deja de reenviar para siempre (aunque la reactiven): lo emitido solo se concilia
+      if (!alive()) return stop();
+      void this.pool.tryRun((c) => (alive() ? c.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }) : Promise.resolve(undefined)), { send: true }).catch(() => {});
       // también al Block Engine, solo con cupo sobrante de su propio limitador (y de las otras regiones)
       if (jito) {
-        void jito.send(raw, { wait: false, alive: () => !done });
+        void jito.send(raw, { wait: false, alive: () => !done && alive() });
         this.fanOut(jito, raw);
       }
     };
@@ -389,18 +396,27 @@ export class SolanaSender implements TxSender {
     // un primer reenvío temprano: una compra que no entró a la primera no espera el ciclo entero
     const early = every > EARLY_REBROADCAST_MS ? setTimeout(again, EARLY_REBROADCAST_MS) : null;
     early?.unref?.();
-    return () => {
+    const stop = () => {
+      if (done) return;
       done = true;
       onStop();
       clearInterval(timer);
       if (early) clearTimeout(early);
     };
+    return stop;
   }
 
-  private async broadcast(vtx: VersionedTransaction) {
+  /** Emite la tx por el RPC. `alive` se mira justo antes de cada intento, ya con el cupo concedido. */
+  private async broadcast(vtx: VersionedTransaction, alive: () => boolean = () => true) {
     for (let i = 0; ; i++) {
       try {
-        return await this.pool.run((c) => c.sendRawTransaction(vtx.serialize(), { skipPreflight: true, maxRetries: 3 }), { send: true });
+        return await this.pool.run(
+          (c) => {
+            if (!alive()) throw new VaultError("ACCOUNT_DISABLED", "La cuenta está desactivada: no se envía nada.");
+            return c.sendRawTransaction(vtx.serialize(), { skipPreflight: true, maxRetries: 3 });
+          },
+          { send: true },
+        );
       } catch (e) {
         // REVIEW-F1 P1-4: un 429 significa que el RPC no aceptó la transacción: se reenvía la MISMA
         // transacción firmada (misma firma: nunca duplica) en vez de dejar la orden pendiente y en pausa
@@ -456,14 +472,15 @@ export class SolanaSender implements TxSender {
    */
   async sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], { owner, bundleKey, onLanded }: { owner: string; bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult> {
     if (items.length < 1 || items.length > JITO_MAX_BUNDLE_TXS) return { status: "failed", code: "SIMULATION_FAILED", message: `Un bundle admite de 1 a ${JITO_MAX_BUNDLE_TXS} transacciones.` };
-    const transport = bundleTransport(this.jitoConfig(), "rpc");
+    const gen = generation(owner);
+    const transport = bundleTransport(this.jitoConfig(owner), "rpc");
     if (transport !== "block-engine") return { status: "failed", code: "SIMULATION_FAILED", message: "No se envía el bundle: Jito no está en el Block Engine. No se ha llamado a sendBundle ni al RPC." };
 
     for (const it of items) this.ownRow(it.idempotencyKey, owner);
     const prev = this.readBundle(bundleKey);
     if (prev) {
       for (const k of prev.keys) this.ownRow(k, owner);
-      const again = await this.settleBundle(prev, true);
+      const again = await this.settleBundle(prev, true, undefined, owner);
       // Confirmado, a medias o aún en vuelo: no se firma otro. Un rechazo o un blockhash caducado sí se puede rehacer.
       if (again.status !== "failed") return again;
     }
@@ -508,17 +525,22 @@ export class SolanaSender implements TxSender {
       }
     }
     const now = Date.now();
-    assertActive(this.db(), owner);
+    assertActive(this.db(), owner, gen);
     const insert = this.db().prepare(
       `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
        ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
     );
-    built.forEach((b, i) => insert.run(b.key, items[i].tx.kind, b.signature, block.lastValidBlockHeight, items[i].tx.payer, items[i].tx.mint ?? null, Number(b.tip), now, now, owner));
+    // todas o ninguna: si alguna clave la tomó otra cuenta mientras esperábamos, no se registra ni se emite nada
+    this.db().transaction(() => {
+      built.forEach((b, i) => {
+        if (!insert.run(b.key, items[i].tx.kind, b.signature, block.lastValidBlockHeight, items[i].tx.payer, items[i].tx.mint ?? null, Number(b.tip), now, now, owner).changes) throw notFound();
+      });
+    })();
     const raws = built.map((b) => b.vtx.serialize());
     const signatures = built.map((b) => b.signature);
     const stored = { bundleId: null as string | null, signatures, keys: built.map((b) => b.key), lastValidBlockHeight: block.lastValidBlockHeight, tipLamports: tip.toString(), raws: raws.map((r) => Buffer.from(r).toString("base64")), sim: whole.kind === "ok" ? "La simulación del bundle completo (simulateBundle) fue correcta." : `simulateBundle no disponible en el RPC (${whole.kind === "unsupported" ? whole.reason : "?"}); solo se simuló la creación.` };
     this.writeBundle(bundleKey, stored);
-    const sent = await client.sendBundle(raws);
+    const sent = await client.sendBundle(raws, () => isActive(this.db(), owner, gen));
     if (!sent.ok) {
       // Un corte de red no dice si el Block Engine lo recibió: no se reenvía mientras el blockhash viva.
       if (sent.transport) return { status: "pending", signatures, bundleId: null, message: `No se sabe si el Block Engine recibió el bundle (${sent.error}). No se reenvía para no duplicarlo.` };
@@ -526,7 +548,7 @@ export class SolanaSender implements TxSender {
       return { status: "failed", code: "SIMULATION_FAILED", message: sent.error, signatures };
     }
     this.writeBundle(bundleKey, { ...stored, bundleId: sent.bundleId });
-    return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false, onLanded);
+    return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false, onLanded, owner);
   }
 
   /**
@@ -572,7 +594,7 @@ export class SolanaSender implements TxSender {
    * bundle_id no está en nuestro sistema» (docs.jito.wtf), algo normal justo después de enviarlo o si contesta otra
    * región, así que nunca da el bundle por perdido mientras su blockhash siga vivo.
    */
-  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean, onLanded?: (at: number) => void): Promise<BundleSendResult> {
+  private async settleBundle(stored: { bundleId: string | null; signatures: string[]; keys: string[]; lastValidBlockHeight: number; tipLamports: string; sim?: string }, reused: boolean, onLanded?: (at: number) => void, owner?: string): Promise<BundleSendResult> {
     const every = this.opts.bundlePollMs ?? BUNDLE_POLL_MS;
     const wait = this.opts.bundleWaitMs ?? BUNDLE_WAIT_MS;
     const until = Date.now() + wait;
@@ -607,7 +629,7 @@ export class SolanaSender implements TxSender {
         if (slow || decisive || last || Date.now() - lastFull >= fullEvery) {
           const jitoDue = !decisive && Date.now() >= nextJito;
           if (jitoDue) nextJito = Date.now() + JITO_STATUS_EVERY_MS;
-          const r = await this.settleBundleOnce(stored, reused, !jitoDue ? "skip" : slow ? "await" : "background", landed ? quick! : undefined);
+          const r = await this.settleBundleOnce(stored, reused, !jitoDue ? "skip" : slow ? "await" : "background", landed ? quick! : undefined, owner);
           lastFull = Date.now();
           slow = false;
           if (r.status !== "pending" || last) return out(r);
@@ -627,6 +649,7 @@ export class SolanaSender implements TxSender {
     /** `await`: se espera la respuesta de Jito; `background`: se pide sin esperar (la lee la siguiente mirada) */
     jito: "await" | "background" | "skip" = "await",
     known?: ("processed" | "confirmed" | "failed" | "unknown")[],
+    owner?: string,
   ): Promise<BundleSendResult> {
     // «processed» aún no cuenta: solo lo confirmado decide
     const read = async () => (await this.statuses(stored.signatures, true).catch(() => stored.signatures.map(() => "unknown" as const))).map((x) => (x === "processed" ? "unknown" : x));
@@ -650,7 +673,7 @@ export class SolanaSender implements TxSender {
       stored.keys.forEach((key, i) => (ok[i] ? this.markConfirmed(key, stored.signatures[i]) : this.markFailed(key, "SIMULATION_FAILED", "La transacción del bundle no se confirmó.", stored.signatures[i])));
       return { status: "partial", signatures: stored.signatures, ok, bundleId: stored.bundleId, simulated: false, message: "El bundle no aterrizó entero: alguna firma está en la cadena y otra no. No se da por bueno." };
     }
-    const client = this.jito();
+    const client = this.jito(owner);
     let inflight: "Pending" | "Landed" | "Failed" | "Invalid" | "unknown" = stored.bundleId ? (this.lastInflight.get(stored.bundleId) ?? "unknown") : "unknown";
     let inflightError: string | undefined;
     if (stored.bundleId && client && jito === "await") {

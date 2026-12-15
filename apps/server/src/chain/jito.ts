@@ -120,8 +120,10 @@ export class JitoClient {
     return `${this.endpoint.replace(/\/+$/, "")}${path}`;
   }
 
-  private async rpc(path: string, method: string, params: unknown): Promise<{ ok: true; result: unknown } | { ok: false; error: string; transport: boolean }> {
+  private async rpc(path: string, method: string, params: unknown, alive?: () => boolean): Promise<{ ok: true; result: unknown } | { ok: false; error: string; transport: boolean }> {
     await this.bucket.take(1);
+    // tras esperar turno: si quien lo pidió ya no puede enviar (cuenta desactivada), no sale nada
+    if (alive && !alive()) return { ok: false, error: "La cuenta está desactivada: no se envía nada.", transport: false };
     try {
       const res = await this.fetchImpl(this.endpointUrl(path), {
         method: "POST",
@@ -148,14 +150,14 @@ export class JitoClient {
    * `sendBundle` (POST `/api/v1/bundles`). El `result` es el bundle_id que devuelve Jito: recibirlo no significa
    * que el bundle haya aterrizado. No se inventa un id si la respuesta no trae una cadena.
    */
-  async sendBundle(raws: Uint8Array[]): Promise<{ ok: true; bundleId: string } | { ok: false; error: string; transport: boolean }> {
+  async sendBundle(raws: Uint8Array[], alive?: () => boolean): Promise<{ ok: true; bundleId: string } | { ok: false; error: string; transport: boolean }> {
     if (raws.length < 1 || raws.length > JITO_MAX_BUNDLE_TXS) {
       const error = `Un bundle admite de 1 a ${JITO_MAX_BUNDLE_TXS} transacciones (Jito); se iban a enviar ${raws.length}.`;
       this.stats.failed++;
       this.stats.lastError = error;
       return { ok: false, error, transport: false };
     }
-    const sent = await this.rpc("/api/v1/bundles", "sendBundle", [raws.map((raw) => Buffer.from(raw).toString("base64")), { encoding: "base64" }]);
+    const sent = await this.rpc("/api/v1/bundles", "sendBundle", [raws.map((raw) => Buffer.from(raw).toString("base64")), { encoding: "base64" }], alive);
     if (!sent.ok) return sent;
     if (typeof sent.result !== "string" || !sent.result) {
       const error = "El Block Engine no devolvió un bundle_id.";

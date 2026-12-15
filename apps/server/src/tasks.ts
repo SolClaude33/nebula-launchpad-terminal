@@ -36,7 +36,8 @@ export function pausedList(db: DB, userId: string): PausedItem[] {
 
 export function addPaused(db: DB, userId: string, item: PausedItem) {
   const list = pausedList(db, userId);
-  if (!list.some((p) => p.id === item.id)) kvSet(db, key(userId), JSON.stringify([...list, item]));
+  // por tipo e id: una orden y una tarea nunca se pisan en la lista
+  if (!list.some((p) => p.id === item.id && p.kind === item.kind)) kvSet(db, key(userId), JSON.stringify([...list, item]));
 }
 
 export function clearPaused(db: DB, userId: string, ids?: string[]) {

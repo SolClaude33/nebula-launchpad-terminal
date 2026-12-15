@@ -5,6 +5,7 @@
 // el indexer en vivo funcione igual que contra el RPC (firmas, transacciones y suscripción a logs).
 import type { DB } from "../db";
 import { notFound } from "../owner";
+import { assertActive, generation } from "../active";
 import type { ChainEnv, ChainEvent, ChainReader, CurveQuote, LaunchQuote, LaunchpadAdapter, MessageSigner, PreparedTx, RawTx, SendErrorCode, SendResult, TokenInfo, TransferBuilder, TxSender } from "./types";
 import { RENT_EXEMPT_MIN_DEFAULT, transferCuLimit, txFee } from "./fees";
 import { chunkTransfers } from "./transfers";
@@ -442,7 +443,10 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
 
   const sender: TxSender = {
     send: async (tx: PreparedTx, { idempotencyKey, owner, simulateOnly, watch, tipLamports: tipOverride }) => {
+      // como el sender real: si la cuenta se desactiva durante la espera, no sale nada (aunque la reactiven)
+      const gen = generation(owner);
       if (ledger.sendDelayMs) await new Promise((r) => setTimeout(r, ledger.sendDelayMs));
+      if (db && !simulateOnly) assertActive(db(), owner, gen);
       ownKey(idempotencyKey, owner);
       const prev = ledger.sent.get(idempotencyKey);
       if (prev && prev.status === "confirmed") return { ...prev, reused: true };

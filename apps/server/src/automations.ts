@@ -24,6 +24,8 @@ import type { Live } from "./live";
 import type { InternalOrder, Trading } from "./trading";
 import { addPaused, clearPaused } from "./tasks";
 import { notFound } from "./owner";
+import { claimId } from "./client-ids";
+import { generation, isActive } from "./active";
 
 const TICK_MS = 300;
 /** espera tras una ejecución de límite en la que no entró nadie (no se reintenta en bucle) */
@@ -196,7 +198,7 @@ export class Automations {
     const items: (AutomationExecution & { cursor: number })[] = page.map((r) => {
       let order: ReturnType<Trading["show"]> | null = null;
       try {
-        order = this.trading.show(r.order_id);
+        order = this.trading.view(userId, r.order_id);
       } catch {}
       return {
         cursor: r.rid,
@@ -232,10 +234,13 @@ export class Automations {
   // ── ciclo de vida (REQ-AUTO-006) ─────────────────────────
   create(userId: string, body: z.infer<typeof CreateAutomationBody>) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su tarea)
+    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su tarea). Y es de un solo uso: el de una tarea
+    // borrada no se recupera, porque sus ejecuciones y órdenes hijas (`auto-<tarea>-<generación>-<n>`) siguen ahí
+    const claimed = claimId(this.db(), "task", body.id, userId, "Automatización no encontrada.");
     // owner: comprobación del dueño del id
     const exists = this.db().prepare("SELECT user_id FROM task WHERE id = ?").get(body.id) as { user_id: string } | undefined;
     if (exists) return this.view(userId, body.id);
+    if (claimed === "mine") throw notFound("Automatización no encontrada.");
     const c = body.config;
     this.validate(userId, c);
     const now = Date.now();
@@ -271,7 +276,7 @@ export class Automations {
     const t = this.mine(userId, id);
     if (!this.transition(id, ["RUNNING"], "PAUSED")) throw bad("Solo se puede pausar una tarea en marcha.", 409);
     // no se envía nada más; lo que ya salió termina y se concilia al reanudar
-    if (t.state.order) this.trading.halt(t.state.order.id);
+    if (t.state.order) this.trading.halt(userId, t.state.order.id);
     logActivity(this.db(), userId, "auto.pause", `«${t.label}» en pausa`);
     return this.view(userId, id);
   }
@@ -302,7 +307,7 @@ export class Automations {
       const order = t.state.order;
       // lo que no llegó a enviarse queda omitido; lo ya ejecutado se suma al progreso
       void this.trading
-        .cancel(order.id, "Automatización parada antes de enviar.")
+        .cancel(userId, order.id, "Automatización parada antes de enviar.")
         .then(() => this.settleCounts(id, order))
         .catch((e) => this.log(`Parar ${id}: ${(e as Error).message}`));
     }
@@ -336,6 +341,7 @@ export class Automations {
   duplicate(userId: string, id: string) {
     const t = this.mine(userId, id);
     const nid = randomUUID();
+    claimId(this.db(), "task", nid, userId);
     const now = Date.now();
     this.db()
       .prepare("INSERT INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at, user_id) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?, ?)")
@@ -403,7 +409,7 @@ export class Automations {
     if (st.order) {
       const order = st.order;
       void this.trading
-        .cancel(order.id, `Automatización terminada: ${reason}`)
+        .cancel(t.user_id, order.id, `Automatización terminada: ${reason}`)
         .then(() => this.settleCounts(t.id, order))
         .catch((e) => this.log(`Cerrar ${t.id}: ${(e as Error).message}`));
     }
@@ -413,6 +419,8 @@ export class Automations {
   private async advance(id: string) {
     const t = this.load(id);
     if (t.status !== "RUNNING") return;
+    // la generación de la cuenta al empezar: si la desactivan (y reactivan) mientras esperamos, no se sigue
+    const gen = generation(t.user_id);
     const now = this.clock();
     if (t.state.order) {
       if (t.state.nextAt !== null && now < t.state.nextAt && t.state.waiting?.startsWith("Reintentando")) return;
@@ -438,6 +446,8 @@ export class Automations {
 
     // market cap del indexer + Pyth
     const m = await this.live.market(t.mint);
+    // tras la espera: la misma tarea, en la misma ejecución, todavía en marcha y con la cuenta activa
+    if (!this.stillLive(t, gen)) return;
     const mcUsd = m.mcUsd;
     if (m.info.venue === "migrating") return this.wait(t, "Migración a PumpSwap en curso", { mcUsd });
     const needPrice = c.type !== "dca" || c.mcMinUsd !== null || c.mcMaxUsd !== null;
@@ -476,15 +486,27 @@ export class Automations {
     // se apunta ANTES de crear la orden: tras un cierre se reanuda esta misma (mismas keys)
     this.save(t.id, { ...st, order: ref, waiting: null, mcUsd });
     this.db().prepare("INSERT OR IGNORE INTO task_run(task_id, generation, seq, order_id, target, mc_usd, at) VALUES(?, ?, ?, ?, ?, ?, ?)").run(t.id, t.attempt, st.seq, orderId, target, mcUsd, Date.now());
-    return this.runOrder(this.load(t.id), ref);
+    return this.runOrder(this.load(t.id), ref, gen);
+  }
+
+  /** La tarea sigue siendo la misma ejecución, en marcha, y su cuenta sigue activa (misma generación). */
+  private stillLive(t: Task, gen: number) {
+    let cur: Task;
+    try {
+      cur = this.load(t.id);
+    } catch {
+      return false;
+    }
+    return cur.status === "RUNNING" && cur.attempt === t.attempt && cur.user_id === t.user_id && isActive(this.db(), t.user_id, gen);
   }
 
   /** Crea (o reanuda) la orden hija, espera su resultado y lo aplica a la tarea. */
-  private async runOrder(t: Task, ref: OrderRef) {
+  private async runOrder(t: Task, ref: OrderRef, gen = generation(t.user_id)) {
     let v: ReturnType<Trading["view"]> | null = null;
     try {
-      v = this.trading.show(ref.id);
+      v = this.trading.view(t.user_id, ref.id);
     } catch {}
+    if (!this.stillLive(t, gen)) return;
     try {
       if (!v) v = await this.trading.create(t.user_id, ref.body);
       else if (v.status === "PAUSED") v = await this.trading.resume(t.user_id, ref.id, true);
@@ -497,9 +519,15 @@ export class Automations {
       if (code !== "MIGRATING") this.countError(t.id, (e as Error).message);
       return;
     }
-    v = await this.trading.waitIdle(ref.id, 10 * 60_000);
+    v = await this.trading.waitIdle(ref.id, 10 * 60_000, t.user_id);
     const now = this.clock();
-    const cur = this.load(t.id);
+    let cur: Task;
+    try {
+      cur = this.load(t.id);
+    } catch {
+      return; // la borraron mientras esperábamos
+    }
+    if (cur.attempt !== t.attempt) return; // otra ejecución (reanudada de cero): esta ya no aplica nada
     if (v.status === "RUNNING" || v.status === "PAUSED") {
       if (cur.status !== "RUNNING") return; // la pausó el operador o el bloqueo: se retoma al reanudar
       const pend = v.items.filter((i) => i.status === "PENDING");
@@ -558,7 +586,7 @@ export class Automations {
       return;
     }
     if (t.state.order?.id !== ref.id) return;
-    const v = this.trading.show(ref.id);
+    const v = this.trading.view(t.user_id, ref.id);
     const sum = v.items.filter((i) => i.status === "OK").reduce((a, i) => a + BigInt(i.amount ?? "0"), 0n);
     this.save(id, { ...t.state, order: null, seq: ref.seq + 1, spent: (BigInt(t.state.spent) + sum).toString(), fired: t.config.type !== "dca" && sum > 0n ? (ref.target ?? t.state.fired) + 1 : t.state.fired });
   }

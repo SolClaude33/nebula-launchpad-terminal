@@ -270,6 +270,12 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
     const have = new Set(acc.state.addresses.map((a) => a.toBase58()));
     return want.every((k) => have.has(k)) ? acc : null;
   };
+  let altQueue: Promise<unknown> = Promise.resolve();
+  const altSerial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = altQueue.then(fn, fn);
+    altQueue = run.catch(() => {});
+    return run;
+  };
   const launchAlt = {
     status: async () => {
       const want = await keys();
@@ -296,7 +302,8 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       const rentLamports = BigInt(await pool.run((c) => c.getMinimumBalanceForRentExemption(56 + 32 * want.length)));
       return { ready: !!alt, address: alt ? alt.key.toBase58() : null, keys: want.length, rentLamports };
     },
-    ensure: async (owner: string, payer: string) => {
+    // la tabla es global: crear, desactivar y cerrar van de una en una (dos admins a la vez no crean dos)
+    ensure: (owner: string, payer: string) => altSerial(async () => {
       const st = await launchAlt.status();
       if (st.ready && st.address) return { address: st.address, created: false };
       const want = await keys();
@@ -319,7 +326,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       if (!alt) throw Object.assign(new Error("La tabla de direcciones no se activó a tiempo; vuelve a intentarlo."), { statusCode: 409 });
       kvSet(opts.db(), `launchAlt:${opts.profile}`, JSON.stringify({ address, fp: keysFingerprint(want) }));
       return { address, created: true };
-    },
+    }),
     // Recuperar el rent de la tabla: se desactiva (pasa a `launchAltClosing`, así una creación posterior puede crear
     // otra sin perder la pendiente) y, cuando la desactivación sale de SlotHashes (~512 slots), se cierra.
     closing: async () => {
@@ -343,7 +350,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
         closing: pending ? { address: pending.address, authority: pending.authority, lamports: pending.lamports, deactivationSlot: pending.deactivationSlot, slotsLeft: Math.max(0, pending.deactivationSlot + 513 - slot) } : null,
       };
     },
-    deactivate: async (owner: string) => {
+    deactivate: (owner: string) => altSerial(async () => {
       const st = await launchAlt.closing();
       if (st.closing) throw Object.assign(new Error("Ya hay una tabla desactivada pendiente de cerrar."), { statusCode: 409 });
       if (!st.current?.authority) throw Object.assign(new Error("No hay tabla de direcciones activa."), { statusCode: 409 });
@@ -356,8 +363,8 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
         alt = null;
       }
       return res;
-    },
-    close: async (owner: string, recipient: string) => {
+    }),
+    close: (owner: string, recipient: string) => altSerial(async () => {
       const st = await launchAlt.closing();
       if (!st.closing?.authority) throw Object.assign(new Error("No hay ninguna tabla desactivada que cerrar."), { statusCode: 409 });
       if (st.closing.slotsLeft > 0) throw Object.assign(new Error(`Aún no se puede cerrar: faltan ~${st.closing.slotsLeft} slots (unos ${Math.ceil((st.closing.slotsLeft * 0.4) / 60)} min).`), { statusCode: 409 });
@@ -366,7 +373,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       const res = await sender.send({ kind: "transfer", payer: authority, signers: [authority], cuLimit: 10_000, payload: { instructions: [ix] } }, { idempotencyKey: `alt-close:${st.closing.address}`, owner });
       if (res.status === "confirmed") kvSet(opts.db(), `launchAltClosing:${opts.profile}`, "null");
       return res;
-    },
+    }),
   };
   const transfers: TransferBuilder = {
     build: async (from, items) =>

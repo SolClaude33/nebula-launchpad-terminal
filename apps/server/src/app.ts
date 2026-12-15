@@ -7,6 +7,7 @@ import { allowedHosts, allowedOrigins, publicOrigin, SESSION_COOKIE, type Profil
 import { assignOrphans, openDb, type DB } from "./db";
 import { Vault, VaultError, sodiumReady } from "./signer";
 import { pauseRunningTasks } from "./tasks";
+import { bumpGeneration } from "./active";
 import { authRoutes, setSessionCookie } from "./routes/auth";
 import { Auth, AuthError } from "./auth";
 import { walletRoutes } from "./routes/wallets";
@@ -232,15 +233,27 @@ export async function buildApp(opts: BuildOpts) {
     setUserDisabled: (userId, disabled, actorId) => {
       const u = auth.setDisabled(userId, disabled, actorId);
       if (disabled) {
-        vanity?.cancelAll(userId);
-        launches?.dropAllSells("La cuenta se desactivó.", userId);
-        launches?.pauseScheduled("disabled", userId);
-        launches?.pauseAllRunning(userId);
-        trading?.pauseAllRunning(userId);
-        operations?.pauseAllRunning(userId);
-        rewards?.pauseAllRunning(userId);
-        reclaim?.pauseAllRunning(userId);
-        pauseRunningTasks(getDb(), "disabled", userId);
+        // lo que estuviera esperando (cupo, blockhash, comprobación previa, confirmación) ya no sigue
+        bumpGeneration(userId);
+        // todas las pausas, aunque alguna falle: un error en una no deja las demás sin hacer
+        const steps: [string, () => unknown][] = [
+          ["vanity", () => vanity?.cancelAll(userId)],
+          ["ventas programadas", () => launches?.dropAllSells("La cuenta se desactivó.", userId)],
+          ["programados", () => launches?.pauseScheduled("disabled", userId)],
+          ["lanzamientos", () => launches?.pauseAllRunning(userId)],
+          ["órdenes", () => trading?.pauseAllRunning(userId)],
+          ["operaciones", () => operations?.pauseAllRunning(userId)],
+          ["reclamos", () => rewards?.pauseAllRunning(userId)],
+          ["rent", () => reclaim?.pauseAllRunning(userId)],
+          ["automatizaciones", () => pauseRunningTasks(getDb(), "disabled", userId)],
+        ];
+        for (const [what, run] of steps) {
+          try {
+            run();
+          } catch (e) {
+            logger.error({ err: { message: scrub(String((e as Error)?.message ?? e)) } }, `Al desactivar una cuenta no se pudo pausar: ${what}`);
+          }
+        }
       }
       return u;
     },

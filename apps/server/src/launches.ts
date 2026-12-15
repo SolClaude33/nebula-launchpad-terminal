@@ -16,6 +16,8 @@ import { txFee } from "./chain/fees";
 import { settingsFor, storedSettings } from "./settings";
 import { MAX_BUNDLE_BUYS, bundleTransport } from "./chain/jito";
 import type { PreparedTx, Presigned, SendResult } from "./chain/types";
+import { claimId } from "./client-ids";
+import { assertActive, generation, isActive } from "./active";
 
 const url = z.string().trim().max(200).refine((v) => v === "" || /^https?:\/\/\S+$/.test(v), "URL completa, con https://");
 /** Una venta por tiempo va como pronto 1 s después de la compra de su wallet y como tarde 5 min tras la creación. */
@@ -483,7 +485,8 @@ export class Launches {
   private minting = new Map<string, Promise<string>>();
   private mintFor(userId: string, draftId: string): Promise<string> {
     this.claim(userId, draftId);
-    const busy = this.minting.get(draftId);
+    const slot = `${userId}:${draftId}`;
+    const busy = this.minting.get(slot);
     if (busy) return busy;
     const job = (async () => {
       const db = this.db();
@@ -498,8 +501,8 @@ export class Launches {
       const mint = await this.vault.createMintKey(userId);
       kvSet(db, `launchMint:${userId}:${draftId}`, mint);
       return mint;
-    })().finally(() => this.minting.delete(draftId));
-    this.minting.set(draftId, job);
+    })().finally(() => this.minting.delete(slot));
+    this.minting.set(slot, job);
     return job;
   }
   /**
@@ -507,6 +510,7 @@ export class Launches {
    * lanzamiento), 404 sin decir de quién. Un id libre se puede usar.
    */
   private claim(userId: string, draftId: string) {
+    claimId(this.db(), "launch", draftId, userId, "Lanzamiento no encontrado.");
     // owner: comprobación de que el id no es de otra cuenta
     const other = this.db().prepare("SELECT 1 FROM launch WHERE id = ? AND user_id != ? UNION ALL SELECT 1 FROM launch_draft WHERE id = ? AND user_id != ?").get(draftId, userId, draftId, userId);
     if (other) throw notFound("Lanzamiento no encontrado.");
@@ -525,15 +529,19 @@ export class Launches {
     const cfg = LaunchConfig.parse(input);
     this.claim(userId, cfg.draftId);
     const existing = this.row(cfg.draftId);
-    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.show(cfg.draftId);
-    if (this.launching.has(cfg.draftId)) throw Object.assign(new Error("Este lanzamiento ya se está comprobando."), { statusCode: 409 });
-    this.launching.add(cfg.draftId);
+    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(userId, cfg.draftId);
+    const slot = `${userId}:${cfg.draftId}`;
+    if (this.launching.has(slot)) throw Object.assign(new Error("Este lanzamiento ya se está comprobando."), { statusCode: 409 });
+    this.launching.add(slot);
+    const gen = generation(userId);
     try {
       const v = await this.preflight(userId, cfg);
       if (!v.preflight?.ok) return v;
+      // si desactivaron la cuenta durante la comprobación (aunque ya la hayan reactivado), no se lanza
+      assertActive(this.db(), userId, gen);
       return await this.execute(userId, cfg.draftId);
     } finally {
-      this.launching.delete(cfg.draftId);
+      this.launching.delete(slot);
     }
   }
 
@@ -715,7 +723,7 @@ export class Launches {
     this.claim(userId, cfg.draftId);
     const existing = this.row(cfg.draftId);
     // Ya lanzado o en curso: el dry-run no vuelve a preparar nada
-    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.show(cfg.draftId);
+    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(userId, cfg.draftId);
     const chain = this.chain.get();
     const dev = this.wallet(userId, cfg.devWalletId);
     const bundle = (cfg.bundle ?? []).map((h) => ({ ...h, w: this.wallet(userId, h.walletId) }));
@@ -816,7 +824,8 @@ export class Launches {
       checks.push({ label: `Ventas programadas (${cfg.sells.length})`, kind: "checked", ok: true, note: `${parts.join(" y ")}. Salen solas con el slippage de venta de Ajustes; se omiten si el lanzamiento se pausa o la bóveda se bloquea, y se pueden cancelar desde el Live.` });
     }
     const ok = checks.every((c) => c.ok);
-    this.log(`Comprobación de $${cfg.symbol} en ${Date.now() - t0} ms (ms desde el inicio: ${Object.entries(ms).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+    // el log del servidor es de todas las cuentas: el id del borrador, no el símbolo del token
+    this.log(`Comprobación del lanzamiento ${cfg.draftId} en ${Date.now() - t0} ms (ms desde el inicio: ${Object.entries(ms).map(([k, v]) => `${k} ${v}`).join(", ")})`);
     const stored: Stored = { ...cfg, uri: meta.uri, preflight: { ok, checks, at: Date.now() } };
     const now = Date.now();
     this.db()
@@ -829,7 +838,8 @@ export class Launches {
          WHERE launch.status IN ('PREPARED', 'FAILED') AND launch.user_id = excluded.user_id`,
       )
       .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create", userId), this.chain.bundleTip(userId)) : null, mint, now, now, userId);
-    return this.show(cfg.draftId);
+    // 0 filas: o es de otra cuenta (`view` da 404, sin nada suyo) o ya no está PREPARED/FAILED (se lanzó entre tanto)
+    return this.view(userId, cfg.draftId);
   }
 
   /** REQ-LAUNCH-016: pulsar «Lanzar» dos veces nunca produce dos tokens. */
@@ -837,6 +847,7 @@ export class Launches {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const r = this.mine(userId, id);
     if (r.status !== "PREPARED") return this.show(id);
+    assertActive(this.db(), userId);
     const cfg = JSON.parse(r.config) as Stored;
     if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create", r.user_id), this.chain.bundleTip(r.user_id))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     assertUriForProfile(this.profile, cfg.uri);
@@ -844,6 +855,10 @@ export class Launches {
     const bundle = cfg.bundle ?? [];
     const snipes = buysAfterCreate(cfg.mode) ? cfg.holders : [];
     db.transaction(() => {
+      // la fila sigue PREPARED y con la misma comprobación: si algo la cambió entre tanto, no se lanza
+      if (!db.prepare("SELECT 1 FROM launch WHERE id = ? AND user_id = ? AND status = 'PREPARED' AND preflight_fp IS ?").get(id, userId, r.preflight_fp)) {
+        throw Object.assign(new Error("El lanzamiento cambió mientras se comprobaba. Vuelve a Revisar."), { statusCode: 409 });
+      }
       // Multiusuario: el cupo del RPC y de Jito es de todos; como mucho un lanzamiento en curso por cuenta
       if (db.prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
         throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para lanzar otro."), { statusCode: 429, code: "LIMIT" });
@@ -857,7 +872,7 @@ export class Launches {
       const insSell = db.prepare("INSERT INTO launch_sell(launch_id, wallet_id, after_ms, mc_usd, pct, status, updated_at) VALUES(?, ?, ?, ?, ?, 'PENDING', ?)");
       for (const x of cfg.sells ?? []) insSell.run(id, x.walletId, x.afterMs ?? 0, x.mcUsd ?? null, x.pct, Date.now());
       // lanzar a mano un programado lo da por disparado (no vuelve a lanzarse a su hora)
-      db.prepare("UPDATE launch SET status = 'CREATING', schedule_state = CASE WHEN schedule_state IS NULL THEN NULL ELSE 'FIRED' END, updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
+      db.prepare("UPDATE launch SET status = 'CREATING', schedule_state = CASE WHEN schedule_state IS NULL THEN NULL ELSE 'FIRED' END, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED'").run(Date.now(), id, userId);
     })();
     try {
       this.prewatch?.(r.mint);
@@ -881,8 +896,16 @@ export class Launches {
       return this.show(id);
     }
     if (r.status !== "PAUSED") return this.show(id);
-    this.db().prepare("UPDATE launch SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(r.paused_from ?? "CREATING", Date.now(), id, userId);
-    void this.run(id);
+    assertActive(this.db(), userId);
+    const db = this.db();
+    const resumed = db.transaction(() => {
+      // reanudar también cuenta para «un lanzamiento en curso por cuenta»
+      if (db.prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
+        throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para reanudar este."), { statusCode: 429, code: "LIMIT" });
+      }
+      return db.prepare("UPDATE launch SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PAUSED'").run(r.paused_from ?? "CREATING", Date.now(), id, userId).changes;
+    })();
+    if (resumed) void this.run(id);
     return this.show(id);
   }
 
@@ -893,9 +916,12 @@ export class Launches {
   }
 
   private set(id: string, status: Status, extra: Partial<Pick<Row, "create_sig" | "error">> = {}) {
-    // owner: transición interna del motor, por id
-    this.db().prepare("UPDATE launch SET status = ?, create_sig = COALESCE(?, create_sig), error = ?, updated_at = ? WHERE id = ?").run(status, extra.create_sig ?? null, extra.error ?? null, Date.now(), id);
-    if (status === "FAILED") this.failSells(id);
+    // owner: transición interna del motor, por id. La firma de la creación se guarda siempre; el estado, no si
+    // alguien lo pausó mientras esperábamos (bloqueo, cuenta desactivada): al reanudar se rehace con las mismas keys
+    if (extra.create_sig) this.db().prepare("UPDATE launch SET create_sig = COALESCE(?, create_sig), updated_at = ? WHERE id = ?").run(extra.create_sig, Date.now(), id); // owner: ídem
+    // owner: ídem
+    const r = this.db().prepare("UPDATE launch SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status <> 'PAUSED'").run(status, extra.error ?? null, Date.now(), id);
+    if (r.changes && status === "FAILED") this.failSells(id);
   }
 
   private pause(id: string, from: Status) {
@@ -985,6 +1011,7 @@ export class Launches {
     this.firing.add(id);
     try {
       const r = this.row(id)!;
+      const gen = generation(r.user_id);
       const cfg = JSON.parse(r.config) as Stored;
       // REVIEW-F1 P1-1: la fila sigue WAITING mientras se rehace el dry-run; solo pasa a FIRED justo antes
       // de ejecutar. Cualquier fallo deja un estado visible (PAUSED o FAILED), nunca un «disparado» huérfano.
@@ -1007,7 +1034,10 @@ export class Launches {
       if (r.preflight_fp && this.row(id)?.preflight_fp !== r.preflight_fp) {
         return this.failSchedule(id, cfg.symbol, "La propina de Jito cambió en Ajustes desde que se programó. Revisa los costes, vuelve a simular y programa de nuevo.", r.scheduled_at);
       }
-      this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, r.user_id);
+      // tras la comprobación: la cuenta sigue activa (misma generación) y nadie pausó ni canceló la programación
+      if (!isActive(this.db(), r.user_id, gen)) return;
+      const fired = this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED' AND schedule_state IS ?").run(this.clock(), id, r.user_id, r.schedule_state);
+      if (!fired.changes) return;
       logActivity(this.db(), r.user_id, "launch.schedule.fire", `Lanzamiento programado de $${cfg.symbol}${confirmed ? " (confirmado tras la pausa)" : ""}`);
       try {
         await this.execute(r.user_id, id);

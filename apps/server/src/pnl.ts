@@ -346,7 +346,8 @@ export class Pnl {
       if (x.own_delta !== null && ["create", "buy", "sell"].includes(x.kind)) rent += (net.get(x.signature) ?? 0) - x.fee - x.tip - x.own_delta;
     }
     // Movimientos de SOL hechos con Nébula (operaciones confirmadas), comisiones cobradas y rent recuperado
-    const ops = db.prepare("SELECT from_addr, to_addr, lamports FROM operation_item WHERE status = 'OK' AND (from_addr = ? OR to_addr = ?)").all(w.address, w.address) as { from_addr: string; to_addr: string; lamports: number }[];
+    // solo las operaciones de esta cuenta: un envío que otra cuenta hizo a esta wallet no es «hecho con Nox» aquí
+    const ops = db.prepare("SELECT i.from_addr, i.to_addr, i.lamports FROM operation_item i JOIN operation o ON o.id = i.op_id WHERE i.status = 'OK' AND o.user_id = ? AND (i.from_addr = ? OR i.to_addr = ?)").all(userId, w.address, w.address) as { from_addr: string; to_addr: string; lamports: number }[];
     const inL = ops.filter((o) => o.to_addr === w.address).reduce((a, o) => a + o.lamports, 0);
     const outL = ops.filter((o) => o.from_addr === w.address).reduce((a, o) => a + o.lamports, 0);
     const claims = (db.prepare("SELECT COALESCE(SUM(CAST(received AS INTEGER)), 0) AS s FROM claim_item WHERE status = 'OK' AND wallet_id = ?").get(w.id) as { s: number }).s;

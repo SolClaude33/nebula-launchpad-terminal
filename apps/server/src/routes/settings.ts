@@ -85,7 +85,7 @@ export const settingsRoutes =
         ctx.chain.reload();
       }
       // REQ-LOG-001: se registran los nombres de lo que cambió, nunca los valores de los secretos
-      const names = [...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
+      const names = [...Object.keys(prefs), ...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
       logActivity(db, me.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
       const globalNames = names.filter((n) => !isUserSetting(n));
       if (globalNames.length) audit(db, me.id, "settings.global", `Ajustes globales cambiados: ${globalNames.join(", ")}`);
@@ -94,6 +94,8 @@ export const settingsRoutes =
 
     // Comprueba la clave de Pinata guardada (o una nueva sin guardarla) contra su endpoint de autenticación
     app.post("/settings/ipfs/test", async (req) => {
+      // Pinata es global: solo el admin la prueba (ni siquiera se dice a otra cuenta si hay una clave guardada)
+      requireAdmin(req.user);
       const { key } = z.object({ key: z.string().max(2000).optional() }).parse(req.body ?? {});
       return testIpfsKey(ctx, key?.trim() || undefined);
     });
