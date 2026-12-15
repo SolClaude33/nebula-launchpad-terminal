@@ -10,7 +10,9 @@
 // verificando en cadena DESPUÉS de la recarga.
 import { randomUUID } from "node:crypto";
 import type { DB } from "./db";
-import { kvGet, kvSet, logActivity } from "./db";
+import { logActivity } from "./db";
+import { notFound } from "./owner";
+import { addPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -34,21 +36,21 @@ export class Rewards {
     return txFee(1, CU_LIMIT, this.priority());
   }
 
-  private launchedBy(address: string) {
-    const rows = this.db().prepare("SELECT l.config, l.mint FROM launch l JOIN wallet w ON w.id = json_extract(l.config, '$.devWalletId') WHERE w.address = ? AND l.status = 'DONE'").all(address) as { config: string; mint: string }[];
+  private launchedBy(userId: string, address: string) {
+    const rows = this.db().prepare("SELECT l.config, l.mint FROM launch l JOIN wallet w ON w.id = json_extract(l.config, '$.devWalletId') AND w.user_id = l.user_id WHERE l.user_id = ? AND w.address = ? AND l.status = 'DONE'").all(userId, address) as { config: string; mint: string }[];
     return rows.map((r) => ({ mint: r.mint, symbol: (JSON.parse(r.config) as { symbol: string }).symbol }));
   }
 
-  private defaultFunder() {
-    return this.db().prepare("SELECT id, label, address FROM wallet WHERE kind = 'funder' AND is_default_funder = 1 AND archived = 0").get() as { id: string; label: string; address: string } | undefined;
+  private defaultFunder(userId: string) {
+    return this.db().prepare("SELECT id, label, address FROM wallet WHERE user_id = ? AND kind = 'funder' AND is_default_funder = 1 AND archived = 0").get(userId) as { id: string; label: string; address: string } | undefined;
   }
 
   /** Escanea todas las wallets propias activas. */
-  async scan() {
+  async scan(userId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const chain = this.chain.get();
-    const wallets = this.db().prepare("SELECT id, label, address, role FROM wallet WHERE archived = 0").all() as { id: string; label: string; address: string; role: string | null }[];
-    const funder = this.defaultFunder();
+    const wallets = this.db().prepare("SELECT id, label, address, role FROM wallet WHERE user_id = ? AND archived = 0").all(userId) as { id: string; label: string; address: string; role: string | null }[];
+    const funder = this.defaultFunder(userId);
     const addrs = [...new Set([...wallets.map((w) => w.address), ...(funder ? [funder.address] : [])])];
     const [fees, sol, usd] = await Promise.all([chain.adapter.claimableFees(wallets.map((w) => w.address)), chain.reader.balances(addrs), chain.reader.solUsd().catch(() => null)]);
     const fee = this.fee();
@@ -56,23 +58,23 @@ export class Rewards {
       .map((w) => {
         const amount = fees.get(w.address) ?? 0n;
         const bal = sol.get(w.address) ?? 0n;
-        return { walletId: w.id, label: w.label, address: w.address, role: w.role, claimable: amount.toString(), fee: fee.toString(), net: (amount - fee).toString(), lamports: bal.toString(), canPayFee: bal >= fee, tokens: this.launchedBy(w.address) };
+        return { walletId: w.id, label: w.label, address: w.address, role: w.role, claimable: amount.toString(), fee: fee.toString(), net: (amount - fee).toString(), lamports: bal.toString(), canPayFee: bal >= fee, tokens: this.launchedBy(userId, w.address) };
       })
       .filter((i) => BigInt(i.claimable) > 0n || i.tokens.length > 0);
     return { items, funder: funder ? { ...funder, lamports: (sol.get(funder.address) ?? 0n).toString() } : null, solUsd: usd, at: Date.now() };
   }
 
   /** Vista previa guardada: lo que se reclamará y el neto por wallet tras la fee de red (REQ-REW-002). */
-  async preview(walletIds: string[], opts: { fund?: boolean } = {}) {
+  async preview(userId: string, walletIds: string[], opts: { fund?: boolean } = {}) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const chain = this.chain.get();
-    const get = this.db().prepare("SELECT id, label, address FROM wallet WHERE id = ? AND archived = 0");
+    const get = this.db().prepare("SELECT id, label, address FROM wallet WHERE id = ? AND user_id = ? AND archived = 0");
     const wallets = [...new Set(walletIds)].map((id) => {
-      const w = get.get(id) as { id: string; label: string; address: string } | undefined;
-      if (!w) throw Object.assign(new Error("Una wallet no existe o está archivada."), { statusCode: 400 });
+      const w = get.get(id, userId) as { id: string; label: string; address: string } | undefined;
+      if (!w) throw notFound("Una wallet no existe o está archivada.");
       return w;
     });
-    const funder = opts.fund ? this.defaultFunder() : undefined;
+    const funder = opts.fund ? this.defaultFunder(userId) : undefined;
     if (opts.fund && !funder) throw Object.assign(new Error("No hay un funder predeterminado del que recargar."), { statusCode: 400 });
     const addrs = [...new Set([...wallets.map((w) => w.address), ...(funder ? [funder.address] : [])])];
     const [fees, sol] = await Promise.all([chain.adapter.claimableFees(wallets.map((w) => w.address)), chain.reader.balances(addrs)]);
@@ -104,7 +106,7 @@ export class Rewards {
       let skip = bal < fee ? "Sin SOL para la fee de red: activa «Recargar desde el funder» o recarga la wallet." : null;
       let cost = fee;
       if (!skip) {
-        const sim = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: w.address }), { idempotencyKey: `claim-preview:${id}:${w.id}`, simulateOnly: true, watch: w.address });
+        const sim = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: w.address }), { idempotencyKey: `claim-preview:${id}:${w.id}`, owner: userId, simulateOnly: true, watch: w.address });
         if (sim.status === "simulated" && sim.postLamports !== undefined) {
           cost = bal + amount - sim.postLamports;
           if (cost < fee) cost = fee;
@@ -126,32 +128,39 @@ export class Rewards {
     const now = Date.now();
     const db = this.db();
     db.transaction(() => {
-      db.prepare("INSERT INTO claim(id, status, funder_id, created_at, updated_at) VALUES(?, 'PREVIEW', ?, ?, ?)").run(id, funder?.id ?? null, now, now);
+      db.prepare("INSERT INTO claim(id, status, funder_id, created_at, updated_at, user_id) VALUES(?, 'PREVIEW', ?, ?, ?, ?)").run(id, funder?.id ?? null, now, now, userId);
       const ins = db.prepare("INSERT INTO claim_item(claim_id, ord, wallet_id, address, expected, fee, network_fee, topup, topup_fee, status, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       rows.forEach((r, i) => ins.run(id, i, r.w.id, r.w.address, r.expected.toString(), r.cost.toString(), fee.toString(), r.topup?.toString() ?? null, r.topup !== null ? topupFee.toString() : null, r.skip ? "SKIPPED" : "PENDING", r.skip));
     })();
-    return this.view(id);
+    return this.show(id);
   }
 
-  view(id: string) {
-    const c = this.db().prepare("SELECT c.*, w.label AS funder_label, w.address AS funder_address FROM claim c LEFT JOIN wallet w ON w.id = c.funder_id WHERE c.id = ?").get(id) as { id: string; status: string; funder_id: string | null; funder_label: string | null; funder_address: string | null; created_at: number; updated_at: number } | undefined;
-    if (!c) throw Object.assign(new Error("Reclamo no encontrado"), { statusCode: 404 });
+  /** El reclamo del usuario, o 404 (igual si no existe que si es de otra cuenta). */
+  view(userId: string, id: string) {
+    if (!this.db().prepare("SELECT 1 FROM claim WHERE id = ? AND user_id = ?").get(id, userId)) throw notFound("Reclamo no encontrado.");
+    return this.show(id);
+  }
+
+  private show(id: string) {
+    // owner: uso interno del motor por id; las rutas pasan por view(userId, id)
+    const c = this.db().prepare("SELECT c.*, w.label AS funder_label, w.address AS funder_address FROM claim c LEFT JOIN wallet w ON w.id = c.funder_id AND w.user_id = c.user_id WHERE c.id = ?").get(id) as { id: string; user_id: string; status: string; funder_id: string | null; funder_label: string | null; funder_address: string | null; created_at: number; updated_at: number } | undefined;
+    if (!c) throw notFound("Reclamo no encontrado.");
     const items = this.db()
-      .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, i.address, i.expected, i.fee, i.network_fee AS networkFee, i.topup, i.topup_fee AS topupFee, i.topup_signature AS topupSignature, i.status, i.received, i.left_after AS leftAfter, i.signature, i.reason FROM claim_item i LEFT JOIN wallet w ON w.id = i.wallet_id WHERE i.claim_id = ? ORDER BY i.ord")
-      .all(id) as { ord: number; walletId: string; label: string; address: string; expected: string; fee: string; networkFee: string; topup: string | null; topupFee: string | null; topupSignature: string | null; status: ItemStatus; received: string | null; leftAfter: string | null; signature: string | null; reason: string | null }[];
+      .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, i.address, i.expected, i.fee, i.network_fee AS networkFee, i.topup, i.topup_fee AS topupFee, i.topup_signature AS topupSignature, i.status, i.received, i.left_after AS leftAfter, i.signature, i.reason FROM claim_item i LEFT JOIN wallet w ON w.id = i.wallet_id AND w.user_id = ? WHERE i.claim_id = ? ORDER BY i.ord")
+      .all(c.user_id, id) as { ord: number; walletId: string; label: string; address: string; expected: string; fee: string; networkFee: string; topup: string | null; topupFee: string | null; topupSignature: string | null; status: ItemStatus; received: string | null; leftAfter: string | null; signature: string | null; reason: string | null }[];
     const pending = items.filter((i) => i.status !== "SKIPPED");
     const gross = pending.reduce((a, i) => a + BigInt(i.expected), 0n);
     // `fee` ya incluye la fee de la recarga; el monto recargado no es un coste (se queda en la wallet)
     const fees = pending.reduce((a, i) => a + BigInt(i.fee), 0n);
     const topup = pending.reduce((a, i) => a + BigInt(i.topup ?? "0"), 0n);
     const funder = c.funder_id ? { id: c.funder_id, label: c.funder_label, address: c.funder_address } : null;
-    return { id: c.id, status: c.status, funder, items, totals: { gross: gross.toString(), fees: fees.toString(), net: (gross - fees).toString(), topup: topup.toString() }, createdAt: c.created_at, updatedAt: c.updated_at };
+    return { id: c.id, owner: c.user_id, status: c.status, funder, items, totals: { gross: gross.toString(), fees: fees.toString(), net: (gross - fees).toString(), topup: topup.toString() }, createdAt: c.created_at, updatedAt: c.updated_at };
   }
 
   /** Ejecuta la vista previa confirmada. Si lo reclamable bajó, se vuelve a confirmar. */
-  async execute(id: string) {
+  async execute(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const v = this.view(id);
+    const v = this.view(userId, id);
     if (v.status !== "PREVIEW") return v;
     const chain = this.chain.get();
     const items = v.items;
@@ -171,25 +180,25 @@ export class Rewards {
       const left = ((await chain.reader.balances([v.funder.address])).get(v.funder.address) ?? 0n) - spend;
       if (left < 0n || (left > 0n && left < rentMin)) throw Object.assign(new Error(`${v.funder.label} ya no tiene SOL suficiente para las recargas. Prepara el reclamo de nuevo.`), { statusCode: 409, code: "PREVIEW_CHANGED" });
     }
-    this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ?").run(Date.now(), id);
-    logActivity(this.db(), "rewards.claim", `Reclamo de comisiones iniciado en ${todo.length} wallets (≈ ${(Number(v.totals.net) / 1e9).toFixed(4)} SOL netos)`);
+    this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
+    logActivity(this.db(), userId, "rewards.claim", `Reclamo de comisiones iniciado en ${todo.length} wallets (≈ ${(Number(v.totals.net) / 1e9).toFixed(4)} SOL netos)`);
     void this.run(id);
-    return this.view(id);
+    return this.show(id);
   }
 
-  async resume(id: string) {
+  async resume(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const v = this.view(id);
+    const v = this.view(userId, id);
     if (v.status !== "PAUSED") return v;
-    this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ?").run(Date.now(), id);
+    this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     void this.run(id);
-    return this.view(id);
+    return this.show(id);
   }
 
   async waitIdle(id: string, timeoutMs = 120_000) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
-    return this.view(id);
+    return this.show(id);
   }
 
   private async run(id: string) {
@@ -199,12 +208,14 @@ export class Rewards {
       const chain = this.chain.get();
       const items = this.db().prepare("SELECT ord, address, expected, network_fee AS networkFee, topup, topup_signature AS topupSignature FROM claim_item WHERE claim_id = ? AND status = 'PENDING' ORDER BY ord").all(id) as { ord: number; address: string; expected: string; networkFee: string; topup: string | null; topupSignature: string | null }[];
       const upd = this.db().prepare("UPDATE claim_item SET status = ?, received = ?, left_after = ?, signature = ?, reason = ? WHERE claim_id = ? AND ord = ?");
-      const funder = this.view(id).funder;
+      const funder = this.show(id).funder;
       for (const it of items) {
+        // owner: estado interno del motor, por id
         if ((this.db().prepare("SELECT status FROM claim WHERE id = ?").get(id) as { status: string }).status !== "RUNNING") return;
         // REQ-REW-003: primero la recarga (su propia idempotency key) y solo cuando está confirmada, el reclamo
         if (it.topup !== null && !it.topupSignature) {
           const fundKey = `claim-fund:${id}:${it.ord}`;
+          // owner: clave derivada del id del reclamo
           const sent = !!this.db().prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(fundKey);
           const bal = (await chain.reader.balances([it.address])).get(it.address) ?? 0n;
           const need = BigInt(it.networkFee) + (await chain.adapter.claimRent(it.address)).upfront;
@@ -216,7 +227,7 @@ export class Rewards {
             const [ftx] = await chain.transfers.build(funder.address, [{ to: it.address, lamports: BigInt(it.topup) }]);
             let fres;
             try {
-              fres = await chain.sender.send(ftx, { idempotencyKey: fundKey });
+              fres = await chain.sender.send(ftx, { idempotencyKey: fundKey, owner: this.show(id).owner });
             } catch (e) {
               if (e instanceof VaultError && e.code === "NO_KEY") {
                 upd.run("FAILED", null, null, null, `Recarga desde el funder: ${e.message}`, id, it.ord);
@@ -236,11 +247,12 @@ export class Rewards {
           }
         }
         const key = `claim:${id}:${it.ord}`;
+        // owner: clave derivada del id del reclamo
         const sentBefore = !!this.db().prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(key);
         const before = (await chain.reader.balances([it.address])).get(it.address) ?? 0n;
         let res;
         try {
-          res = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: it.address }), { idempotencyKey: key });
+          res = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: it.address }), { idempotencyKey: key, owner: this.show(id).owner });
         } catch (e) {
           if (e instanceof VaultError && e.code === "LOCKED") return this.pause(id);
           if (e instanceof VaultError && e.code === "NO_KEY") {
@@ -264,8 +276,9 @@ export class Rewards {
       const rows = this.db().prepare("SELECT status FROM claim_item WHERE claim_id = ? AND status != 'SKIPPED'").all(id) as { status: ItemStatus }[];
       const ok = rows.filter((r) => r.status === "OK").length;
       const status = ok === rows.length ? "COMPLETED" : ok === 0 ? "FAILED" : "PARTIAL";
+      // owner: transición interna del motor, por id
       this.db().prepare("UPDATE claim SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id);
-      logActivity(this.db(), "rewards.claim.done", `Reclamo de comisiones: ${ok}/${rows.length} wallets cobradas`);
+      logActivity(this.db(), this.show(id).owner, "rewards.claim.done", `Reclamo de comisiones: ${ok}/${rows.length} wallets cobradas`);
     } catch (e) {
       this.log(`Reclamo ${id} interrumpido: ${(e as Error).message}`);
       this.pause(id);
@@ -275,14 +288,18 @@ export class Rewards {
   }
 
   private pause(id: string) {
+    // owner: transición interna del motor, por id
     const r = this.db().prepare("UPDATE claim SET status = 'PAUSED', updated_at = ? WHERE id = ? AND status = 'RUNNING'").run(Date.now(), id);
     if (!r.changes) return;
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
-    if (!list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id, kind: "reclamo", label: "Reclamo de comisiones" }]));
+    addPaused(this.db(), this.show(id).owner, { id, kind: "reclamo", label: "Reclamo de comisiones" });
   }
 
-  pauseAllRunning() {
-    const ids = this.db().prepare("SELECT id FROM claim WHERE status = 'RUNNING'").all() as { id: string }[];
+  /** Todo lo RUNNING pasa a pausa; con `userId`, solo lo de esa cuenta (al desactivarla). */
+  pauseAllRunning(userId?: string) {
+    // owner: recorrido global (reinicio)
+    const ids = (userId
+      ? this.db().prepare("SELECT id FROM claim WHERE status = 'RUNNING' AND user_id = ?").all(userId)
+      : this.db().prepare("SELECT id FROM claim WHERE status = 'RUNNING'").all()) as { id: string }[]; // owner: recorrido global (reinicio o bloqueo)
     for (const { id } of ids) this.pause(id);
     return ids.length;
   }

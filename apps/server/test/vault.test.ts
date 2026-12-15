@@ -166,7 +166,7 @@ describe("REQ-AUTO-008 · reinicio y parada", () => {
   it("al reiniciar, lo que estaba RUNNING aparece PAUSED y se lista en la sesión; nunca se reanuda solo", async () => {
     const dir = tmpDir();
     const a = await makeApp(dir);
-    a.ctx.db().prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at) VALUES('t2','limit','Límite','RUNNING','{}',0,0)").run();
+    a.ctx.db().prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at, user_id) VALUES('t2','limit','Límite','RUNNING','{}',0,0,?)").run(a.ctx.uid);
     await a.app.close();
     const b = track(await makeApp(dir));
     expect((b.ctx.db().prepare("SELECT status FROM task WHERE id='t2'").get() as { status: string }).status).toBe("PAUSED");

@@ -11,7 +11,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { version as nodeVersion } from "node:process";
 import type { Ctx } from "./app";
-import { logActivity } from "./db";
+import { audit, logActivity } from "./db";
 import { PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID } from "@pump-fun/pump-sdk";
 import { readSecret, remember, scrub, SECRET_NAMES, splitRpcKey, storedSettings } from "./settings";
 
@@ -68,20 +68,21 @@ export function redact(text: string, extra: string[] = [], keep: Set<string> = n
 }
 
 /** Direcciones públicas que la app conoce: se dejan enteras porque sirven para depurar. */
-function knownAddresses(db: ReturnType<Ctx["db"]>) {
-  const col = (sql: string) => (db.prepare(sql).all() as { a: string | null }[]).map((r) => r.a).filter((a): a is string => !!a);
+// owner: solo el admin exporta el diagnóstico (routes/settings.ts); las direcciones se usan para NO redactarlas
+function knownAddresses(db: ReturnType<Ctx["db"]>, adminId: string) {
+  const col = (sql: string) => (db.prepare(sql).all(...(sql.includes("?") ? [adminId] : [])) as { a: string | null }[]).map((r) => r.a).filter((a): a is string => !!a);
   return [
     ...PROGRAMS,
-    ...col("SELECT address AS a FROM wallet"),
-    ...col("SELECT address AS a FROM mint_key"),
-    ...col("SELECT address AS a FROM address_book"),
-    ...col("SELECT mint AS a FROM launch"),
-    ...col("SELECT DISTINCT mint AS a FROM tx"),
+    ...col("SELECT address AS a FROM wallet WHERE user_id = ?"),
+    ...col("SELECT address AS a FROM mint_key WHERE user_id = ?"),
+    ...col("SELECT address AS a FROM address_book WHERE user_id = ?"),
+    ...col("SELECT mint AS a FROM launch WHERE user_id = ?"),
+    ...col("SELECT DISTINCT mint AS a FROM tx WHERE user_id = ?"),
     ...col("SELECT mint AS a FROM live_mint"),
     ...col("SELECT migrated_pool AS a FROM live_mint"),
     ...col("SELECT DISTINCT user AS a FROM live_trade"),
-    ...col("SELECT DISTINCT mint AS a FROM trade_order"),
-    ...col("SELECT DISTINCT mint AS a FROM task"),
+    ...col("SELECT DISTINCT mint AS a FROM trade_order WHERE user_id = ?"),
+    ...col("SELECT DISTINCT mint AS a FROM task WHERE user_id = ?"),
     ...col("SELECT DISTINCT address AS a FROM claim_item"),
   ];
 }
@@ -101,10 +102,15 @@ function tail(file: string, bytes: number) {
   }
 }
 
-export function diagnostics(ctx: Ctx) {
+/**
+ * Multiusuario: lo exporta el admin. Lleva el estado del sistema, recuentos agregados de todas las cuentas (sin
+ * ids ni direcciones) y, con detalle, solo lo del propio admin (`adminId`): su actividad, sus errores y sus direcciones.
+ */
+export function diagnostics(ctx: Ctx, adminId: string) {
   const db = ctx.db();
   // Los secretos se descifran solo para poder buscarlos y quitarlos del archivo
   for (const n of SECRET_NAMES) remember(readSecret(db, ctx.vault, n));
+  // owner: recuentos agregados por estado, sin ids ni direcciones de ninguna cuenta
   const count = (sql: string) => db.prepare(sql).all() as { k: string; n: number }[];
   const s = storedSettings(db);
   const report = {
@@ -117,21 +123,23 @@ export function diagnostics(ctx: Ctx) {
     // Ajustes sin secretos: las URL del RPC llevan {key} en lugar de la credencial
     settings: { ...s, secretsSet: Object.fromEntries(SECRET_NAMES.map((n) => [n, !!db.prepare("SELECT 1 FROM setting_secret WHERE name = ?").get(n)])) },
     counts: {
-      wallets: count("SELECT kind || CASE archived WHEN 1 THEN ':archivada' ELSE '' END AS k, COUNT(*) AS n FROM wallet GROUP BY k"),
-      launches: count("SELECT status AS k, COUNT(*) AS n FROM launch GROUP BY status"),
-      drafts: count("SELECT 'borradores' AS k, COUNT(*) AS n FROM launch_draft"),
-      tasks: count("SELECT type || ':' || status AS k, COUNT(*) AS n FROM task GROUP BY k"),
-      orders: count("SELECT status AS k, COUNT(*) AS n FROM trade_order GROUP BY status"),
-      operations: count("SELECT kind || ':' || status AS k, COUNT(*) AS n FROM operation GROUP BY k"),
-      tx: count("SELECT kind || ':' || status AS k, COUNT(*) AS n FROM tx GROUP BY k"),
+      wallets: count("SELECT kind || CASE archived WHEN 1 THEN ':archivada' ELSE '' END AS k, COUNT(*) AS n FROM wallet GROUP BY k"), // owner: recuento agregado
+      launches: count("SELECT status AS k, COUNT(*) AS n FROM launch GROUP BY status"), // owner: recuento agregado
+      drafts: count("SELECT 'borradores' AS k, COUNT(*) AS n FROM launch_draft"), // owner: recuento agregado
+      tasks: count("SELECT type || ':' || status AS k, COUNT(*) AS n FROM task GROUP BY k"), // owner: recuento agregado
+      orders: count("SELECT status AS k, COUNT(*) AS n FROM trade_order GROUP BY status"), // owner: recuento agregado
+      operations: count("SELECT kind || ':' || status AS k, COUNT(*) AS n FROM operation GROUP BY k"), // owner: recuento agregado
+      tx: count("SELECT kind || ':' || status AS k, COUNT(*) AS n FROM tx GROUP BY k"), // owner: recuento agregado
     },
-    recentErrors: db.prepare("SELECT kind, error_code AS code, error, updated_at AS at FROM tx WHERE status = 'FAILED' ORDER BY updated_at DESC LIMIT 30").all(),
-    activity: db.prepare("SELECT at, kind, detail FROM activity_log ORDER BY id DESC LIMIT 300").all(),
+    recentErrors: db.prepare("SELECT kind, error_code AS code, error, updated_at AS at FROM tx WHERE status = 'FAILED' AND user_id = ? ORDER BY updated_at DESC LIMIT 30").all(adminId),
+    activity: db.prepare("SELECT at, kind, detail FROM activity_log WHERE user_id = ? ORDER BY id DESC LIMIT 300").all(adminId),
+    audit: db.prepare("SELECT at, kind, detail FROM audit_log ORDER BY id DESC LIMIT 300").all(),
     log: tail(join(ctx.dataDir, "logs", "nebula.log"), LOG_TAIL_BYTES).split("\n").filter(Boolean),
   };
-  const keep = new Set((db.prepare("SELECT signature FROM tx WHERE signature IS NOT NULL").all() as { signature: string }[]).map((r) => r.signature));
-  for (const a of knownAddresses(db)) keep.add(a);
+  const keep = new Set((db.prepare("SELECT signature FROM tx WHERE signature IS NOT NULL AND user_id = ?").all(adminId) as { signature: string }[]).map((r) => r.signature));
+  for (const a of knownAddresses(db, adminId)) keep.add(a);
   const text = redact(JSON.stringify(report, null, 2), [], keep);
-  logActivity(db, "diagnostics.export", "Diagnóstico exportado (secretos redactados)");
+  logActivity(db, adminId, "diagnostics.export", "Diagnóstico exportado (secretos redactados)");
+  audit(db, adminId, "diagnostics.export", "Diagnóstico exportado (secretos redactados)");
   return text;
 }

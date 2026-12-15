@@ -112,11 +112,11 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     // 1) execute lanza un error (p. ej. el RPC cae justo entonces): FAILED con el motivo y visible en /launches
     const realExecute = a.ctx.launches.execute.bind(a.ctx.launches);
     const realPreflight = a.ctx.launches.preflight.bind(a.ctx.launches);
-    a.ctx.launches.execute = async (id: string) => (id === boom ? Promise.reject(new Error("RPC caído en el último momento")) : realExecute(id));
+    a.ctx.launches.execute = async (userId: string, id: string) => (id === boom ? Promise.reject(new Error("RPC caído en el último momento")) : realExecute(userId, id));
     // 2) la bóveda se bloquea mientras se rehace el dry-run del segundo
-    a.ctx.launches.preflight = async (cfg: unknown) => {
+    a.ctx.launches.preflight = async (userId: string, cfg: unknown) => {
       if ((cfg as { draftId: string }).draftId === lock) a.ctx.vault.lock("manual");
-      return realPreflight(cfg);
+      return realPreflight(userId, cfg);
     };
     // el tercero se queda como «disparado» huérfano, como si el proceso hubiera muerto (datos antiguos)
     a.ctx.db().prepare("UPDATE launch SET schedule_state = 'FIRED' WHERE id = ?").run(orphan);

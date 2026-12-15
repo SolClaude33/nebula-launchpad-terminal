@@ -14,6 +14,7 @@ import type { Live } from "./live";
 import type { Vault } from "./signer";
 import type { TokenInfo } from "./chain/types";
 import { Drafts } from "./drafts";
+import { ownAddresses, notFound } from "./owner";
 
 export type Period = "24h" | "7d" | "30d" | "1y" | "all";
 const PERIOD_MS: Record<Period, number> = { "24h": 24 * 3600_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, "1y": 365 * 86_400_000, all: Infinity };
@@ -27,7 +28,8 @@ export class Pnl {
   private indexing: Promise<number> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private prices = new Map<string, { at: number; v: TokenInfo | null; p: Promise<TokenInfo | null> | null }>();
-  private bal: { at: number; key: string; v: Map<string, bigint> } | null = null;
+  /** saldos por usuario (multiusuario: cada cuenta ve solo los de sus wallets) */
+  private bal = new Map<string, { at: number; key: string; v: Map<string, bigint> }>();
 
   constructor(
     private db: () => DB,
@@ -50,11 +52,10 @@ export class Pnl {
     this.timer = null;
   }
 
-  private ownAddresses() {
-    return new Set((this.db().prepare("SELECT address FROM wallet").all() as { address: string }[]).map((r) => r.address));
-  }
-
-  pending() {
+  /** Envíos confirmados sin indexar; con `userId`, solo los de esa cuenta. */
+  pending(userId?: string) {
+    if (userId) return (this.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL AND user_id = ?").get(userId) as { n: number }).n;
+    // owner: recuento global del indexador (no devuelve datos de ninguna cuenta)
     return (this.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL").get() as { n: number }).n;
   }
 
@@ -66,10 +67,13 @@ export class Pnl {
 
   private async doIndex(max: number) {
     const db = this.db();
-    const rows = db.prepare("SELECT idempotency_key AS k, signature, mint FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at LIMIT ?").all(max) as { k: string; signature: string; mint: string | null }[];
+    // owner: el indexador recorre los envíos de todas las cuentas; el Δ SOL de cada uno se mide con las wallets de SU dueño
+    const rows = db.prepare("SELECT idempotency_key AS k, signature, mint, user_id FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at LIMIT ?").all(max) as { k: string; signature: string; mint: string | null; user_id: string }[];
     if (rows.length === 0) return 0;
     const chain = this.chain.get();
-    const own = this.ownAddresses();
+    const owners = new Map<string, Set<string>>();
+    const ownOf = (uid: string) => owners.get(uid) ?? (owners.set(uid, new Set(ownAddresses(db, uid))), owners.get(uid)!);
+    // owner: actualiza por clave la fila que se acaba de leer
     const upd = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, indexed_at = ? WHERE idempotency_key = ?");
     for (let i = 0; i < rows.length; i += 50) {
       const chunk = rows.slice(i, i + 50);
@@ -79,6 +83,7 @@ export class Pnl {
         const t = bySig.get(r.signature);
         if (!t || t.fee === undefined || !t.deltas) continue; // aún no visible: se reintenta en la próxima pasada
         let delta = 0n;
+        const own = ownOf(r.user_id);
         for (const [a, d] of Object.entries(t.deltas)) if (own.has(a)) delta += d;
         upd.run(Number(t.fee), Number(delta), t.blockTime, this.clock(), r.k);
         if (r.mint) this.live.ingest(r.mint, [t]);
@@ -103,32 +108,33 @@ export class Pnl {
     return Promise.resolve(c.v);
   }
 
-  private async balances() {
-    const addrs = (this.db().prepare("SELECT address FROM wallet WHERE archived = 0").all() as { address: string }[]).map((r) => r.address);
+  private async balances(userId: string) {
+    const addrs = (this.db().prepare("SELECT address FROM wallet WHERE archived = 0 AND user_id = ?").all(userId) as { address: string }[]).map((r) => r.address);
     const key = addrs.join(",");
-    if (!this.bal || this.bal.key !== key || Date.now() - this.bal.at > 5_000) {
+    const c = this.bal.get(userId);
+    if (!c || c.key !== key || Date.now() - c.at > 5_000) {
       const v = await this.chain.get().reader.balances(addrs);
-      this.bal = { at: Date.now(), key, v };
+      this.bal.set(userId, { at: Date.now(), key, v });
+      return v;
     }
-    return this.bal.v;
+    return c.v;
   }
 
   /** Tras una orden o un movimiento propio: la siguiente lectura pide saldos y precios nuevos. */
   invalidate() {
-    this.bal = null;
+    this.bal.clear();
     this.prices.clear();
   }
 
   /** Repaso de trades propios (coste medio) y envíos propios: posiciones, totales del período y movimientos fechados. */
-  private core(start: number) {
+  private core(userId: string, start: number) {
     const db = this.db();
-    const own = this.ownAddresses();
-    const ownList = [...own];
+    const ownList = [...ownAddresses(db, userId)];
 
     const trades: TradeRow[] = ownList.length
       ? (db.prepare(`SELECT mint, signature, side, lamports, tokens, fee, ts FROM live_trade WHERE user IN (${ownList.map(() => "?").join(",")}) ORDER BY ts, seq`).all(...ownList) as TradeRow[])
       : [];
-    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL").all() as TxRow[];
+    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND user_id = ?").all(userId) as TxRow[];
 
     // Movimientos de P&L con su fecha, de TODO el historial (los cortes por período los hace quien llama)
     const events: { ts: number; v: number }[] = [];
@@ -205,7 +211,7 @@ export class Pnl {
   }
 
   /** `tzOffsetMin`: Date.getTimezoneOffset() del navegador, para que los días empiecen a medianoche local. */
-  async summary(period: Period, tzOffsetMin = 0) {
+  async summary(userId: string, period: Period, tzOffsetMin = 0) {
     // Hasta 5 s esperando a indexar lo propio; si tarda más, se informa como pendiente
     await Promise.race([this.indexOwn().catch(() => 0), new Promise((r) => setTimeout(r, 5000))]);
     const db = this.db();
@@ -214,7 +220,7 @@ export class Pnl {
     const bucketMs = period === "24h" ? HOUR : DAY;
     const local = -tzOffsetMin * 60_000;
     const floorB = (ts: number) => Math.floor((ts + local) / bucketMs) * bucketMs - local;
-    const { trades, txs, pos, events, buys, sells, padFees, nTrades, networkFees, jito, claims, rent } = this.core(start);
+    const { trades, txs, pos, events, buys, sells, padFees, nTrades, networkFees, jito, claims, rent } = this.core(userId, start);
     const buckets = new Map<number, number>();
     for (const e of events) {
       if (e.ts < start) continue;
@@ -256,7 +262,7 @@ export class Pnl {
     const sold = [...pos.values()].filter((p) => p.soldInP);
     const wins = sold.filter((p) => p.realizedP - p.feesP > 0).length;
 
-    const launchRows = db.prepare("SELECT id, status, mint, config, created_at FROM launch WHERE status IN ('DONE','BUYING','CREATED','PAUSED') ORDER BY created_at DESC").all() as { id: string; status: string; mint: string; config: string; created_at: number }[];
+    const launchRows = db.prepare("SELECT id, status, mint, config, created_at FROM launch WHERE status IN ('DONE','BUYING','CREATED','PAUSED') AND user_id = ? ORDER BY created_at DESC").all(userId) as { id: string; status: string; mint: string; config: string; created_at: number }[];
     const launches = launchRows.map((r) => {
       const c = JSON.parse(r.config) as { name: string; symbol: string };
       const p = pos.get(r.mint);
@@ -264,18 +270,18 @@ export class Pnl {
       return { id: r.id, mint: r.mint, name: c.name, symbol: c.symbol, status: r.status, createdAt: r.created_at, pnlLamports: Math.round((p?.realizedAll ?? 0) + u - (p?.feesAll ?? 0)), realizedLamports: Math.round(p?.realizedAll ?? 0), unrealizedLamports: Math.round(u), feesLamports: p?.feesAll ?? 0, investedLamports: Math.round(p?.buysAll ?? 0) };
     });
 
-    const wallets = db.prepare("SELECT address, kind FROM wallet WHERE archived = 0").all() as { address: string; kind: string }[];
+    const wallets = db.prepare("SELECT address, kind FROM wallet WHERE archived = 0 AND user_id = ?").all(userId) as { address: string; kind: string }[];
     let funderL = 0n;
     let walletsL = 0n;
     try {
-      const b = await this.balances();
+      const b = await this.balances(userId);
       for (const w of wallets) (w.kind === "funder" ? (funderL += b.get(w.address) ?? 0n) : (walletsL += b.get(w.address) ?? 0n));
     } catch {}
     const solUsd = await this.chain
       .get()
       .reader.solUsd()
       .catch(() => null);
-    const drafts = new Drafts(this.db).count();
+    const drafts = new Drafts(this.db).count(userId);
 
     return {
       period,
@@ -288,7 +294,7 @@ export class Pnl {
       bucket: bucketMs === HOUR ? ("hour" as const) : ("day" as const),
       launches,
       counts: { wallets: wallets.filter((w) => w.kind === "wallet").length, funders: wallets.filter((w) => w.kind === "funder").length, launches: launches.length, drafts },
-      indexing: { pending: this.pending() },
+      indexing: { pending: this.pending(userId) },
       at: now,
     };
   }
@@ -299,11 +305,11 @@ export class Pnl {
    *   P&L conjunto del dashboard, que cuenta la posición de todas las wallets propias juntas.
    * - Rent = lo que sus compras, ventas y creaciones dejaron en cuentas (flujo de trades − fee − propina − Δ SOL).
    */
-  async activity(walletId: string) {
+  async activity(userId: string, walletId: string) {
     await Promise.race([this.indexOwn().catch(() => 0), new Promise((r) => setTimeout(r, 5000))]);
     const db = this.db();
-    const w = db.prepare("SELECT id, label, address, created_at FROM wallet WHERE id = ?").get(walletId) as { id: string; label: string; address: string; created_at: number } | undefined;
-    if (!w) throw Object.assign(new Error("Wallet no encontrada"), { statusCode: 404 });
+    const w = db.prepare("SELECT id, label, address, created_at FROM wallet WHERE id = ? AND user_id = ?").get(walletId, userId) as { id: string; label: string; address: string; created_at: number } | undefined;
+    if (!w) throw notFound("Wallet no encontrada");
     const trades = db.prepare("SELECT mint, signature, side, lamports, tokens, fee, ts FROM live_trade WHERE user = ? ORDER BY ts, seq").all(w.address) as TradeRow[];
     const pos = new Map<string, { cost: number; tok: number }>();
     const net = new Map<string, number>();
@@ -330,7 +336,7 @@ export class Pnl {
         sells += l;
       }
     }
-    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND payer = ?").all(w.address) as TxRow[];
+    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND payer = ? AND user_id = ?").all(w.address, userId) as TxRow[];
     let networkFees = 0;
     let jito = 0;
     let rent = 0;
@@ -344,7 +350,7 @@ export class Pnl {
     const inL = ops.filter((o) => o.to_addr === w.address).reduce((a, o) => a + o.lamports, 0);
     const outL = ops.filter((o) => o.from_addr === w.address).reduce((a, o) => a + o.lamports, 0);
     const claims = (db.prepare("SELECT COALESCE(SUM(CAST(received AS INTEGER)), 0) AS s FROM claim_item WHERE status = 'OK' AND wallet_id = ?").get(w.id) as { s: number }).s;
-    const reclaimed = (db.prepare("SELECT COALESCE(SUM(CAST(i.received AS INTEGER)), 0) AS s FROM reclaim_item i JOIN reclaim r ON r.id = i.reclaim_id WHERE i.status = 'OK' AND r.to_wallet_id = ?").get(w.id) as { s: number }).s;
+    const reclaimed = (db.prepare("SELECT COALESCE(SUM(CAST(i.received AS INTEGER)), 0) AS s FROM reclaim_item i JOIN reclaim r ON r.id = i.reclaim_id WHERE i.status = 'OK' AND r.to_wallet_id = ?").get(w.id) as { s: number }).s; // owner: la wallet ya es de la cuenta
     const firstAt = Math.min(...trades.map((t) => t.ts), ...txs.map((t) => t.at), Infinity);
     const open = [...pos].filter(([, p]) => p.tok > 0).map(([mint, p]) => ({ mint, tokens: Math.round(p.tok), costLamports: Math.round(p.cost) }));
     return {
@@ -375,10 +381,10 @@ export class Pnl {
    * REQ-DASH-003: calendario de P&L. Con `month` (1–12), una celda por día de ese mes; sin él, una por mes del
    * año. Usa los mismos movimientos que `summary()` (realizado − fees de red − Jito + comisiones), en hora local.
    */
-  async calendar(year: number, month: number | null, tzOffsetMin = 0) {
+  async calendar(userId: string, year: number, month: number | null, tzOffsetMin = 0) {
     await Promise.race([this.indexOwn().catch(() => 0), new Promise((r) => setTimeout(r, 5000))]);
     const local = -tzOffsetMin * 60_000;
-    const { events } = this.core(0);
+    const { events } = this.core(userId, 0);
     const n = month ? new Date(Date.UTC(year, month, 0)).getUTCDate() : 12;
     const cells = Array.from({ length: n }, (_, i) => ({ index: i + 1, pnlLamports: 0, moves: 0 }));
     let first: number | null = null;

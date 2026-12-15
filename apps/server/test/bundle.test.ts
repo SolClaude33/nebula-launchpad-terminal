@@ -1,7 +1,7 @@
 // Bundle de lanzamiento (Jito sendBundle, máx. 5 tx) separado del snipe.
 // Nada de esto llama al Block Engine real ni firma con claves de una bóveda de usuario.
 import { describe, expect, it } from "vitest";
-import { buildTestApp, type TestCtx } from "./helpers";
+import { buildTestApp, type TestCtx, OWNER, ownerDb } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { Keypair, PublicKey, SystemProgram, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
 import { openDb } from "../src/db";
@@ -93,11 +93,11 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   }
 
   it("envía solo sendBundle, propina en la última tx, y Landed sin firmas no es éxito", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, sent } = pool([]);
     const { f, calls } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-1" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Landed" }] } } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "b:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "b:buy" }], { bundleKey: "bundle-1" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "b:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "b:buy" }], { owner: OWNER, bundleKey: "bundle-1" });
     expect(r.status).toBe("pending");
     if (r.status === "pending") expect(r.message).toMatch(/Landed/);
     expect(sent).toHaveLength(0);
@@ -117,7 +117,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   // Caso real (mainnet, 2026-11-07): Jito contestó «Invalid» ~1 s después de sendBundle y Nébula dio el
   // lanzamiento por fallido. «Invalid» = «bundle_id que aún no está en nuestro sistema»: no es un rechazo.
   it("«Invalid» justo después de enviar no es un fallo: sigue mirando y da por bueno lo que confirma la cadena", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     // aterriza a la séptima mirada (una sola petición por mirada, con todas las firmas); Jito diría «Invalid»,
     // pero a un bundle que aterriza pronto ni se le pregunta: su cupo de 1 petición/s queda para el snipe
@@ -127,7 +127,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     conn.getSignatureStatuses = async (xs: string[]) => (polls++, asked.push(xs.length), { value: xs.map(() => (polls > 6 ? { err: null, confirmationStatus: "confirmed" } : null)) });
     const { f } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-inv" } } : (jitoAsks++, { json: { jsonrpc: "2.0", result: { value: [{ status: "Invalid" }] } } })));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 5, bundleWaitMs: 5_000, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "i:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "i:buy" }], { bundleKey: "bundle-inv" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "i:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "i:buy" }], { owner: OWNER, bundleKey: "bundle-inv" });
     expect(r.status).toBe("confirmed");
     expect(polls).toBe(7);
     expect(asked.every((n) => n === 2)).toBe(true);
@@ -137,13 +137,13 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("«Invalid» hasta que caduca el blockhash: falla por caducidad, sin marcar FAILED antes de tiempo", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     let height = 990;
     conn.getBlockHeight = async () => (height += 5);
     const { f } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-exp" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Invalid" }] } } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 5, bundleWaitMs: 5_000, bundleFullEveryMs: 10, bundleJitoAfterMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "e:create" }], { bundleKey: "bundle-exp" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "e:create" }], { owner: OWNER, bundleKey: "bundle-exp" });
     expect(r).toMatchObject({ status: "failed", code: "BLOCKHASH_EXPIRED" });
     if (r.status === "failed") expect(r.message).toMatch(/No se cobró nada.*Invalid/);
     expect((db.prepare("SELECT status FROM tx WHERE idempotency_key = 'e:create'").get() as { status: string }).status).toBe("EXPIRED");
@@ -151,7 +151,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("simulateBundle que falla: no se envía nada y se dice qué transacción y por qué", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     const asked: unknown[][] = [];
     (conn as unknown as { _rpcRequest: unknown })._rpcRequest = async (m: string, a: unknown[]) => {
@@ -160,7 +160,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     };
     const { f, calls } = stubFetch(() => ({ json: { jsonrpc: "2.0", result: "nunca" } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "sb:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "sb:buy" }], { bundleKey: "bundle-simfail" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "sb:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "sb:buy" }], { owner: OWNER, bundleKey: "bundle-simfail" });
     expect(r.status).toBe("failed");
     if (r.status === "failed") expect(r.message).toMatch(/simulación del bundle completo falló.*6020.*No se ha enviado nada/);
     expect(asked[0][0]).toBe("simulateBundle");
@@ -171,19 +171,19 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("simulateBundle correcto: se envía el bundle", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     (conn as unknown as { _rpcRequest: unknown })._rpcRequest = async () => ({ result: { value: { summary: "succeeded", transactionResults: [] } } });
     const { f, calls } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-ok" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Pending" }] } } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundleWaitMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "ok:create" }], { bundleKey: "bundle-simok" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "ok:create" }], { owner: OWNER, bundleKey: "bundle-simok" });
     expect(r.status).toBe("pending");
     expect(calls.some((c) => c.body.method === "sendBundle")).toBe(true);
     db.close();
   });
 
   it("snipe preparado: presign firma sin enviar y send({ presigned }) lo emite tal cual, sin simular", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn, sent } = pool(["confirmed"]);
     let sims = 0;
     const simulate = conn.simulateTransaction;
@@ -191,10 +191,10 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     (conn as unknown as { confirmTransaction: unknown }).confirmTransaction = async () => ({ value: { err: null } });
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0 });
     const tx = txOf();
-    const [pre] = await s.presign([{ tx, idempotencyKey: "pre:1" }]);
+    const [pre] = await s.presign(OWNER, [{ tx, idempotencyKey: "pre:1" }]);
     expect(sent).toHaveLength(0);
     expect(db.prepare("SELECT COUNT(*) AS n FROM tx").get()).toEqual({ n: 0 });
-    const r = await s.send(tx, { idempotencyKey: "pre:1", presigned: pre });
+    const r = await s.send(tx, { owner: OWNER, idempotencyKey: "pre:1", presigned: pre });
     expect(r).toMatchObject({ status: "confirmed", signature: pre.signature });
     expect(sims).toBe(0);
     expect(sent).toHaveLength(1);
@@ -204,7 +204,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   // Medido en mainnet (2026-11-08): el bundle aterrizó ~0,5 s tras enviarlo y Nébula tardó 1,4 s más en verlo,
   // esperando a Jito (1 petición/s) dentro de cada mirada. Ahora Jito nunca frena la detección.
   it("un Block Engine lento no retrasa ver el aterrizaje, y devuelve cuándo entró en un bloque", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     let polls = 0;
     // 3.ª lectura: en un bloque (processed); 9.ª: confirmado
@@ -213,7 +213,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 20, bundleWaitMs: 5_000, bundleFullEveryMs: 20, bundleJitoAfterMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
     const t0 = Date.now();
     const told: number[] = [];
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "f:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "f:buy" }], { bundleKey: "bundle-fast", onLanded: (at) => told.push(at) });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "f:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "f:buy" }], { owner: OWNER, bundleKey: "bundle-fast", onLanded: (at) => told.push(at) });
     const took = Date.now() - t0;
     // el aviso para el snipe anticipado: una sola vez, cuando todas las firmas están en un bloque
     expect(told).toHaveLength(1);
@@ -229,7 +229,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("el WebSocket despierta la espera: no hace falta agotar el intervalo de sondeo para ver el aterrizaje", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     // el nodo avisa por WebSocket a los 60 ms (processed) y a los 120 ms (confirmed)
     const subs: { level: string; cb: (r: { err: null }, c: { slot: number }) => void }[] = [];
@@ -249,7 +249,7 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 2_000, bundleWaitMs: 10_000, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
     const t0 = Date.now();
     const told: number[] = [];
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "ws:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "ws:buy" }], { bundleKey: "bundle-ws", onLanded: (at) => told.push(at) });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "ws:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "ws:buy" }], { owner: OWNER, bundleKey: "bundle-ws", onLanded: (at) => told.push(at) });
     expect(r.status).toBe("confirmed");
     expect(told).toHaveLength(1);
     expect(Math.abs(told[0] - processedAt)).toBeLessThanOrEqual(5);
@@ -262,33 +262,33 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("una firma confirmada y otra todavía no: vuelve a mirar antes de dar el bundle por roto", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     let polls = 0;
     // primera mirada: solo la creación; después, las dos
     conn.getSignatureStatuses = async (xs: string[]) => (polls++, { value: xs.map((_x, i) => (polls > 1 || i === 0 ? { err: null, confirmationStatus: "confirmed" } : null)) });
     const { f } = stubFetch((body) => (body.method === "sendBundle" ? { json: { jsonrpc: "2.0", result: "bid-half" } } : { json: { jsonrpc: "2.0", result: { value: [{ status: "Pending" }] } } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, bundlePollMs: 5, bundleWaitMs: 5_000, bundleFullEveryMs: 5, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "h:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "h:buy" }], { bundleKey: "bundle-half" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "h:create" }, { tx: txOf(Keypair.generate().publicKey.toBase58()), idempotencyKey: "h:buy" }], { owner: OWNER, bundleKey: "bundle-half" });
     expect(r.status).toBe("confirmed");
     db.close();
   });
 
   it("una compra suelta sale por la región configurada y por otras 3 de Jito, con los mismos bytes; otra a la vez no se pasa del cupo de ninguna", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn, sent } = pool([]);
     (conn as unknown as { confirmTransaction: unknown }).confirmTransaction = async () => ({ value: { err: null } });
     const { f, calls } = stubFetch(() => ({ json: { jsonrpc: "2.0", result: "sig" } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoFanout: 3, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
     const hosts = () => calls.filter((c) => String(c.url).endsWith("/api/v1/transactions")).map((c) => new URL(String(c.url)).host.split(".")[0]);
-    expect(await s.send(txOf(), { idempotencyKey: "fan:1" })).toMatchObject({ status: "confirmed" });
+    expect(await s.send(txOf(), { owner: OWNER, idempotencyKey: "fan:1" })).toMatchObject({ status: "confirmed" });
     await new Promise((ok) => setTimeout(ok, 20));
     expect(hosts().sort()).toEqual(["frankfurt", "ny", "slc", "amsterdam"].sort());
     const bodies = calls.map((c) => (c.body.params as [string])[0]);
     expect(new Set(bodies).size).toBe(1);
     expect(bodies[0]).toBe(Buffer.from(sent[0]).toString("base64"));
     // otra compra en el mismo segundo: usa regiones que aún tienen cupo (1 petición/s cada una); ninguna repite
-    expect(await s.send(txOf(), { idempotencyKey: "fan:2" })).toMatchObject({ status: "confirmed" });
+    expect(await s.send(txOf(), { owner: OWNER, idempotencyKey: "fan:2" })).toMatchObject({ status: "confirmed" });
     await new Promise((ok) => setTimeout(ok, 20));
     expect(hosts().slice(4).sort()).toEqual(["dublin", "london", "tokyo"]);
     const perHost = new Map<string, number>();
@@ -298,45 +298,45 @@ describe("SolanaSender · sendBundle no sale por el RPC", () => {
   });
 
   it("un endpoint de Jito propio no se abre a otras regiones", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     (conn as unknown as { confirmTransaction: unknown }).confirmTransaction = async () => ({ value: { err: null } });
     const { f, calls } = stubFetch(() => ({ json: { jsonrpc: "2.0", result: "sig" } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoFanout: 3, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://mi-relay.example.com", simulated: false }), fetch: f });
-    expect(await s.send(txOf(), { idempotencyKey: "own:1" })).toMatchObject({ status: "confirmed" });
+    expect(await s.send(txOf(), { owner: OWNER, idempotencyKey: "own:1" })).toMatchObject({ status: "confirmed" });
     await new Promise((ok) => setTimeout(ok, 20));
     expect(calls.map((c) => new URL(String(c.url)).host)).toEqual(["mi-relay.example.com"]);
     db.close();
   });
 
   it("una compra que falla YA en la cadena por precio (Custom 6002) se clasifica como slippage", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, conn } = pool([]);
     (conn as unknown as { confirmTransaction: unknown }).confirmTransaction = async () => ({ value: { err: { InstructionError: [4, { Custom: 6002 }] } } });
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0 });
     const tx = txOf();
-    const [pre] = await s.presign([{ tx, idempotencyKey: "slip:1" }]);
-    expect(await s.send(tx, { idempotencyKey: "slip:1", presigned: pre })).toMatchObject({ status: "failed", code: "SLIPPAGE" });
+    const [pre] = await s.presign(OWNER, [{ tx, idempotencyKey: "slip:1" }]);
+    expect(await s.send(tx, { owner: OWNER, idempotencyKey: "slip:1", presigned: pre })).toMatchObject({ status: "failed", code: "SLIPPAGE" });
     db.close();
   });
 
   it("un rechazo del Block Engine queda en failed y no toca el RPC", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, sent } = pool([]);
     const { f } = stubFetch(() => ({ json: { error: { message: "Rate limit exceeded" } } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jitoRps: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: false }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "x" }], { bundleKey: "bundle-err" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "x" }], { owner: OWNER, bundleKey: "bundle-err" });
     expect(r).toMatchObject({ status: "failed", message: "Rate limit exceeded" });
     expect(sent).toHaveLength(0);
     db.close();
   });
 
   it("con Jito simulado no llama a la red ni dice que el bundle salió", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool: p, sent } = pool([]);
     const { f, calls } = stubFetch(() => ({ json: { result: "no" } }));
     const s = new SolanaSender(p, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => ({ enabled: true, tipLamports: TIP, endpoint: "https://ny.mainnet.block-engine.jito.wtf", simulated: true }), fetch: f });
-    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "s" }], { bundleKey: "sim" });
+    const r = await s.sendBundle([{ tx: txOf(), idempotencyKey: "s" }], { owner: OWNER, bundleKey: "sim" });
     expect(r.status).toBe("failed");
     if (r.status === "failed") expect(r.message).toMatch(/No se envía el bundle/);
     expect(calls).toHaveLength(0);
@@ -472,14 +472,14 @@ describe("Mock · el bundle es atómico y no se aplica dos veces", () => {
     const create = await env.adapter.buildCreateTx({ name: "A", symbol: "A", uri: "https://ipfs.io/ipfs/cid", creator: dev, mint, devBuyLamports: SOL / 10n, slippagePct: 15, mayhem: false });
     const [buy] = await env.adapter.buildLaunchBundleBuys({ mint, creator: dev, devBuyLamports: SOL / 10n, slippagePct: 15, mayhem: false, holderReward: false, buys: [{ user: buyer, lamports: SOL / 10n }] });
     ledger.failBundleAt = 1;
-    const failed = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { bundleKey: "once" });
+    const failed = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { owner: OWNER, bundleKey: "once" });
     expect(failed.status).toBe("failed");
     expect(ledger.curves.has(mint)).toBe(false);
     ledger.failBundleAt = null;
-    const ok = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { bundleKey: "once" });
+    const ok = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { owner: OWNER, bundleKey: "once" });
     expect(ok).toMatchObject({ status: "confirmed", simulated: true, bundleId: null, tipLamports: TIP });
     const bal = ledger.tokenOf(mint, buyer);
-    const again = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { bundleKey: "once" });
+    const again = await env.sender.sendBundle([{ tx: create, idempotencyKey: "c" }, { tx: buy, idempotencyKey: "b" }], { owner: OWNER, bundleKey: "once" });
     expect(again).toMatchObject({ status: "confirmed", reused: true });
     expect(ledger.tokenOf(mint, buyer)).toBe(bal);
     expect([...JITO_TIP_ACCOUNTS].reduce((a, k) => a + ledger.balance(k), 0n)).toBe(TIP);

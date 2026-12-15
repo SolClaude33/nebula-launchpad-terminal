@@ -445,6 +445,19 @@ export function assignOrphans(db: DB) {
   let n = 0;
   db.transaction(() => {
     for (const t of OWNED_TABLES) n += db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id = ''`).run(admin.id).changes;
+    // claves kv de antes: `paused` (lista de pausas) y `launchMint:<borrador>` / `vanityMint:<borrador>`
+    const old = db.prepare("SELECT key, value FROM kv WHERE key IN ('paused', 'paused:') OR (key LIKE 'launchMint:%' AND key NOT LIKE 'launchMint:%:%') OR (key LIKE 'vanityMint:%' AND key NOT LIKE 'vanityMint:%:%')").all() as { key: string; value: string }[];
+    for (const r of old) {
+      const isPaused = r.key === "paused" || r.key === "paused:";
+      const to = isPaused ? `paused:${admin.id}` : r.key.replace(/^(launchMint|vanityMint):/, `$1:${admin.id}:`);
+      if (isPaused) {
+        const cur = JSON.parse((db.prepare("SELECT value FROM kv WHERE key = ?").get(to) as { value: string } | undefined)?.value ?? "[]") as { id: string }[];
+        const add = (JSON.parse(r.value || "[]") as { id: string }[]).filter((p) => !cur.some((c) => c.id === p.id));
+        db.prepare("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(to, JSON.stringify([...cur, ...add]));
+      } else db.prepare("INSERT OR IGNORE INTO kv(key, value) VALUES(?, ?)").run(to, r.value);
+      db.prepare("DELETE FROM kv WHERE key = ?").run(r.key);
+      n++;
+    }
   })();
   return n;
 }
@@ -457,6 +470,7 @@ export function audit(db: DB, actorId: string | null, kind: string, detail: stri
   db.prepare("INSERT INTO audit_log(at, actor_id, kind, detail) VALUES(?, ?, ?, ?)").run(Date.now(), actorId, kind, detail);
 }
 
-export function logActivity(db: DB, kind: string, detail: string) {
-  db.prepare("INSERT INTO activity_log(at, kind, detail) VALUES(?, ?, ?)").run(Date.now(), kind, detail);
+/** Registro de actividad de UN usuario (lo ve solo él). Lo del sistema va en `audit`. */
+export function logActivity(db: DB, userId: string, kind: string, detail: string) {
+  db.prepare("INSERT INTO activity_log(at, kind, detail, user_id) VALUES(?, ?, ?, ?)").run(Date.now(), kind, detail, userId);
 }

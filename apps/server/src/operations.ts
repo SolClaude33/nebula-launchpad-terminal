@@ -4,7 +4,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DB } from "./db";
-import { kvGet, kvSet, logActivity } from "./db";
+import { logActivity } from "./db";
+import { notFound } from "./owner";
+import { addPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -54,17 +56,18 @@ export class Operations {
     private log: (m: string) => void,
   ) {}
 
-  private wallet(id: string) {
-    const w = this.db().prepare("SELECT id, label, address, archived FROM wallet WHERE id = ?").get(id) as { id: string; label: string; address: string; archived: number } | undefined;
-    if (!w) throw Object.assign(new Error("Wallet no encontrada"), { statusCode: 404 });
+  private wallet(userId: string, id: string) {
+    const w = this.db().prepare("SELECT id, label, address, archived FROM wallet WHERE id = ? AND user_id = ?").get(id, userId) as { id: string; label: string; address: string; archived: number } | undefined;
+    if (!w) throw notFound("Wallet no encontrada.");
     return w;
   }
-  private ownByAddress(addr: string) {
-    return this.db().prepare("SELECT id, label, address FROM wallet WHERE address = ?").get(addr) as { id: string; label: string; address: string } | undefined;
+  /** Una wallet del propio usuario con esa dirección; la de otra cuenta cuenta como externa (es un retiro). */
+  private ownByAddress(userId: string, addr: string) {
+    return this.db().prepare("SELECT id, label, address FROM wallet WHERE address = ? AND user_id = ?").get(addr, userId) as { id: string; label: string; address: string } | undefined;
   }
 
   /** Construye y valida el plan sin enviar nada. */
-  async plan(input: OperationInput): Promise<Plan> {
+  async plan(userId: string, input: OperationInput): Promise<Plan> {
     const chain = this.chain.get();
     const rentMin = await chain.transfers.rentExemptMin();
     const errors: string[] = [];
@@ -75,14 +78,14 @@ export class Operations {
     const raw: Raw[] = [];
 
     if (input.kind === "transfer") {
-      const from = this.wallet(input.fromId);
+      const from = this.wallet(userId, input.fromId);
       if (!isValidAddress(input.to)) throw Object.assign(new Error("La dirección de destino no es una clave pública válida de Solana."), { statusCode: 400 });
       if (input.to === from.address) throw Object.assign(new Error("El destino es la misma wallet de origen."), { statusCode: 400 });
-      const own = this.ownByAddress(input.to);
+      const own = this.ownByAddress(userId, input.to);
       if (!own) {
         // El servidor decide: un destino que no es de la bóveda es un retiro (REQ-VAULT-004, REQ-FUND-003)
         kind = "withdraw";
-        const known = !!this.db().prepare("SELECT 1 FROM address_book WHERE address = ?").get(input.to);
+        const known = !!this.db().prepare("SELECT 1 FROM address_book WHERE user_id = ? AND address = ?").get(userId, input.to);
         external = { address: input.to, newAddress: !known, offCurve: !isOnCurve(input.to) };
         if (!known) warnings.push("Dirección nueva: nunca has enviado fondos a esta dirección.");
         if (external.offCurve) warnings.push("La dirección está fuera de la curva (es un PDA): enviar SOL ahí casi siempre es un error.");
@@ -90,7 +93,7 @@ export class Operations {
       if (!input.max && !input.lamports) throw Object.assign(new Error("Indica un monto o MAX."), { statusCode: 400 });
       raw.push({ from, to: input.to, toLabel: own?.label ?? null, lamports: input.max ? "MAX" : BigInt(input.lamports!) });
     } else if (input.kind === "disperse") {
-      const from = this.wallet(input.fromId);
+      const from = this.wallet(userId, input.fromId);
       const list = input.amounts ?? (input.lamportsEach ? input.toIds.map((walletId) => ({ walletId, lamports: input.lamportsEach! })) : []);
       if (list.length === 0) throw Object.assign(new Error("Indica las wallets y el monto (fijo o por wallet)."), { statusCode: 400 });
       const seen = new Set<string>();
@@ -99,14 +102,14 @@ export class Operations {
         seen.add(walletId);
         const each = BigInt(lamports);
         if (each <= 0n) throw Object.assign(new Error("Cada monto debe ser mayor que 0."), { statusCode: 400 });
-        const t = this.wallet(walletId);
+        const t = this.wallet(userId, walletId);
         if (t.address === from.address) continue;
         raw.push({ from, to: t.address, toLabel: t.label, lamports: each });
       }
     } else {
-      const to = this.wallet(input.toId);
+      const to = this.wallet(userId, input.toId);
       for (const id of [...new Set(input.fromIds)]) {
-        const f = this.wallet(id);
+        const f = this.wallet(userId, id);
         if (f.address === to.address) continue;
         raw.push({ from: f, to: to.address, toLabel: to.label, lamports: "MAX" });
       }
@@ -177,18 +180,30 @@ export class Operations {
     return { input, kind, items, chunks, errors, warnings, external, sources, totalLamports: total.toString(), feeTotal: feeTotal.toString(), rentExemptMin: rentMin.toString() };
   }
 
-  async preview(input: OperationInput): Promise<OperationView> {
+  async preview(userId: string, input: OperationInput): Promise<OperationView> {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const plan = await this.plan(input);
+    const plan = await this.plan(userId, input);
     const id = randomUUID();
     const now = Date.now();
-    this.db().prepare("INSERT INTO operation(id, kind, status, plan, fee_total, created_at, updated_at) VALUES(?, ?, 'PREVIEW', ?, ?, ?, ?)").run(id, plan.kind, JSON.stringify(plan), Number(plan.feeTotal), now, now);
-    return this.get(id);
+    this.db().prepare("INSERT INTO operation(id, kind, status, plan, fee_total, created_at, updated_at, user_id) VALUES(?, ?, 'PREVIEW', ?, ?, ?, ?, ?)").run(id, plan.kind, JSON.stringify(plan), Number(plan.feeTotal), now, now, userId);
+    return this.show(id);
   }
 
-  get(id: string): OperationView {
+  /** La operación del usuario, o 404 (igual si no existe que si es de otra cuenta). */
+  get(userId: string, id: string): OperationView {
+    if (!this.db().prepare("SELECT 1 FROM operation WHERE id = ? AND user_id = ?").get(id, userId)) throw notFound("Operación no encontrada.");
+    return this.show(id);
+  }
+
+  private ownerOf(id: string) {
+    // owner: búsqueda del dueño por id (motor)
+    return (this.db().prepare("SELECT user_id FROM operation WHERE id = ?").get(id) as { user_id: string }).user_id;
+  }
+
+  private show(id: string): OperationView {
+    // owner: uso interno del motor por id; las rutas pasan por get(userId, id)
     const r = this.db().prepare("SELECT * FROM operation WHERE id = ?").get(id) as { id: string; status: string; plan: string; created_at: number; updated_at: number } | undefined;
-    if (!r) throw Object.assign(new Error("Operación no encontrada"), { statusCode: 404 });
+    if (!r) throw notFound("Operación no encontrada.");
     const plan = JSON.parse(r.plan) as Plan;
     if (r.status !== "PREVIEW") {
       const rows = this.db().prepare("SELECT idx, status, signature, reason FROM operation_item WHERE op_id = ?").all(id) as { idx: number; status: ItemStatus; signature: string | null; reason: string | null }[];
@@ -197,50 +212,50 @@ export class Operations {
     return { ...plan, id: r.id, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at };
   }
 
-  list(limit = 20) {
-    const ids = this.db().prepare("SELECT id FROM operation WHERE status != 'PREVIEW' ORDER BY created_at DESC LIMIT ?").all(limit) as { id: string }[];
-    return ids.map((r) => this.get(r.id));
+  list(userId: string, limit = 20) {
+    const ids = this.db().prepare("SELECT id FROM operation WHERE user_id = ? AND status != 'PREVIEW' ORDER BY created_at DESC LIMIT ?").all(userId, limit) as { id: string }[];
+    return ids.map((r) => this.show(r.id));
   }
 
   /** Ejecuta el plan guardado. Llamar dos veces con el mismo id no duplica nada. */
-  async execute(id: string): Promise<OperationView> {
-    const op = this.get(id);
+  async execute(userId: string, id: string): Promise<OperationView> {
+    const op = this.get(userId, id);
     if (op.status !== "PREVIEW") return op;
     if (op.errors.length) throw Object.assign(new Error(op.errors.join(" ")), { statusCode: 400 });
     else if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     // REQ-COST-001: recalcular; si el coste o los montos cambian de forma significativa, se vuelve a confirmar
-    const fresh = await this.plan(op.input);
+    const fresh = await this.plan(userId, op.input);
     const feeMoved = Math.abs(Number(BigInt(fresh.feeTotal) - BigInt(op.feeTotal))) > Number(BigInt(op.feeTotal)) / 100;
     const amountsMoved = fresh.totalLamports !== op.totalLamports || fresh.errors.length > 0 || fresh.items.length !== op.items.length;
     if (feeMoved || amountsMoved) {
-      this.db().prepare("UPDATE operation SET plan = ?, fee_total = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(fresh), Number(fresh.feeTotal), Date.now(), id);
+      this.db().prepare("UPDATE operation SET plan = ?, fee_total = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(JSON.stringify(fresh), Number(fresh.feeTotal), Date.now(), id, userId);
       throw Object.assign(new Error("El coste o los saldos han cambiado desde la vista previa. Revisa y vuelve a confirmar."), { statusCode: 409, code: "PREVIEW_CHANGED" });
     }
     const db = this.db();
     db.transaction(() => {
       const ins = db.prepare("INSERT INTO operation_item(op_id, idx, chunk, from_addr, to_addr, lamports, status, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)");
       for (const it of op.items) ins.run(id, it.idx, it.chunk, it.from, it.to, Number(it.lamports), it.status, it.reason ?? null);
-      db.prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ?").run(Date.now(), id);
+      db.prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     })();
-    logActivity(db, `funds.${op.kind}`, `${op.kind === "withdraw" ? "Retiro" : op.kind === "disperse" ? "Dispersión" : op.kind === "collect" ? "Recolección" : "Transferencia"} iniciada: ${sol(BigInt(op.totalLamports))} en ${op.items.filter((i) => i.status === "PENDING").length} transferencias${op.external ? ` a ${op.external.address}` : ""}`);
+    logActivity(db, userId, `funds.${op.kind}`, `${op.kind === "withdraw" ? "Retiro" : op.kind === "disperse" ? "Dispersión" : op.kind === "collect" ? "Recolección" : "Transferencia"} iniciada: ${sol(BigInt(op.totalLamports))} en ${op.items.filter((i) => i.status === "PENDING").length} transferencias${op.external ? ` a ${op.external.address}` : ""}`);
     void this.run(id);
-    return this.get(id);
+    return this.show(id);
   }
 
-  async resume(id: string) {
+  async resume(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const op = this.get(id);
+    const op = this.get(userId, id);
     if (op.status !== "PAUSED") return op;
-    this.db().prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ?").run(Date.now(), id);
+    this.db().prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     void this.run(id);
-    return this.get(id);
+    return this.show(id);
   }
 
   /** Espera a que termine (para tests y para la vista que ya no sondea). */
   async waitIdle(id: string, timeoutMs = 60_000) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
-    return this.get(id);
+    return this.show(id);
   }
 
   private async run(id: string) {
@@ -248,18 +263,20 @@ export class Operations {
     this.running.add(id);
     try {
       const chain = this.chain.get();
-      const op = this.get(id);
+      const op = this.show(id);
+      const owner = this.ownerOf(id);
       const byChunk = new Map<number, PlanItem[]>();
       for (const it of op.items) if (it.chunk >= 0) byChunk.set(it.chunk, [...(byChunk.get(it.chunk) ?? []), it]);
       const setItems = this.db().prepare("UPDATE operation_item SET status = ?, signature = ?, reason = ? WHERE op_id = ? AND chunk = ? AND status = 'PENDING'");
       for (const [chunk, items] of [...byChunk].sort((a, b) => a[0] - b[0])) {
+        // owner: estado interno del motor, por id
         const st = (this.db().prepare("SELECT status FROM operation WHERE id = ?").get(id) as { status: string }).status;
         if (st !== "RUNNING") return; // pausada por un bloqueo
         if (items.every((i) => i.status !== "PENDING")) continue;
         const [tx] = await chain.transfers.build(items[0].from, items.map((i) => ({ to: i.to, lamports: BigInt(i.lamports) })));
         let res: Awaited<ReturnType<typeof chain.sender.send>>;
         try {
-          res = await chain.sender.send(tx as PreparedTx, { idempotencyKey: `op:${id}:${chunk}` });
+          res = await chain.sender.send(tx as PreparedTx, { idempotencyKey: `op:${id}:${chunk}`, owner });
         } catch (e) {
           if (e instanceof VaultError && e.code === "LOCKED") return this.pause(id, "Bóveda bloqueada");
           if (e instanceof VaultError && e.code === "NO_KEY") {
@@ -287,29 +304,35 @@ export class Operations {
     const ok = rows.filter((r) => r.status === "OK").length;
     const failed = rows.filter((r) => r.status === "FAILED").length;
     const status = failed === 0 ? "COMPLETED" : ok === 0 ? "FAILED" : "PARTIAL";
+    // owner: transición interna del motor, por id
     this.db().prepare("UPDATE operation SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id);
-    const op = this.get(id);
+    const op = this.show(id);
+    const owner = this.ownerOf(id);
     if (op.kind === "withdraw" && ok > 0 && op.external && op.external.newAddress) {
-      this.db().prepare("INSERT OR IGNORE INTO address_book(address, label, created_at) VALUES(?, ?, ?)").run(op.external.address, `Externa ${op.external.address.slice(0, 4)}…${op.external.address.slice(-4)}`, Date.now());
+      this.db().prepare("INSERT OR IGNORE INTO address_book(user_id, address, label, created_at) VALUES(?, ?, ?, ?)").run(owner, op.external.address, `Externa ${op.external.address.slice(0, 4)}…${op.external.address.slice(-4)}`, Date.now());
     }
-    logActivity(this.db(), `funds.${op.kind}.done`, `Operación ${status === "COMPLETED" ? "completada" : status === "PARTIAL" ? "parcial" : "fallida"}: ${ok} OK, ${failed} fallidas`);
+    logActivity(this.db(), owner, `funds.${op.kind}.done`, `Operación ${status === "COMPLETED" ? "completada" : status === "PARTIAL" ? "parcial" : "fallida"}: ${ok} OK, ${failed} fallidas`);
   }
 
   private pause(id: string, reason: string) {
+    // owner: transición interna del motor, por id
     const r = this.db().prepare("UPDATE operation SET status = 'PAUSED', updated_at = ? WHERE id = ? AND status = 'RUNNING'").run(Date.now(), id);
     if (r.changes) this.addPaused(id, reason);
   }
 
   private addPaused(id: string, _reason: string) {
-    const op = this.get(id);
+    const op = this.show(id);
     const label = `${op.kind === "disperse" ? "Dispersión" : op.kind === "collect" ? "Recolección" : op.kind === "withdraw" ? "Retiro" : "Transferencia"} · ${sol(BigInt(op.totalLamports))}`;
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
-    if (!list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id, kind: "operación", label }]));
+    addPaused(this.db(), this.ownerOf(id), { id, kind: "operación", label });
   }
 
   /** Al bloquear la bóveda o al arrancar: lo RUNNING pasa a PAUSED (REQ-VAULT-003, REQ-AUTO-008). */
-  pauseAllRunning() {
-    const ids = this.db().prepare("SELECT id FROM operation WHERE status = 'RUNNING'").all() as { id: string }[];
+  /** Todo lo RUNNING pasa a pausa; con `userId`, solo lo de esa cuenta (al desactivarla). */
+  pauseAllRunning(userId?: string) {
+    // owner: recorrido global (reinicio)
+    const ids = (userId
+      ? this.db().prepare("SELECT id FROM operation WHERE status = 'RUNNING' AND user_id = ?").all(userId)
+      : this.db().prepare("SELECT id FROM operation WHERE status = 'RUNNING'").all()) as { id: string }[]; // owner: recorrido global (reinicio o bloqueo)
     for (const { id } of ids) this.pause(id, "Bóveda bloqueada");
     return ids.length;
   }

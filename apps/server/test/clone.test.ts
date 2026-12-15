@@ -94,7 +94,7 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     const chain = { get: () => ({ reader: { tokenMetadata: async () => ({ name: "Drink Watta", symbol: "WATTA", uri: `https://8.8.4.4/ipfs/${cid}` }) } }) };
     const db = { prepare: () => ({ get: () => undefined }) };
     const cloner = new Cloner(() => db as never, chain as never, store as never, () => "https://8.8.4.4/ipfs/", fake, ["https://1.1.1.1/ipfs/"]);
-    const r = await cloner.clone("FRTdwerLprNJMEu9Wr1YtMJHeJhxtRokgW8o454Hpump");
+    const r = await cloner.clone("u-test", "FRTdwerLprNJMEu9Wr1YtMJHeJhxtRokgW8o454Hpump");
     expect(r.warnings).toEqual([]);
     expect(r).toMatchObject({ name: "Drink Watta", symbol: "WATTA", image: { cid: "cid-subido", contentType: "image/png" } });
     expect(hits).toContain(`https://1.1.1.1/ipfs/${imgCid}`);

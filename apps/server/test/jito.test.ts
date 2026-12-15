@@ -4,7 +4,7 @@
 // - Recorrido (mock y, con NEBULA_CHAIN_TESTS=1, Surfpool): la propina se ve en la vista previa y en el dry-run,
 //   queda en la tabla tx y el P&L la resta aparte sin confundirla con rent.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildTestApp, type TestCtx } from "./helpers";
+import { buildTestApp, type TestCtx, OWNER, ownerDb } from "./helpers";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AddressLookupTableAccount, Keypair, PublicKey, SystemProgram, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
 import { RPC_PRESETS } from "@nebula/shared";
@@ -88,11 +88,11 @@ describe("Preset Helius Developer (F2 · bloque 5)", () => {
 
 describe("Jito · sender (unidad)", () => {
   it("compra: la propina va al final de la MISMA tx, a una cuenta oficial elegida sin azar, y se registra antes de emitir", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const { f, calls } = stubFetch();
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => LIVE, fetch: f });
-    const r = await s.send(txOf("buy"), { idempotencyKey: "trade:o1:w1" });
+    const r = await s.send(txOf("buy"), { owner: OWNER, idempotencyKey: "trade:o1:w1" });
     expect(r).toMatchObject({ status: "confirmed", tipLamports: TIP });
     expect(sent).toHaveLength(1);
     const tips = tipsIn(sent[0]);
@@ -111,17 +111,17 @@ describe("Jito · sender (unidad)", () => {
     expect(calls[0].body).toMatchObject({ jsonrpc: "2.0", method: "sendTransaction", params: [Buffer.from(sent[0]).toString("base64"), { encoding: "base64" }] });
     expect(s.jito()!.stats).toMatchObject({ sent: 1, failed: 0 });
     // reintentar con la misma key no vuelve a emitir y devuelve la propina guardada
-    expect(await s.send(txOf("buy"), { idempotencyKey: "trade:o1:w1" })).toMatchObject({ status: "confirmed", reused: true, tipLamports: TIP });
+    expect(await s.send(txOf("buy"), { owner: OWNER, idempotencyKey: "trade:o1:w1" })).toMatchObject({ status: "confirmed", reused: true, tipLamports: TIP });
     expect(sent).toHaveLength(1);
     db.close();
   });
 
   it("un fallo del Block Engine (429) no cambia el resultado: el RPC normal es la fuente de verdad", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const { f, calls } = stubFetch(() => ({ status: 429, json: { jsonrpc: "2.0", id: 1, error: { code: -32097, message: "Rate limit exceeded" } } }));
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => LIVE, fetch: f });
-    expect(await s.send(txOf("sell"), { idempotencyKey: "k-429" })).toMatchObject({ status: "confirmed", tipLamports: TIP });
+    expect(await s.send(txOf("sell"), { owner: OWNER, idempotencyKey: "k-429" })).toMatchObject({ status: "confirmed", tipLamports: TIP });
     await sleep(20);
     expect(calls).toHaveLength(1);
     expect(sent).toHaveLength(1);
@@ -133,13 +133,13 @@ describe("Jito · sender (unidad)", () => {
     for (const k of ["claim", "transfer", "burn", "token-transfer"] as const) expect(tipFor(k, LIVE)).toBe(0n);
     expect(tipFor("buy", JITO_OFF)).toBe(0n);
     expect(tipFor("buy", { ...LIVE, tipLamports: 999n })).toBe(0n); // por debajo del mínimo de Jito
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const { f, calls } = stubFetch();
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => LIVE, fetch: f });
-    expect(await s.send(txOf("claim"), { idempotencyKey: "claim-1" })).toMatchObject({ status: "confirmed", tipLamports: 0n });
+    expect(await s.send(txOf("claim"), { owner: OWNER, idempotencyKey: "claim-1" })).toMatchObject({ status: "confirmed", tipLamports: 0n });
     const off = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, fetch: f });
-    expect(await off.send(txOf("buy"), { idempotencyKey: "buy-off" })).toMatchObject({ status: "confirmed", tipLamports: 0n });
+    expect(await off.send(txOf("buy"), { owner: OWNER, idempotencyKey: "buy-off" })).toMatchObject({ status: "confirmed", tipLamports: 0n });
     expect(sent.map((raw) => tipsIn(raw).length)).toEqual([0, 0]);
     await sleep(20);
     expect(calls).toHaveLength(0);
@@ -147,11 +147,11 @@ describe("Jito · sender (unidad)", () => {
   });
 
   it("perfil de pruebas (simulado): la propina va en la tx, pero nunca se llama al Block Engine", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const { f, calls } = stubFetch();
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => ({ ...LIVE, simulated: true }), fetch: f });
-    expect(await s.send(txOf("buy"), { idempotencyKey: "sim-1" })).toMatchObject({ status: "confirmed", tipLamports: TIP });
+    expect(await s.send(txOf("buy"), { owner: OWNER, idempotencyKey: "sim-1" })).toMatchObject({ status: "confirmed", tipLamports: TIP });
     expect(tipsIn(sent[0])).toHaveLength(1);
     await sleep(20);
     expect(calls).toHaveLength(0);
@@ -161,11 +161,11 @@ describe("Jito · sender (unidad)", () => {
   });
 
   it("la cuenta de propina nunca se carga de una tabla de direcciones, aunque la tabla tenga el System Program", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const alt = new AddressLookupTableAccount({ key: Keypair.generate().publicKey, state: { deactivationSlot: BigInt("18446744073709551615"), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, authority: undefined, addresses: [SystemProgram.programId, Keypair.generate().publicKey] } });
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 400_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => ({ ...LIVE, simulated: true }) });
-    await s.send(txOf("create", [someIx()], { lookupTables: [alt] }), { idempotencyKey: "launch:x:create" });
+    await s.send(txOf("create", [someIx()], { lookupTables: [alt] }), { owner: OWNER, idempotencyKey: "launch:x:create" });
     const t = tipsIn(sent[0], alt);
     expect(t).toHaveLength(1);
     expect(t[0].staticTo).toBe(true);
@@ -173,18 +173,18 @@ describe("Jito · sender (unidad)", () => {
   });
 
   it("creación al límite de 1.232 bytes: si la propina no cabe, esa tx sale sin propina y sin Block Engine (nunca se parte)", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const { f, calls } = stubFetch();
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 400_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => LIVE, fetch: f });
     // tamaño base (con propina) con 0 bytes de datos → relleno hasta dejar ~20 bytes libres sin propina (ocupa ~81)
-    await s.send(txOf("create", [someIx(0)]), { idempotencyKey: "probe" });
+    await s.send(txOf("create", [someIx(0)]), { owner: OWNER, idempotencyKey: "probe" });
     expect(tipsIn(sent[0])).toHaveLength(1);
     const noTipBase = sent[0].length - 81;
     const fill = MAX_TX_BYTES - noTipBase - 20;
-    const sim = await s.send(txOf("create", [someIx(fill)]), { idempotencyKey: "launch:big:pf", simulateOnly: true });
+    const sim = await s.send(txOf("create", [someIx(fill)]), { owner: OWNER, idempotencyKey: "launch:big:pf", simulateOnly: true });
     expect(sim).toMatchObject({ status: "simulated", tipLamports: 0n });
-    const r = await s.send(txOf("create", [someIx(fill)]), { idempotencyKey: "launch:big:create" });
+    const r = await s.send(txOf("create", [someIx(fill)]), { owner: OWNER, idempotencyKey: "launch:big:create" });
     expect(r).toMatchObject({ status: "confirmed", tipLamports: 0n });
     const raw = sent.at(-1)!;
     expect(raw.length).toBeLessThanOrEqual(MAX_TX_BYTES);
@@ -200,13 +200,13 @@ describe("Jito · sender (unidad)", () => {
 
 describe("Jito · sender al límite con una firma", () => {
   it("una compra de ~1.225 bytes: con propina el mensaje pasa de 1.232 (web3.js lanza) y sale sin propina en vez de fallar", async () => {
-    const db = openDb(tmpDir());
+    const db = ownerDb(tmpDir());
     const { pool, sent } = stubPool();
     const off = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0 });
-    await off.send(txOf("buy", [someIx(0)]), { idempotencyKey: "probe-1sig" });
+    await off.send(txOf("buy", [someIx(0)]), { owner: OWNER, idempotencyKey: "probe-1sig" });
     const fill = 1225 - sent[0].length;
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0, jito: () => ({ ...LIVE, simulated: true }) });
-    const r = await s.send(txOf("buy", [someIx(fill)]), { idempotencyKey: "big-buy" });
+    const r = await s.send(txOf("buy", [someIx(fill)]), { owner: OWNER, idempotencyKey: "big-buy" });
     expect(r).toMatchObject({ status: "confirmed", tipLamports: 0n });
     const raw = sent.at(-1)!;
     expect(raw.length).toBeGreaterThanOrEqual(1224);

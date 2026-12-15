@@ -137,7 +137,7 @@ describe("sesión en la web", () => {
 
   it("con la contraseña temporal no se enseña lo pausado", async () => {
     const a = track(await makeApp());
-    a.ctx.db().prepare("INSERT INTO kv(key, value) VALUES('paused', ?)").run(JSON.stringify([{ id: "x", kind: "orden", label: "Orden pausada" }]));
+    a.ctx.db().prepare("INSERT INTO kv(key, value) VALUES(?, ?)").run(`paused:${a.ctx.uid}`, JSON.stringify([{ id: "x", kind: "orden", label: "Orden pausada" }]));
     await a.ctx.auth.createUser({ username: "temporal", password: PW, role: "user", mustChangePassword: true }, null);
     const cookie = await loginCookie(a.app, "temporal", PW);
     const me = await a.request(cookie, "GET", "/api/auth/me");

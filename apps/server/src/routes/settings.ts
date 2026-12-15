@@ -75,7 +75,7 @@ export const settingsRoutes =
       }
       // REQ-LOG-001: se registran los nombres de lo que cambió, nunca los valores de los secretos
       const names = [...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
-      logActivity(db, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
+      logActivity(db, req.user!.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
       return read();
     });
 
@@ -90,7 +90,7 @@ export const settingsRoutes =
     app.get("/diagnostics", async (req, reply) => {
       requireAdmin(req.user);
       const name = `nebula-diagnostico-${ctx.profile}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
-      return reply.header("content-type", "application/json; charset=utf-8").header("content-disposition", `attachment; filename="${name}"`).send(diagnostics(ctx));
+      return reply.header("content-type", "application/json; charset=utf-8").header("content-disposition", `attachment; filename="${name}"`).send(diagnostics(ctx, req.user!.id));
     });
 
     // §7.3 / multiusuario (revisión de Codex, punto 2): las copias automáticas diarias siguen en el volumen, pero la
@@ -99,11 +99,11 @@ export const settingsRoutes =
     // REQ-LOG-001: registro de actividad local, paginado
     app.get("/activity", async (req) => {
       const { before, limit, kind } = z.object({ before: z.coerce.number().optional(), limit: z.coerce.number().int().min(1).max(200).default(50), kind: z.string().max(40).optional() }).parse(req.query);
-      const where: string[] = [];
-      const args: (string | number)[] = [];
+      const where: string[] = ["user_id = ?"];
+      const args: (string | number)[] = [req.user!.id];
       if (before) where.push("id < ?"), args.push(before);
       if (kind) where.push("(kind = ? OR kind LIKE ?)"), args.push(kind, `${kind}.%`);
-      const rows = ctx.db().prepare(`SELECT id, at, kind, detail FROM activity_log ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...args, limit) as ActivityDto[];
+      const rows = ctx.db().prepare(`SELECT id, at, kind, detail FROM activity_log ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`).all(...args, limit) as ActivityDto[]; // owner: el primer filtro de where es user_id
       return { items: rows };
     });
   };

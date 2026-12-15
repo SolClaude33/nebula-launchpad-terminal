@@ -434,13 +434,13 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
   };
 
   const sender: TxSender = {
-    send: async (tx: PreparedTx, { idempotencyKey, simulateOnly, watch, tipLamports: tipOverride }) => {
+    send: async (tx: PreparedTx, { idempotencyKey, owner, simulateOnly, watch, tipLamports: tipOverride }) => {
       if (ledger.sendDelayMs) await new Promise((r) => setTimeout(r, ledger.sendDelayMs));
       const prev = ledger.sent.get(idempotencyKey);
       if (prev && prev.status === "confirmed") return { ...prev, reused: true };
       // Firmar con la bóveda igual que el sender real (falla si alguna clave no está)
       const msg = new TextEncoder().encode(`${idempotencyKey}:${json(tx.payload)}`);
-      for (const s of tx.signers) sign(s, msg);
+      for (const s of tx.signers) sign(owner, s, msg);
       let f = ledger.failures.shift();
       if (f === "BLOCKHASH_EXPIRED") f = ledger.failures.shift(); // el sender re-firma con un blockhash nuevo y reintenta
       if (f === "RPC_DOWN") return { status: "pending", message: "Fallo inyectado: RPC caído (no se envió nada)" };
@@ -479,15 +479,15 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         const now = Date.now();
         db?.()
           .prepare(
-            `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?)
+            `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
           )
-          .run(idempotencyKey, tx.kind, res.signature, Number(res.feeLamports ?? 0n), Number(tip), tx.payer, tx.mint ?? null, now, now);
+          .run(idempotencyKey, tx.kind, res.signature, Number(res.feeLamports ?? 0n), Number(tip), tx.payer, tx.mint ?? null, now, now, owner);
       }
       ledger.sent.set(idempotencyKey, res);
       return res;
     },
-    sendBundle: async (items, { bundleKey }) => {
+    sendBundle: async (items, { owner, bundleKey }) => {
       const prev = ledger.bundles.get(bundleKey);
       if (prev?.status === "confirmed") return { ...prev, reused: true };
       if (items.length < 1 || items.length > 5) return { status: "failed", code: "SIMULATION_FAILED", message: "Un bundle admite de 1 a 5 transacciones." };
@@ -495,7 +495,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       if (!cfg.enabled || cfg.tipLamports < 1000n) return { status: "failed", code: "SIMULATION_FAILED", message: "Sin Jito activo no se simula el bundle. No se ha aplicado nada." };
       for (const it of items) {
         const msg = new TextEncoder().encode(`${it.idempotencyKey}:${json(it.tx.payload)}`);
-        for (const s of it.tx.signers) sign(s, msg);
+        for (const s of it.tx.signers) sign(owner, s, msg);
       }
       const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned });
       const before = snap();
@@ -539,10 +539,10 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         ledger.record(s.signature, s.payer, { fee: s.fee, pre: s.pre });
         db?.()
           .prepare(
-            `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?)
+            `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at`,
           )
-          .run(s.key, s.kind, s.signature, Number(s.fee), Number(s.tip), s.payer, s.mint ?? null, now, now);
+          .run(s.key, s.kind, s.signature, Number(s.fee), Number(s.tip), s.payer, s.mint ?? null, now, now, owner);
       }
       const res = { status: "confirmed" as const, signatures, bundleId: null, simulated: true, tipLamports: tip };
       ledger.bundles.set(bundleKey, res);

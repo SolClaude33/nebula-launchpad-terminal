@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type BuildOpts, type Ctx } from "../src/app";
+import { openDb } from "../src/db";
 
 export const PW = "correct horse battery staple";
 export const ORIGIN = "http://127.0.0.1:4317";
@@ -14,7 +15,8 @@ export const TEST_ADMIN = { username: "admin", password: PW };
 export const tmpDir = () => mkdtempSync(join(tmpdir(), "nebula-test-"));
 
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
-export type TestCtx = Ctx & { cookie: string };
+/** `uid`: id de la cuenta admin de pruebas (la de `cookie`), para llamar a los motores directamente. */
+export type TestCtx = Ctx & { cookie: string; uid: string };
 
 /** Inicia sesión y devuelve la cabecera `cookie` lista para usar (o lanza si falla). */
 export async function loginCookie(app: Awaited<ReturnType<typeof buildApp>>["app"], username: string, password: string): Promise<string> {
@@ -28,7 +30,8 @@ export async function loginCookie(app: Awaited<ReturnType<typeof buildApp>>["app
 export async function buildTestApp(opts: Omit<BuildOpts, "masterKey"> & { masterKey?: Buffer }): Promise<{ app: Awaited<ReturnType<typeof buildApp>>["app"]; ctx: TestCtx }> {
   const { app, ctx } = await buildApp({ masterKey: TEST_MASTER_KEY, bootstrapAdmin: { ...TEST_ADMIN, mustChangePassword: false }, ...opts });
   const cookie = await loginCookie(app, TEST_ADMIN.username, TEST_ADMIN.password);
-  return { app, ctx: Object.assign(ctx, { cookie }) as TestCtx };
+  const uid = (ctx.db().prepare("SELECT id FROM app_user WHERE username = ?").get(TEST_ADMIN.username) as { id: string }).id;
+  return { app, ctx: Object.assign(ctx, { cookie, uid }) as TestCtx };
 }
 
 export async function makeApp(dataDir = tmpDir()) {
@@ -60,4 +63,13 @@ export async function makeApp(dataDir = tmpDir()) {
     return { cookie, call: (method: Method, url: string, body?: unknown, extra: Record<string, string> = {}) => request(cookie, method, url, body, extra) };
   };
   return { app, ctx, call, request, asNewUser, dataDir };
+}
+
+/** Dueño de los envíos en los tests de la capa de cadena (bloque 3: cada envío lleva su cuenta). */
+export const OWNER = "u-test";
+/** Base nueva con la cuenta `OWNER` activa. */
+export function ownerDb(dir = tmpDir()) {
+  const db = openDb(dir);
+  db.prepare("INSERT OR IGNORE INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, 'u-test', 'x', 'user', 0, 0, 0)").run(OWNER);
+  return db;
 }

@@ -86,7 +86,7 @@ export class ChainManager {
         mode: this.opts.mode,
         endpoints: this.endpoints(),
         db: this.opts.db,
-        sign: (a, m) => this.opts.vault.signMessage(a, m),
+        sign: (o, a, m) => this.opts.vault.signMessage(o, a, m),
         priorityMicroLamports: () => this.priority(),
         limits: { rps: storedSettings(this.opts.db()).rpcMaxRps, sendRps: storedSettings(this.opts.db()).rpcSendPerSec },
         jito: () => this.jito(),

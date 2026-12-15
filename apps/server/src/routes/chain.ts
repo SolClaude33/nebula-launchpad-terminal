@@ -6,6 +6,7 @@ import { VaultError } from "../signer";
 import { bundleTransport } from "../chain/jito";
 import { solToLamports } from "../chain/types";
 import { storedSettings } from "../settings";
+import { uid } from "../owner";
 
 export const chainRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
@@ -21,9 +22,9 @@ export const chainRoutes =
     });
 
     // Saldos de todas las wallets activas (lecturas en lotes de 100)
-    app.get("/wallets/balances", async () => {
+    app.get("/wallets/balances", async (req) => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      const rows = ctx.db().prepare("SELECT address FROM wallet WHERE archived = 0").all() as { address: string }[];
+      const rows = ctx.db().prepare("SELECT address FROM wallet WHERE archived = 0 AND user_id = ?").all(uid(req)) as { address: string }[];
       const map = await ctx.chain.get().reader.balances(rows.map((r) => r.address));
       return { at: Date.now(), balances: Object.fromEntries([...map].map(([a, l]) => [a, l.toString()])) };
     });
@@ -35,15 +36,16 @@ export const chainRoutes =
       const { walletIds, sol } = z.object({ walletIds: z.array(z.string()).min(1).max(100), sol: z.number().positive().max(100) }).parse(req.body);
       const chain = ctx.chain.get();
       if (!chain.reader.airdrop) throw Object.assign(new Error("Este RPC no admite airdrop."), { statusCode: 409 });
-      const get = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ?");
+      const me = uid(req);
+      const get = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND user_id = ?");
       const done: string[] = [];
       for (const id of walletIds) {
-        const w = get.get(id) as { address: string; label: string } | undefined;
+        const w = get.get(id, me) as { address: string; label: string } | undefined;
         if (!w) continue;
         await chain.reader.airdrop(w.address, solToLamports(sol));
         done.push(w.label);
       }
-      logActivity(ctx.db(), "dev.airdrop", `Airdrop de prueba de ${sol} SOL a ${done.length} wallets`);
+      logActivity(ctx.db(), me, "dev.airdrop", `Airdrop de prueba de ${sol} SOL a ${done.length} wallets`);
       return { ok: done.length };
     });
   };

@@ -4,6 +4,7 @@
 // lleva el mint, para usarlo con cualquier token.
 import { z } from "zod";
 import { logActivity, type DB } from "./db";
+import { notFound } from "./owner";
 
 export const PresetKind = z.enum(["launch", "task"]);
 export type PresetKind = z.infer<typeof PresetKind>;
@@ -31,38 +32,40 @@ export function sanitizePreset(kind: PresetKind, data: Record<string, unknown>) 
 export class Presets {
   constructor(private db: () => DB) {}
 
-  list(kind: PresetKind): PresetRow[] {
-    const rows = this.db().prepare("SELECT id, kind, name, data, created_at, updated_at FROM preset WHERE kind = ? ORDER BY name COLLATE NOCASE").all(kind) as { id: string; kind: PresetKind; name: string; data: string; created_at: number; updated_at: number }[];
+  list(userId: string, kind: PresetKind): PresetRow[] {
+    const rows = this.db().prepare("SELECT id, kind, name, data, created_at, updated_at FROM preset WHERE user_id = ? AND kind = ? ORDER BY name COLLATE NOCASE").all(userId, kind) as { id: string; kind: PresetKind; name: string; data: string; created_at: number; updated_at: number }[];
     return rows.map((r) => ({ id: r.id, kind: r.kind, name: r.name, data: JSON.parse(r.data), createdAt: r.created_at, updatedAt: r.updated_at }));
   }
 
-  /** Crea o actualiza (mismo id). El nombre es único por tipo. */
-  save(id: string, input: unknown): PresetRow {
+  /** Crea o actualiza (mismo id). El nombre es único por tipo y usuario. Un id de otra cuenta da 404. */
+  save(userId: string, id: string, input: unknown): PresetRow {
     PresetId.parse(id);
     const body = SavePresetBody.parse(input);
     const data = sanitizePreset(body.kind, body.data);
     const json = JSON.stringify(data);
     if (Buffer.byteLength(json) > MAX_BYTES) throw Object.assign(new Error("El preset es demasiado grande."), { statusCode: 413 });
     const db = this.db();
-    const clash = db.prepare("SELECT id FROM preset WHERE kind = ? AND name = ? COLLATE NOCASE AND id != ?").get(body.kind, body.name, id);
+    const clash = db.prepare("SELECT id FROM preset WHERE user_id = ? AND kind = ? AND name = ? COLLATE NOCASE AND id != ?").get(userId, body.kind, body.name, id);
     if (clash) throw Object.assign(new Error(`Ya hay un preset llamado «${body.name}».`), { statusCode: 409 });
-    const prev = db.prepare("SELECT kind FROM preset WHERE id = ?").get(id) as { kind: string } | undefined;
+    const prev = db.prepare("SELECT kind FROM preset WHERE id = ? AND user_id = ?").get(id, userId) as { kind: string } | undefined;
     if (prev && prev.kind !== body.kind) throw Object.assign(new Error("Ese preset es de otro tipo."), { statusCode: 409 });
     const now = Date.now();
-    db.prepare(
-      `INSERT INTO preset(id, kind, name, data, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data, updated_at = excluded.updated_at`,
-    ).run(id, body.kind, body.name, json, now, now);
-    logActivity(db, "preset.save", `Preset de ${body.kind === "launch" ? "lanzamiento" : "tarea"} «${body.name}» ${prev ? "actualizado" : "guardado"}`);
-    return this.list(body.kind).find((p) => p.id === id)!;
+    // el id lo elige el cliente: si ya es de otra cuenta, el upsert no toca nada y se responde 404
+    const r = db.prepare(
+      `INSERT INTO preset(id, kind, name, data, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data, updated_at = excluded.updated_at WHERE preset.user_id = excluded.user_id`,
+    ).run(id, body.kind, body.name, json, now, now, userId);
+    if (!r.changes) throw notFound("Preset no encontrado.");
+    logActivity(db, userId, "preset.save", `Preset de ${body.kind === "launch" ? "lanzamiento" : "tarea"} «${body.name}» ${prev ? "actualizado" : "guardado"}`);
+    return this.list(userId, body.kind).find((p) => p.id === id)!;
   }
 
-  remove(id: string) {
+  remove(userId: string, id: string) {
     const db = this.db();
-    const r = db.prepare("SELECT kind, name FROM preset WHERE id = ?").get(PresetId.parse(id)) as { kind: string; name: string } | undefined;
-    if (!r) throw Object.assign(new Error("Preset no encontrado"), { statusCode: 404 });
-    db.prepare("DELETE FROM preset WHERE id = ?").run(id);
-    logActivity(db, "preset.delete", `Preset «${r.name}» borrado`);
+    const r = db.prepare("SELECT kind, name FROM preset WHERE id = ? AND user_id = ?").get(PresetId.parse(id), userId) as { kind: string; name: string } | undefined;
+    if (!r) throw notFound("Preset no encontrado.");
+    db.prepare("DELETE FROM preset WHERE id = ? AND user_id = ?").run(id, userId);
+    logActivity(db, userId, "preset.delete", `Preset «${r.name}» borrado`);
     return { ok: true };
   }
 }

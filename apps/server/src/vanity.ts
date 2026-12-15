@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { availableParallelism } from "node:os";
 import type { DB } from "./db";
 import { kvGet, kvSet, logActivity } from "./db";
+import { notFound } from "./owner";
 import type { Vault } from "./signer";
 import { parseSecret, VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -39,9 +40,14 @@ export function patternIssue(prefix: string, suffix: string, ci: boolean) {
   return null;
 }
 
-type Job = { draftId: string; prefix: string; suffix: string; ci: boolean; status: "RUNNING" | "FOUND" | "CANCELLED" | "FAILED"; attempts: number; expected: number; startedAt: number; endedAt: number | null; address: string | null; error: string | null; workers: Worker[] };
+type Job = { userId: string; draftId: string; prefix: string; suffix: string; ci: boolean; status: "RUNNING" | "FOUND" | "CANCELLED" | "FAILED"; attempts: number; expected: number; startedAt: number; endedAt: number | null; address: string | null; error: string | null; workers: Worker[] };
+
+/** Búsquedas a la vez: una por usuario y dos en total (cada una ocupa todos los hilos que le tocan). */
+export const VANITY_PER_USER = 1;
+export const VANITY_TOTAL = 2;
 
 export class Vanity {
+  /** Por `<usuario>:<borrador>`: el id del borrador lo elige el cliente. */
   private jobs = new Map<string, Job>();
 
   constructor(
@@ -55,47 +61,62 @@ export class Vanity {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
   }
 
+  /** El id del borrador no puede ser de otra cuenta (borrador o lanzamiento): 404 sin decir de quién. */
+  private claim(userId: string, draftId: string) {
+    // owner: comprobación de que el id no es de otra cuenta
+    const other = this.db().prepare("SELECT 1 FROM launch WHERE id = ? AND user_id != ? UNION ALL SELECT 1 FROM launch_draft WHERE id = ? AND user_id != ?").get(draftId, userId, draftId, userId);
+    if (other) throw notFound("Borrador no encontrado.");
+  }
+
   /** Borrador que ya se lanzó (o se está lanzando): su mint no se puede cambiar. */
-  private launchedDraft(draftId: string) {
-    const r = this.db().prepare("SELECT status FROM launch WHERE id = ?").get(draftId) as { status: string } | undefined;
+  private launchedDraft(userId: string, draftId: string) {
+    const r = this.db().prepare("SELECT status FROM launch WHERE id = ? AND user_id = ?").get(draftId, userId) as { status: string } | undefined;
+    // owner: clave derivada de un id de borrador ya comprobado con claim()
     const sent = this.db().prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(`launch:${draftId}:create`);
     return !!sent || (!!r && r.status !== "PREPARED" && r.status !== "FAILED");
   }
 
-  bound(draftId: string) {
-    return (JSON.parse(kvGet(this.db(), `vanityMint:${draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
+  bound(userId: string, draftId: string) {
+    return (JSON.parse(kvGet(this.db(), `vanityMint:${userId}:${draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
   }
 
-  status(draftId: string) {
-    const j = this.jobs.get(draftId);
+  status(userId: string, draftId: string) {
+    this.claim(userId, draftId);
+    const j = this.jobs.get(`${userId}:${draftId}`);
     const elapsed = j ? ((j.endedAt ?? Date.now()) - j.startedAt) / 1000 : 0;
     return {
-      bound: this.bound(draftId),
+      bound: this.bound(userId, draftId),
       job: j ? { prefix: j.prefix, suffix: j.suffix, ci: j.ci, status: j.status, attempts: j.attempts, expected: j.expected, ratePerSec: elapsed > 0 ? Math.round(j.attempts / elapsed) : 0, elapsedSec: Math.round(elapsed), address: j.address, error: j.error } : null,
       workers: workerCount(),
     };
   }
 
-  private assertEditable(draftId: string) {
-    if (this.launchedDraft(draftId)) throw Object.assign(new Error("Este lanzamiento ya se envió: su mint no se puede cambiar."), { statusCode: 409 });
+  private assertEditable(userId: string, draftId: string) {
+    this.claim(userId, draftId);
+    if (this.launchedDraft(userId, draftId)) throw Object.assign(new Error("Este lanzamiento ya se envió: su mint no se puede cambiar."), { statusCode: 409 });
   }
 
   /** Comprueba que el mint no esté gastado ni en uso y lo liga al borrador (la clave ya está en la bóveda). */
-  private async bind(draftId: string, address: string) {
+  private async bind(userId: string, draftId: string, address: string) {
+    // owner: un mint no puede estar en dos lanzamientos, sean de quien sean
     const other = this.db().prepare("SELECT id FROM launch WHERE mint = ? AND id != ?").get(address, draftId);
     if (other) throw Object.assign(new Error("Ese mint ya lo usa otro lanzamiento."), { statusCode: 409 });
     if (await this.chain.get().reader.accountExists(address)) throw Object.assign(new Error("Ese mint ya existe en la cadena: no se puede volver a crear."), { statusCode: 409 });
-    kvSet(this.db(), `vanityMint:${draftId}`, JSON.stringify({ address }));
+    kvSet(this.db(), `vanityMint:${userId}:${draftId}`, JSON.stringify({ address }));
   }
 
-  start(draftId: string, p: { prefix: string; suffix: string; ci: boolean }) {
+  start(userId: string, draftId: string, p: { prefix: string; suffix: string; ci: boolean }) {
     this.locked();
-    this.assertEditable(draftId);
+    this.assertEditable(userId, draftId);
     const issue = patternIssue(p.prefix, p.suffix, p.ci);
     if (issue) throw Object.assign(new Error(issue), { statusCode: 400 });
-    if (this.jobs.get(draftId)?.status === "RUNNING") throw Object.assign(new Error("Ya hay una búsqueda en marcha para este borrador."), { statusCode: 409 });
-    const job: Job = { draftId, ...p, status: "RUNNING", attempts: 0, expected: expectedAttempts(p.prefix, p.suffix, p.ci), startedAt: Date.now(), endedAt: null, address: null, error: null, workers: [] };
-    this.jobs.set(draftId, job);
+    const key = `${userId}:${draftId}`;
+    if (this.jobs.get(key)?.status === "RUNNING") throw Object.assign(new Error("Ya hay una búsqueda en marcha para este borrador."), { statusCode: 409 });
+    const running = [...this.jobs.values()].filter((j) => j.status === "RUNNING");
+    if (running.filter((j) => j.userId === userId).length >= VANITY_PER_USER) throw Object.assign(new Error("Ya tienes una búsqueda de mint vanity en marcha: espera a que termine o cancélala."), { statusCode: 429, code: "LIMIT" });
+    if (running.length >= VANITY_TOTAL) throw Object.assign(new Error("Ahora mismo hay demasiadas búsquedas de mint vanity en el servidor. Prueba en unos minutos."), { statusCode: 429, code: "LIMIT" });
+    const job: Job = { userId, draftId, ...p, status: "RUNNING", attempts: 0, expected: expectedAttempts(p.prefix, p.suffix, p.ci), startedAt: Date.now(), endedAt: null, address: null, error: null, workers: [] };
+    this.jobs.set(key, job);
     const stop = (status: Job["status"], error: string | null = null) => {
       if (job.status !== "RUNNING") return;
       job.status = status;
@@ -118,11 +139,11 @@ export class Vanity {
         const sk = Buffer.concat([Buffer.from(m.found.seed, "hex"), Buffer.from(m.found.pub, "hex")]);
         void (async () => {
           try {
-            const address = await this.vault.importMintKey(sk);
-            await this.bind(draftId, address);
+            const address = await this.vault.importMintKey(userId, sk);
+            await this.bind(userId, draftId, address);
             job.address = address;
             stop("FOUND");
-            logActivity(this.db(), "launch.vanity", `Mint vanity encontrado tras ${job.attempts.toLocaleString("es-ES")} intentos: ${address}`);
+            logActivity(this.db(), userId, "launch.vanity", `Mint vanity encontrado tras ${job.attempts.toLocaleString("es-ES")} intentos: ${address}`);
           } catch (e) {
             stop("FAILED", (e as Error).message);
           } finally {
@@ -136,29 +157,31 @@ export class Vanity {
         stop("FAILED", e.message);
       });
     }
-    return this.status(draftId);
+    return this.status(userId, draftId);
   }
 
-  cancel(draftId: string) {
-    const j = this.jobs.get(draftId);
+  cancel(userId: string, draftId: string) {
+    const j = this.jobs.get(`${userId}:${draftId}`);
     if (j && j.status === "RUNNING") {
       j.status = "CANCELLED";
       j.endedAt = Date.now();
       for (const w of j.workers) void w.terminate();
     }
-    return this.status(draftId);
+    return this.status(userId, draftId);
   }
 
   /** Al bloquear la bóveda o cerrar: se paran todas las búsquedas. */
-  cancelAll() {
-    for (const id of this.jobs.keys()) this.cancel(id);
+  /** Para todas las búsquedas; con `userId`, solo las de esa cuenta (al desactivarla). */
+  cancelAll(userId?: string) {
+    for (const j of [...this.jobs.values()]) if (!userId || j.userId === userId) this.cancel(j.userId, j.draftId);
   }
 
-  async importKey(draftId: string, secret: string) {
+  async importKey(userId: string, draftId: string, secret: string) {
     this.locked();
-    this.assertEditable(draftId);
+    this.assertEditable(userId, draftId);
     const parsed = await parseSecret(secret);
     if ("error" in parsed) throw Object.assign(new Error(`Clave no válida: ${parsed.error}`), { statusCode: 400 });
+    // owner: una clave de wallet (de cualquier cuenta) nunca se usa como mint
     const used = this.db().prepare("SELECT 1 FROM wallet WHERE address = ?").get(parsed.address);
     if (used) {
       parsed.sk.fill(0);
@@ -168,16 +191,16 @@ export class Vanity {
       parsed.sk.fill(0);
       throw Object.assign(new Error("Ese mint ya existe en la cadena: no se puede volver a crear."), { statusCode: 409 });
     }
-    const address = await this.vault.importMintKey(parsed.sk);
-    await this.bind(draftId, address);
-    logActivity(this.db(), "launch.vanity", `Mint importado para el borrador: ${address}`);
-    return this.status(draftId);
+    const address = await this.vault.importMintKey(userId, parsed.sk);
+    await this.bind(userId, draftId, address);
+    logActivity(this.db(), userId, "launch.vanity", `Mint importado para el borrador: ${address}`);
+    return this.status(userId, draftId);
   }
 
   /** Vuelve a un mint aleatorio (la clave vanity se queda en la bóveda, sin usar). */
-  unbind(draftId: string) {
-    this.assertEditable(draftId);
-    kvSet(this.db(), `vanityMint:${draftId}`, "null");
-    return this.status(draftId);
+  unbind(userId: string, draftId: string) {
+    this.assertEditable(userId, draftId);
+    kvSet(this.db(), `vanityMint:${userId}:${draftId}`, "null");
+    return this.status(userId, draftId);
   }
 }

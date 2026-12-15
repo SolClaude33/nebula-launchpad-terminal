@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { Profile } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet, kvSet, logActivity } from "./db";
+import { notFound, ownAddresses } from "./owner";
+import { addPaused, clearPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -129,7 +131,7 @@ const buysAfterCreate = (mode: LaunchConfig["mode"]) => mode !== "manual";
 const MODE_LABEL: Record<LaunchConfig["mode"], string> = { quick: "Quick", pro: "Pro", manual: "Manual" };
 
 type Status = "PREPARED" | "CREATING" | "CREATED" | "BUYING" | "DONE" | "FAILED" | "PAUSED";
-type Row = { id: string; status: Status; paused_from: Status | null; config: string; preflight_fp: string | null; mint: string; create_sig: string | null; error: string | null; created_at: number; updated_at: number; scheduled_at: number | null; schedule_state: "WAITING" | "PAUSED" | "FIRED" | "FAILED" | null; schedule_error: string | null };
+type Row = { id: string; user_id: string; status: Status; paused_from: Status | null; config: string; preflight_fp: string | null; mint: string; create_sig: string | null; error: string | null; created_at: number; updated_at: number; scheduled_at: number | null; schedule_state: "WAITING" | "PAUSED" | "FIRED" | "FAILED" | null; schedule_error: string | null };
 
 /** Margen mínimo para programar y última ventana para cancelar (REQ-LAUNCH-015: «hasta T−10 s»). */
 export const SCHEDULE_MIN_LEAD_MS = 20_000;
@@ -218,7 +220,7 @@ export class Launches {
   // va en la creación. Reglas: solo se dispara con el lanzamiento en marcha o terminado y la bóveda abierta; si a su hora
   // el lanzamiento está en pausa, la bóveda bloqueada o la app se reinició, la venta se omite (no hay ventas con
   // retraso ni acumuladas); se pueden cancelar todas mientras estén pendientes.
-  private seller: { create: (o: { id: string; mint: string; side: "sell"; walletIds: string[]; pct: number; slippagePct: number; mode: "parallel"; source: "launch"; label: string }) => Promise<unknown>; view: (id: string) => { items: { status: string; result: string | null; signature: string | null; reason: string | null }[] } } | null = null;
+  private seller: { create: (o: { userId: string; id: string; mint: string; side: "sell"; walletIds: string[]; pct: number; slippagePct: number; mode: "parallel"; source: "launch"; label: string }) => Promise<unknown>; view: (id: string) => { items: { status: string; result: string | null; signature: string | null; reason: string | null }[] } } | null = null;
   /** Market cap actual del token en USD (indexer del Live + Pyth); null si no hay precio vigente. */
   private mcOf: ((mint: string) => Promise<number | null>) | null = null;
   attachSeller(t: NonNullable<Launches["seller"]>, mcOf?: (mint: string) => Promise<number | null>) {
@@ -245,13 +247,14 @@ export class Launches {
       const db = this.db();
       const rows = db
         .prepare(
-          `SELECT s.launch_id, s.wallet_id, s.pct, s.due_at, s.mc_usd, l.status AS launch_status, l.mint, l.config, b.status AS buy_status, w.label
+          // owner: recorrido de todas las ventas armadas; cada una sale como orden del dueño de su lanzamiento (l.user_id)
+          `SELECT s.launch_id, s.wallet_id, s.pct, s.due_at, s.mc_usd, l.user_id, l.status AS launch_status, l.mint, l.config, b.status AS buy_status, w.label
            FROM launch_sell s JOIN launch l ON l.id = s.launch_id
            LEFT JOIN launch_buy b ON b.launch_id = s.launch_id AND b.wallet_id = s.wallet_id
-           LEFT JOIN wallet w ON w.id = s.wallet_id
+           LEFT JOIN wallet w ON w.id = s.wallet_id AND w.user_id = l.user_id
            WHERE s.status = 'PENDING' AND s.due_at IS NOT NULL ORDER BY s.due_at`,
         )
-        .all() as { launch_id: string; wallet_id: string; pct: number; due_at: number; mc_usd: number | null; launch_status: Status; mint: string; config: string; buy_status: string | null; label: string | null }[];
+        .all() as { launch_id: string; wallet_id: string; pct: number; due_at: number; mc_usd: number | null; user_id: string; launch_status: Status; mint: string; config: string; buy_status: string | null; label: string | null }[];
       if (!rows.length) {
         if (this.sellTimer) clearInterval(this.sellTimer);
         this.sellTimer = null;
@@ -270,7 +273,7 @@ export class Launches {
         const byMc = r.mc_usd !== null;
         const skip = (why: string) => {
           upd.run("SKIPPED", null, why, now, r.launch_id, r.wallet_id);
-          logActivity(db, "launch.sell", `Venta programada de ${r.label ?? "una wallet"} omitida: ${why}`);
+          logActivity(db, r.user_id, "launch.sell", `Venta programada de ${r.label ?? "una wallet"} omitida: ${why}`);
         };
         if (!this.vault.isUnlocked()) skip("La bóveda estaba bloqueada a su hora. Una venta programada no se ejecuta con retraso.");
         else if (!["CREATED", "BUYING", "DONE"].includes(r.launch_status)) skip(`El lanzamiento estaba ${r.launch_status === "PAUSED" ? "en pausa" : "parado"} a su hora. Pausar nunca vende.`);
@@ -288,7 +291,7 @@ export class Launches {
           if (!upd.run("SENT", orderId, null, now, r.launch_id, r.wallet_id).changes) continue;
           const symbol = (JSON.parse(r.config) as Stored).symbol;
           void this.seller
-            .create({ id: orderId, mint: r.mint, side: "sell", walletIds: [r.wallet_id], pct: r.pct, slippagePct: storedSettings(db).slippageSellPct, mode: "parallel", source: "launch", label: `$${symbol}` })
+            .create({ userId: r.user_id, id: orderId, mint: r.mint, side: "sell", walletIds: [r.wallet_id], pct: r.pct, slippagePct: storedSettings(db).slippageSellPct, mode: "parallel", source: "launch", label: `$${symbol}` })
             .catch((e) => {
               db.prepare("UPDATE launch_sell SET status = 'FAILED', reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ?").run((e as Error).message, Date.now(), r.launch_id, r.wallet_id);
             });
@@ -301,33 +304,40 @@ export class Launches {
     }
   }
   /** Omite las ventas pendientes (pausa, bloqueo, reinicio, fallo del lanzamiento). Devuelve cuántas. */
-  private dropSells(why: string, id?: string, status: "SKIPPED" | "CANCELLED" = "SKIPPED") {
+  private dropSells(why: string, id?: string, status: "SKIPPED" | "CANCELLED" = "SKIPPED", userId?: string) {
     const db = this.db();
     const r = id
       ? db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE launch_id = ? AND status = 'PENDING'").run(status, why, Date.now(), id)
-      : db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE status = 'PENDING'").run(status, why, Date.now());
+      : userId
+        ? db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE status = 'PENDING' AND launch_id IN (SELECT id FROM launch WHERE user_id = ?)").run(status, why, Date.now(), userId)
+        : db.prepare("UPDATE launch_sell SET status = ?, reason = ?, updated_at = ? WHERE status = 'PENDING'").run(status, why, Date.now());
     return r.changes;
   }
   /** Bloqueo de la bóveda o arranque de la app: nada pendiente sobrevive (no se vende sin el operador delante). */
-  dropAllSells(why: string) {
-    const n = this.dropSells(why);
-    if (n) logActivity(this.db(), "launch.sell", `${n} venta${n === 1 ? "" : "s"} programada${n === 1 ? "" : "s"} omitida${n === 1 ? "" : "s"}: ${why}`);
+  dropAllSells(why: string, userId?: string) {
+    const per = (userId
+      ? this.db().prepare("SELECT l.user_id, COUNT(*) AS n FROM launch_sell s JOIN launch l ON l.id = s.launch_id WHERE s.status = 'PENDING' AND l.user_id = ? GROUP BY l.user_id").all(userId)
+      : // owner: recuento global por dueño, para dejar el aviso en la actividad de cada uno
+        this.db().prepare("SELECT l.user_id, COUNT(*) AS n FROM launch_sell s JOIN launch l ON l.id = s.launch_id WHERE s.status = 'PENDING' GROUP BY l.user_id").all()) as { user_id: string; n: number }[];
+    const n = this.dropSells(why, undefined, "SKIPPED", userId);
+    for (const u of per) logActivity(this.db(), u.user_id, "launch.sell", `${u.n} venta${u.n === 1 ? "" : "s"} programada${u.n === 1 ? "" : "s"} omitida${u.n === 1 ? "" : "s"}: ${why}`);
     return n;
   }
   /** El operador cancela las ventas programadas que aún no han salido (todas o la de una wallet). */
-  cancelSells(id: string, walletId?: string) {
+  cancelSells(userId: string, id: string, walletId?: string) {
+    this.mine(userId, id);
     const db = this.db();
     const why = "Cancelada por el operador.";
     const n = walletId
       ? db.prepare("UPDATE launch_sell SET status = 'CANCELLED', reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ? AND status = 'PENDING'").run(why, Date.now(), id, walletId).changes
       : this.dropSells(why, id, "CANCELLED");
-    if (n) logActivity(db, "launch.sell", `${n} venta${n === 1 ? "" : "s"} programada${n === 1 ? "" : "s"} cancelada${n === 1 ? "" : "s"} a mano`);
-    return this.view(id);
+    if (n) logActivity(db, userId, "launch.sell", `${n} venta${n === 1 ? "" : "s"} programada${n === 1 ? "" : "s"} cancelada${n === 1 ? "" : "s"} a mano`);
+    return this.show(id);
   }
   /** Ventas programadas del lanzamiento para la vista; el resultado de las que ya salieron se lee de su orden. */
-  private sellsOf(id: string) {
+  private sellsOf(id: string, owner: string) {
     const db = this.db();
-    const raw = db.prepare("SELECT s.wallet_id AS walletId, w.label, s.after_ms AS afterMs, s.mc_usd AS mcUsd, s.pct, s.status, s.due_at AS dueAt, s.order_id AS orderId, s.reason FROM launch_sell s LEFT JOIN wallet w ON w.id = s.wallet_id WHERE s.launch_id = ? ORDER BY s.mc_usd IS NOT NULL, s.after_ms, s.mc_usd, s.rowid").all(id) as { walletId: string; label: string | null; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; orderId: string | null; reason: string | null }[];
+    const raw = db.prepare("SELECT s.wallet_id AS walletId, w.label, s.after_ms AS afterMs, s.mc_usd AS mcUsd, s.pct, s.status, s.due_at AS dueAt, s.order_id AS orderId, s.reason FROM launch_sell s LEFT JOIN wallet w ON w.id = s.wallet_id AND w.user_id = ? WHERE s.launch_id = ? ORDER BY s.mc_usd IS NOT NULL, s.after_ms, s.mc_usd, s.rowid").all(owner, id) as { walletId: string; label: string | null; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; orderId: string | null; reason: string | null }[];
     // por market cap no hay hora: `afterMs` y `dueAt` van a null
     const rows = raw.map((r) => (r.mcUsd !== null ? { ...r, afterMs: null, dueAt: null } : r));
     const row = raw.length ? this.row(id) : undefined;
@@ -370,6 +380,7 @@ export class Launches {
       if (!job) return;
       const chain = this.chain.get();
       const landedAt = at <= Date.now() && Date.now() - at < LANDED_MAX_AGE_MS ? at : Date.now();
+      const owner = this.row(id)!.user_id;
       const st = { stopped: false, adopted: false, sends: new Map<string, { at: number; res: Promise<SendResult> }>(), loop: Promise.resolve() };
       const live = () => !st.stopped && this.vault.isUnlocked() && this.row(id)?.status === "CREATING";
       st.loop = (async () => {
@@ -387,7 +398,7 @@ export class Launches {
           // justo antes de enviar, sin ningún await en medio: el bucle normal no puede adoptar a la vez
           if (!live() || Date.now() - pre.pre.at >= PRESIGN_TTL_MS) return;
           last = Date.now();
-          const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
+          const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, owner, presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
           st.sends.set(h.walletId, { at: last, res });
         }
       })().catch((e) => this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`));
@@ -413,7 +424,7 @@ export class Launches {
     for (const [walletId, s] of st.sends) {
       const res = await s.res;
       if (res.status === "confirmed" && row) {
-        upd.run("OK", (await this.chain.get().reader.tokenBalance(row.mint, this.wallet(walletId).address).catch(() => 0n)).toString(), res.signature, null, id, walletId);
+        upd.run("OK", (await this.chain.get().reader.tokenBalance(row.mint, this.wallet(row.user_id, walletId).address).catch(() => 0n)).toString(), res.signature, null, id, walletId);
         this.nudge(row.mint);
       } else if (this.row(id)?.status === "PAUSED") {
         // en pausa: sigue pendiente; al reanudar, el sender la reconcilia por su idempotency key
@@ -424,7 +435,7 @@ export class Launches {
         upd.run("FAILED", null, sig, `Salió antes de que la creación se confirmara y la creación no llegó a confirmarse. ${res.status === "failed" ? res.message : "No se sabe si entró."}`, id, walletId);
       }
     }
-    if (failed && cfg) logActivity(this.db(), "launch.snipe", `Snipe anticipado de $${cfg.symbol}: ${failed} de ${st.sends.size} compras salieron antes de la confirmación y la creación no se confirmó. Una compra así, si entra, falla y solo paga su fee.`);
+    if (failed && cfg && row) logActivity(this.db(), row.user_id, "launch.snipe", `Snipe anticipado de $${cfg.symbol}: ${failed} de ${st.sends.size} compras salieron antes de la confirmación y la creación no se confirmó. Una compra así, si entra, falla y solo paga su fee.`);
   }
 
   /**
@@ -437,6 +448,7 @@ export class Launches {
     const snipes = buysAfterCreate(cfg.mode) ? cfg.holders : [];
     if (!snipes.length || !chain.sender.presign || this.prepared.has(id)) return;
     const bundle = cfg.bundle ?? [];
+    const owner = this.row(id)!.user_id;
     const job = (async () => {
       const txs = await chain.adapter.buildLaunchBundleBuys({
         mint,
@@ -446,10 +458,10 @@ export class Launches {
         mayhem: cfg.mayhem,
         holderReward: cfg.feeMode === "holders",
         // en orden: primero el bundle (entra con la creación) y luego el snipe, para prever bien la curva
-        buys: [...bundle, ...snipes].map((b) => ({ user: this.wallet(b.walletId).address, lamports: BigInt(b.lamports) })),
+        buys: [...bundle, ...snipes].map((b) => ({ user: this.wallet(owner, b.walletId).address, lamports: BigInt(b.lamports) })),
       });
       const mine = txs.slice(bundle.length);
-      const pres = await chain.sender.presign!(mine.map((tx, i) => ({ tx, idempotencyKey: `launch:${id}:buy:${snipes[i].walletId}` })));
+      const pres = await chain.sender.presign!(owner, mine.map((tx, i) => ({ tx, idempotencyKey: `launch:${id}:buy:${snipes[i].walletId}` })));
       return new Map(snipes.map((sn, i) => [sn.walletId, { tx: mine[i], pre: pres[i] }]));
     })().catch((e) => {
       this.log(`Snipe preparado de ${id}: ${(e as Error).message}`);
@@ -468,62 +480,75 @@ export class Launches {
    * reservado (kv `launchMint:<borrador>`); y si no hay ninguno se genera, se sella en la bóveda y queda reservado.
    */
   private minting = new Map<string, Promise<string>>();
-  private mintFor(draftId: string): Promise<string> {
+  private mintFor(userId: string, draftId: string): Promise<string> {
+    this.claim(userId, draftId);
     const busy = this.minting.get(draftId);
     if (busy) return busy;
     const job = (async () => {
       const db = this.db();
       const existing = this.row(draftId);
-      const vanity = (JSON.parse(kvGet(db, `vanityMint:${draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
+      const vanity = (JSON.parse(kvGet(db, `vanityMint:${userId}:${draftId}`) ?? "null") as { address: string } | null)?.address ?? null;
+      // owner: la clave sale de un id de lanzamiento que claim() ya comprobó que es de este usuario
       const neverSent = !db.prepare("SELECT 1 FROM tx WHERE idempotency_key = ?").get(`launch:${draftId}:create`) && (!existing || existing.status === "PREPARED");
       if (vanity && neverSent) return vanity;
       if (existing?.mint) return existing.mint;
-      const kept = kvGet(db, `launchMint:${draftId}`);
+      const kept = kvGet(db, `launchMint:${userId}:${draftId}`);
       if (kept) return kept;
-      const mint = await this.vault.createMintKey();
-      kvSet(db, `launchMint:${draftId}`, mint);
+      const mint = await this.vault.createMintKey(userId);
+      kvSet(db, `launchMint:${userId}:${draftId}`, mint);
       return mint;
     })().finally(() => this.minting.delete(draftId));
     this.minting.set(draftId, job);
     return job;
   }
+  /**
+   * El id del borrador lo elige el cliente y es también el del lanzamiento: si ya es de otra cuenta (borrador o
+   * lanzamiento), 404 sin decir de quién. Un id libre se puede usar.
+   */
+  private claim(userId: string, draftId: string) {
+    // owner: comprobación de que el id no es de otra cuenta
+    const other = this.db().prepare("SELECT 1 FROM launch WHERE id = ? AND user_id != ? UNION ALL SELECT 1 FROM launch_draft WHERE id = ? AND user_id != ?").get(draftId, userId, draftId, userId);
+    if (other) throw notFound("Lanzamiento no encontrado.");
+  }
   /** Reserva (o devuelve) el mint del borrador. No prepara ni envía nada. */
-  async reserveMint(draftId: string) {
+  async reserveMint(userId: string, draftId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    return { mint: await this.mintFor(draftId) };
+    return { mint: await this.mintFor(userId, draftId) };
   }
 
   /**
    * Un solo paso: comprueba (saldos, metadatos, simulación de la creación) y, si todo está en verde, lanza.
    * Si algo falla devuelve la vista con las comprobaciones (no se envía nada). Sustituye al dry-run manual.
    */
-  async launchNow(input: unknown) {
+  async launchNow(userId: string, input: unknown) {
     const cfg = LaunchConfig.parse(input);
+    this.claim(userId, cfg.draftId);
     const existing = this.row(cfg.draftId);
-    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(cfg.draftId);
+    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.show(cfg.draftId);
     if (this.launching.has(cfg.draftId)) throw Object.assign(new Error("Este lanzamiento ya se está comprobando."), { statusCode: 409 });
     this.launching.add(cfg.draftId);
     try {
-      const v = await this.preflight(cfg);
+      const v = await this.preflight(userId, cfg);
       if (!v.preflight?.ok) return v;
-      return await this.execute(cfg.draftId);
+      return await this.execute(userId, cfg.draftId);
     } finally {
       this.launching.delete(cfg.draftId);
     }
   }
 
   /** Igual que `launchNow`, pero programa a una hora (a su hora se vuelve a comprobar todo). */
-  async scheduleNow(input: unknown, at: number) {
+  async scheduleNow(userId: string, input: unknown, at: number) {
     const cfg = LaunchConfig.parse(input);
-    const v = await this.preflight(cfg);
+    const v = await this.preflight(userId, cfg);
     if (!v.preflight?.ok) return v;
-    return this.schedule(cfg.draftId, at);
+    return this.schedule(userId, cfg.draftId, at);
   }
 
   /** Compras externas (ni wallets propias ni lista blanca) desde la creación, en lamports. */
-  private async externalBuys(mint: string, whitelist: string[]) {
+  private async externalBuys(owner: string, mint: string, whitelist: string[]) {
     if (!this.trades) return 0n;
-    const own = new Set((this.db().prepare("SELECT address FROM wallet").all() as { address: string }[]).map((r) => r.address));
+    // «externo» = ni las wallets del dueño del lanzamiento ni su lista blanca (otra cuenta de Nox también es externa)
+    const own = ownAddresses(this.db(), owner);
     const allow = new Set(whitelist);
     let sum = 0n;
     for (const t of await this.trades(mint)) if (t.side === "buy" && !own.has(t.user) && !allow.has(t.user)) sum += BigInt(t.lamports);
@@ -531,29 +556,45 @@ export class Launches {
   }
   private firing = new Set<string>();
 
+  /** Fila por id, sin comprobar el dueño: solo para el motor (el id ya viene de una fila o de `mine`). */
   private row(id: string) {
+    // owner: uso interno del motor; las rutas pasan antes por mine()
     return this.db().prepare("SELECT * FROM launch WHERE id = ?").get(id) as Row | undefined;
   }
-  private wallet(id: string) {
-    const w = this.db().prepare("SELECT id, label, address, kind FROM wallet WHERE id = ? AND archived = 0").get(id) as { id: string; label: string; address: string; kind: string } | undefined;
+  /** El lanzamiento del usuario, o 404 (igual si no existe que si es de otra cuenta). */
+  private mine(userId: string, id: string) {
+    const r = this.db().prepare("SELECT * FROM launch WHERE id = ? AND user_id = ?").get(id, userId) as Row | undefined;
+    if (!r) throw notFound("Lanzamiento no encontrado.");
+    return r;
+  }
+  /** Una wallet del plan: tiene que ser del dueño del lanzamiento y no estar archivada. */
+  private wallet(owner: string, id: string) {
+    const w = this.db().prepare("SELECT id, label, address, kind FROM wallet WHERE id = ? AND user_id = ? AND archived = 0").get(id, owner) as { id: string; label: string; address: string; kind: string } | undefined;
     if (!w) throw Object.assign(new Error("Una wallet del plan no existe o está archivada."), { statusCode: 400 });
     return w;
   }
 
-  view(id: string) {
+  view(userId: string, id: string) {
+    this.mine(userId, id);
+    return this.show(id);
+  }
+
+  private show(id: string) {
     const r = this.row(id);
-    if (!r) throw Object.assign(new Error("Lanzamiento no encontrado"), { statusCode: 404 });
+    if (!r) throw notFound("Lanzamiento no encontrado.");
     const cfg = JSON.parse(r.config) as Stored;
     // Momento real de cada envío (tabla tx, por su idempotency key), en ms desde que la creación entró en un bloque
     // (si no se llegó a ver ese momento, desde su confirmación)
+    // owner: clave derivada del id del lanzamiento (ya comprobado)
     const confirmed = this.db().prepare("SELECT updated_at FROM tx WHERE idempotency_key = ? AND status = 'CONFIRMED'").get(`launch:${id}:create`) as { updated_at: number } | undefined;
     const landedAt = Number(kvGet(this.db(), `launch-landed:${id}`) ?? 0);
     // el mismo T+0 que usó el motor para las esperas del snipe y las horas de venta
     const created = confirmed ? { updated_at: landedAt > 0 ? landedAt : confirmed.updated_at } : undefined;
     const buys = (
       this.db()
-        .prepare("SELECT b.ord, b.role, b.wallet_id AS walletId, w.label, b.lamports, b.status, b.tokens, b.signature, b.reason, t.created_at AS sentAt, t.status AS txStatus, t.updated_at AS txUpdatedAt FROM launch_buy b LEFT JOIN wallet w ON w.id = b.wallet_id LEFT JOIN tx t ON t.idempotency_key = 'launch:' || b.launch_id || ':buy:' || b.wallet_id WHERE b.launch_id = ? ORDER BY b.ord")
-        .all(id) as { ord: number; role: string; walletId: string; label: string | null; lamports: number; status: string; tokens: string | null; signature: string | null; reason: string | null; sentAt: number | null; txStatus: string | null; txUpdatedAt: number | null }[]
+        // owner: wallet del dueño; la tx por su clave, derivada del id del lanzamiento
+        .prepare("SELECT b.ord, b.role, b.wallet_id AS walletId, w.label, b.lamports, b.status, b.tokens, b.signature, b.reason, t.created_at AS sentAt, t.status AS txStatus, t.updated_at AS txUpdatedAt FROM launch_buy b LEFT JOIN wallet w ON w.id = b.wallet_id AND w.user_id = ? LEFT JOIN tx t ON t.idempotency_key = 'launch:' || b.launch_id || ':buy:' || b.wallet_id WHERE b.launch_id = ? ORDER BY b.ord")
+        .all(r.user_id, id) as { ord: number; role: string; walletId: string; label: string | null; lamports: number; status: string; tokens: string | null; signature: string | null; reason: string | null; sentAt: number | null; txStatus: string | null; txUpdatedAt: number | null }[]
     ).map(({ sentAt, txStatus, txUpdatedAt, ...b }) => ({
       ...b,
       delayMs: cfg.mode === "pro" && b.role !== "bundle" ? (cfg.holders.find((h) => h.walletId === b.walletId)?.delayMs ?? 0) : 0,
@@ -564,13 +605,13 @@ export class Launches {
     }));
     const scheduled = r.scheduled_at !== null && (r.schedule_state === "WAITING" || r.schedule_state === "PAUSED" || r.schedule_state === "FAILED") && r.status === "PREPARED";
     const bundleResult = JSON.parse(kvGet(this.db(), `launch-bundle:${id}`) ?? "null") as { transport: "simulated" | "block-engine"; bundleId: string | null; status: string; message?: string } | null;
-    const sells = this.sellsOf(id);
+    const sells = this.sellsOf(id, r.user_id);
     return { id: r.id, status: r.status, pausedFrom: r.paused_from, mint: r.mint, createSignature: r.create_sig, error: r.error, name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, mode: cfg.mode, preflight: cfg.preflight ?? null, buys, sells, landedAt: created?.updated_at ?? null, bundleResult, updatedAt: r.updated_at, schedule: scheduled ? { at: r.scheduled_at!, state: r.schedule_state!, error: r.schedule_error, cancellableUntil: r.scheduled_at! - SCHEDULE_CANCEL_CUTOFF_MS } : null };
   }
 
   /** Lanzamientos ya creados en cadena (para abrir su Live Workspace). */
-  list(limit = 50) {
-    const rows = this.db().prepare("SELECT id, status, mint, config, created_at, updated_at FROM launch WHERE status IN ('DONE','BUYING','CREATED','PAUSED') ORDER BY created_at DESC LIMIT ?").all(limit) as { id: string; status: string; mint: string; config: string; created_at: number }[];
+  list(userId: string, limit = 50) {
+    const rows = this.db().prepare("SELECT id, status, mint, config, created_at, updated_at FROM launch WHERE user_id = ? AND status IN ('DONE','BUYING','CREATED','PAUSED') ORDER BY created_at DESC LIMIT ?").all(userId, limit) as { id: string; status: string; mint: string; config: string; created_at: number }[];
     return rows.map((r) => {
       const c = JSON.parse(r.config) as Stored;
       return { id: r.id, status: r.status, mint: r.mint, name: c.name, symbol: c.symbol, mode: c.mode, createdAt: r.created_at };
@@ -578,8 +619,8 @@ export class Launches {
   }
 
   /** /launches: todos los lanzamientos (estado, progreso de compras y error); los archivados, aparte. */
-  listAll(archived = false) {
-    const rows = this.db().prepare("SELECT * FROM launch WHERE archived = ? AND (status != 'PREPARED' OR schedule_state IN ('WAITING','PAUSED','FAILED')) ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 500").all(archived ? 1 : 0) as Row[];
+  listAll(userId: string, archived = false) {
+    const rows = this.db().prepare("SELECT * FROM launch WHERE user_id = ? AND archived = ? AND (status != 'PREPARED' OR schedule_state IN ('WAITING','PAUSED','FAILED')) ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 500").all(userId, archived ? 1 : 0) as Row[];
     const buys = this.db().prepare("SELECT status, COUNT(*) AS n FROM launch_buy WHERE launch_id = ? GROUP BY status");
     return rows.map((r) => {
       const c = JSON.parse(r.config) as Stored;
@@ -589,11 +630,10 @@ export class Launches {
     });
   }
 
-  archive(id: string, archived: boolean) {
-    const r = this.row(id);
-    if (!r) throw Object.assign(new Error("Lanzamiento no encontrado"), { statusCode: 404 });
+  archive(userId: string, id: string, archived: boolean) {
+    const r = this.mine(userId, id);
     if (["CREATING", "CREATED", "BUYING"].includes(r.status)) throw Object.assign(new Error("No se puede archivar un lanzamiento en curso."), { statusCode: 409 });
-    this.db().prepare("UPDATE launch SET archived = ? WHERE id = ?").run(archived ? 1 : 0, id);
+    this.db().prepare("UPDATE launch SET archived = ? WHERE id = ? AND user_id = ?").run(archived ? 1 : 0, id, userId);
     return { ok: true };
   }
 
@@ -606,12 +646,16 @@ export class Launches {
     return this.store.putMedia(bytes, contentType);
   }
 
-  /** Crea la tabla de direcciones de lanzamiento pagada por una wallet propia (paso explícito). */
-  async ensureAlt(payerWalletId: string) {
+  /**
+   * Crea la tabla de direcciones de lanzamiento pagada por una wallet del administrador (paso explícito). La tabla
+   * solo guarda cuentas fijas del programa y es de lectura para todos: es infraestructura global (solo el admin la
+   * crea, la desactiva y la cierra; las rutas lo exigen).
+   */
+  async ensureAlt(userId: string, payerWalletId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const w = this.wallet(payerWalletId);
-    const r = await this.chain.get().launchAlt.ensure(w.address);
-    if (r.created) logActivity(this.db(), "launch.alt", `Tabla de direcciones de lanzamiento creada (${r.address}), pagada por ${w.label}`);
+    const w = this.wallet(userId, payerWalletId);
+    const r = await this.chain.get().launchAlt.ensure(userId, w.address);
+    if (r.created) logActivity(this.db(), userId, "launch.alt", `Tabla de direcciones de lanzamiento creada (${r.address}), pagada por ${w.label}`);
     return r;
   }
 
@@ -619,41 +663,42 @@ export class Launches {
   // Solo tiene sentido cuando ya no se va a lanzar más: el siguiente lanzamiento la vuelve a crear y paga el rent
   // otra vez. Se bloquea mientras haya un lanzamiento en curso, en pausa o programado.
   private altBlocker() {
+    // owner: la tabla es global: cualquier lanzamiento en curso de cualquier cuenta impide cerrarla
     const busy = this.db().prepare("SELECT COUNT(*) AS n FROM launch WHERE status IN ('CREATING','CREATED','BUYING','PAUSED') OR (status = 'PREPARED' AND schedule_state IN ('WAITING','PAUSED'))").get() as { n: number };
     return busy.n ? "Hay un lanzamiento en curso, en pausa o programado: espera a que termine o cancélalo." : null;
   }
-  private ownByAddress(address: string | null) {
-    return address ? ((this.db().prepare("SELECT id, label, address FROM wallet WHERE address = ? AND archived = 0").get(address) as { id: string; label: string; address: string } | undefined) ?? null) : null;
+  private ownByAddress(userId: string, address: string | null) {
+    return address ? ((this.db().prepare("SELECT id, label, address FROM wallet WHERE address = ? AND user_id = ? AND archived = 0").get(address, userId) as { id: string; label: string; address: string } | undefined) ?? null) : null;
   }
 
-  async altInfo() {
+  async altInfo(userId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const st = await this.chain.get().launchAlt.closing();
-    const conv = <T extends { authority: string | null; lamports: bigint }>(x: T | null) => (x ? { ...x, lamports: x.lamports.toString(), authorityWallet: this.ownByAddress(x.authority) } : null);
+    const conv = <T extends { authority: string | null; lamports: bigint }>(x: T | null) => (x ? { ...x, lamports: x.lamports.toString(), authorityWallet: this.ownByAddress(userId, x.authority) } : null);
     return { current: conv(st.current), closing: conv(st.closing), blocker: this.altBlocker() };
   }
 
-  async deactivateAlt() {
+  async deactivateAlt(userId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const b = this.altBlocker();
     if (b) throw Object.assign(new Error(b), { statusCode: 409 });
-    const info = await this.altInfo();
+    const info = await this.altInfo(userId);
     if (info.current && !info.current.authorityWallet) throw Object.assign(new Error("La autoridad de la tabla no es una wallet de la bóveda (o está archivada)."), { statusCode: 409 });
-    const res = await this.chain.get().launchAlt.deactivate();
+    const res = await this.chain.get().launchAlt.deactivate(userId);
     if (res.status !== "confirmed") throw Object.assign(new Error(res.status === "pending" ? "La desactivación está pendiente de confirmar; vuelve a mirar en unos segundos." : `No se pudo desactivar: ${"message" in res ? res.message : res.status}`), { statusCode: 409 });
-    logActivity(this.db(), "launch.alt.deactivate", `Tabla de direcciones ${info.current!.address} desactivada (se podrá cerrar en ~512 slots)`);
-    return this.altInfo();
+    logActivity(this.db(), userId, "launch.alt.deactivate", `Tabla de direcciones ${info.current!.address} desactivada (se podrá cerrar en ~512 slots)`);
+    return this.altInfo(userId);
   }
 
-  async closeAlt(recipientId: string) {
+  async closeAlt(userId: string, recipientId: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const to = this.wallet(recipientId);
-    const info = await this.altInfo();
+    const to = this.wallet(userId, recipientId);
+    const info = await this.altInfo(userId);
     if (info.closing && !info.closing.authorityWallet) throw Object.assign(new Error("La autoridad de la tabla no es una wallet de la bóveda (o está archivada)."), { statusCode: 409 });
-    const res = await this.chain.get().launchAlt.close(to.address);
+    const res = await this.chain.get().launchAlt.close(userId, to.address);
     if (res.status !== "confirmed") throw Object.assign(new Error(res.status === "pending" ? "El cierre está pendiente de confirmar; vuelve a mirar en unos segundos." : `No se pudo cerrar: ${"message" in res ? res.message : res.status}`), { statusCode: 409 });
-    logActivity(this.db(), "launch.alt.close", `Tabla de direcciones ${info.closing!.address} cerrada: ${(Number(info.closing!.lamports) / 1e9).toFixed(6)} SOL de rent a ${to.label}`);
-    return { ...(await this.altInfo()), recovered: info.closing!.lamports, to: to.label };
+    logActivity(this.db(), userId, "launch.alt.close", `Tabla de direcciones ${info.closing!.address} cerrada: ${(Number(info.closing!.lamports) / 1e9).toFixed(6)} SOL de rent a ${to.label}`);
+    return { ...(await this.altInfo(userId)), recovered: info.closing!.lamports, to: to.label };
   }
 
   quote(devBuyLamports: bigint, buys: bigint[]) {
@@ -661,21 +706,22 @@ export class Launches {
   }
 
   /** REQ-LAUNCH-017: dry-run honesto. Simula create + dev buy; las compras de holders se comprueban (aún no hay curva que simular). */
-  async preflight(input: unknown) {
+  async preflight(userId: string, input: unknown) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const cfg = LaunchConfig.parse(input);
+    this.claim(userId, cfg.draftId);
     const existing = this.row(cfg.draftId);
     // Ya lanzado o en curso: el dry-run no vuelve a preparar nada
-    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(cfg.draftId);
+    if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.show(cfg.draftId);
     const chain = this.chain.get();
-    const dev = this.wallet(cfg.devWalletId);
-    const bundle = (cfg.bundle ?? []).map((h) => ({ ...h, w: this.wallet(h.walletId) }));
-    const holders = buysAfterCreate(cfg.mode) ? cfg.holders.map((h) => ({ ...h, w: this.wallet(h.walletId) })) : [];
+    const dev = this.wallet(userId, cfg.devWalletId);
+    const bundle = (cfg.bundle ?? []).map((h) => ({ ...h, w: this.wallet(userId, h.walletId) }));
+    const holders = buysAfterCreate(cfg.mode) ? cfg.holders.map((h) => ({ ...h, w: this.wallet(userId, h.walletId) })) : [];
     for (const h of [...bundle, ...holders]) if (h.w.kind !== "wallet") throw Object.assign(new Error(`${h.w.label} no es una wallet operativa.`), { statusCode: 400 });
 
     // Mint: se genera una sola vez por borrador y se sella antes de enviar nada (REQ-LAUNCH-006). Un mint vanity
     // ligado al borrador (vanity.ts) manda mientras la creación no se haya enviado nunca.
-    const mint = await this.mintFor(cfg.draftId);
+    const mint = await this.mintFor(userId, cfg.draftId);
     // URI pública de la imagen ya subida: local en pruebas, pasarela + CID en mainnet
     const image = this.store.mediaUri(cfg.imageCid);
     const spenders = [
@@ -697,12 +743,19 @@ export class Launches {
     const checks: Check[] = [];
     // create_v2 + dev buy con una URI normal no cabe en 1.232 bytes sin la tabla de direcciones
     if (!alt.ready) {
-      checks.push({ label: "Tabla de direcciones propia (una sola vez)", kind: "setup", ok: false, action: "create-alt", reason: `Falta crearla. Cuesta ~${(Number(alt.rentLamports) / 1e9).toFixed(4)} SOL de rent y la paga la wallet dev; se recupera cerrándola en Ajustes cuando ya no vayas a lanzar más.` });
+      // la tabla es global: solo el administrador la crea
+      // owner: rol de la cuenta
+      const admin = (this.db().prepare("SELECT role FROM app_user WHERE id = ?").get(userId) as { role: string } | undefined)?.role === "admin";
+      checks.push(
+        admin
+          ? { label: "Tabla de direcciones propia (una sola vez)", kind: "setup", ok: false, action: "create-alt", reason: `Falta crearla. Cuesta ~${(Number(alt.rentLamports) / 1e9).toFixed(4)} SOL de rent y la paga la wallet dev; se recupera cerrándola en Ajustes cuando ya no vayas a lanzar más.` }
+          : { label: "Tabla de direcciones (una sola vez)", kind: "setup", ok: false, reason: "Falta la tabla de direcciones de lanzamiento. La crea el administrador una sola vez y sirve para todas las cuentas: avísale." },
+      );
     }
     const tx = await timed("armar", chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" }));
     const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
     // Con compras en el bundle la propina única va en la última de esas compras, no en la creación.
-    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
+    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, owner: userId, simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
     const wantTip = this.chain.tipFor("create");
     const tipNote = bundle.length
       ? undefined
@@ -765,23 +818,22 @@ export class Launches {
     const now = Date.now();
     this.db()
       .prepare(
-        `INSERT INTO launch(id, status, config, preflight_fp, mint, created_at, updated_at) VALUES(?, 'PREPARED', ?, ?, ?, ?, ?)
+        `INSERT INTO launch(id, status, config, preflight_fp, mint, created_at, updated_at, user_id) VALUES(?, 'PREPARED', ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET status = 'PREPARED', config = excluded.config, preflight_fp = excluded.preflight_fp, error = NULL, updated_at = excluded.updated_at,
            mint = CASE WHEN launch.status = 'PREPARED' AND launch.create_sig IS NULL THEN excluded.mint ELSE launch.mint END,
            scheduled_at = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.scheduled_at ELSE NULL END,
            schedule_state = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.schedule_state ELSE NULL END
-         WHERE launch.status IN ('PREPARED', 'FAILED')`,
+         WHERE launch.status IN ('PREPARED', 'FAILED') AND launch.user_id = excluded.user_id`,
       )
-      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create"), this.chain.bundleTip()) : null, mint, now, now);
-    return this.view(cfg.draftId);
+      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create"), this.chain.bundleTip()) : null, mint, now, now, userId);
+    return this.show(cfg.draftId);
   }
 
   /** REQ-LAUNCH-016: pulsar «Lanzar» dos veces nunca produce dos tokens. */
-  async execute(id: string) {
+  async execute(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const r = this.row(id);
-    if (!r) throw Object.assign(new Error("Primero haz el dry-run."), { statusCode: 400 });
-    if (r.status !== "PREPARED") return this.view(id);
+    const r = this.mine(userId, id);
+    if (r.status !== "PREPARED") return this.show(id);
     const cfg = JSON.parse(r.config) as Stored;
     if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     assertUriForProfile(this.profile, cfg.uri);
@@ -798,106 +850,103 @@ export class Launches {
       const insSell = db.prepare("INSERT INTO launch_sell(launch_id, wallet_id, after_ms, mc_usd, pct, status, updated_at) VALUES(?, ?, ?, ?, ?, 'PENDING', ?)");
       for (const x of cfg.sells ?? []) insSell.run(id, x.walletId, x.afterMs ?? 0, x.mcUsd ?? null, x.pct, Date.now());
       // lanzar a mano un programado lo da por disparado (no vuelve a lanzarse a su hora)
-      db.prepare("UPDATE launch SET status = 'CREATING', schedule_state = CASE WHEN schedule_state IS NULL THEN NULL ELSE 'FIRED' END, updated_at = ? WHERE id = ?").run(Date.now(), id);
+      db.prepare("UPDATE launch SET status = 'CREATING', schedule_state = CASE WHEN schedule_state IS NULL THEN NULL ELSE 'FIRED' END, updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     })();
     try {
       this.prewatch?.(r.mint);
     } catch {}
-    logActivity(db, "launch.start", `Lanzamiento de $${cfg.symbol} (${buysAfterCreate(cfg.mode) ? `${MODE_LABEL[cfg.mode]}, ${bundle.length} en el bundle, ${snipes.length} en snipe` : "Manual"}) · mint ${r.mint}`);
+    logActivity(db, userId, "launch.start", `Lanzamiento de $${cfg.symbol} (${buysAfterCreate(cfg.mode) ? `${MODE_LABEL[cfg.mode]}, ${bundle.length} en el bundle, ${snipes.length} en snipe` : "Manual"}) · mint ${r.mint}`);
     void this.run(id);
-    return this.view(id);
+    return this.show(id);
   }
 
-  async resume(id: string) {
+  async resume(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const r = this.row(id);
+    const r = this.mine(userId, id);
     // Programado en pausa: si su hora aún no ha llegado vuelve a esperar; si ya pasó, confirmar = lanzar ahora
-    if (r && r.status === "PREPARED" && r.schedule_state === "PAUSED") {
-      this.dropPaused(id);
+    if (r.status === "PREPARED" && r.schedule_state === "PAUSED") {
+      clearPaused(this.db(), userId, [id]);
       if ((r.scheduled_at ?? 0) > this.clock()) {
-        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ?").run(this.clock(), id);
-        return this.view(id);
+        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, userId);
+        return this.show(id);
       }
       await this.fire(id, true);
-      return this.view(id);
+      return this.show(id);
     }
-    if (!r || r.status !== "PAUSED") return this.view(id);
-    this.db().prepare("UPDATE launch SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ?").run(r.paused_from ?? "CREATING", Date.now(), id);
+    if (r.status !== "PAUSED") return this.show(id);
+    this.db().prepare("UPDATE launch SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(r.paused_from ?? "CREATING", Date.now(), id, userId);
     void this.run(id);
-    return this.view(id);
+    return this.show(id);
   }
 
   async waitIdle(id: string, timeoutMs = 120_000) {
     const t = Date.now();
     while ((this.running.has(id) || ["CREATING", "CREATED", "BUYING"].includes(this.row(id)?.status ?? "")) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
-    return this.view(id);
+    return this.show(id);
   }
 
   private set(id: string, status: Status, extra: Partial<Pick<Row, "create_sig" | "error">> = {}) {
+    // owner: transición interna del motor, por id
     this.db().prepare("UPDATE launch SET status = ?, create_sig = COALESCE(?, create_sig), error = ?, updated_at = ? WHERE id = ?").run(status, extra.create_sig ?? null, extra.error ?? null, Date.now(), id);
     if (status === "FAILED") this.failSells(id);
   }
 
   private pause(id: string, from: Status) {
+    // owner: transición interna del motor, por id
     const r = this.db().prepare("UPDATE launch SET status = 'PAUSED', paused_from = ?, updated_at = ? WHERE id = ? AND status IN ('CREATING','CREATED','BUYING')").run(from, Date.now(), id);
     if (!r.changes) return;
     // Pausar nunca vende: las ventas programadas que quedaban se omiten (no vuelven al reanudar)
     const dropped = this.dropSells("El lanzamiento se pausó. Pausar nunca vende: esta venta no se ejecuta sola.", id);
-    if (dropped) logActivity(this.db(), "launch.sell", `${dropped} venta${dropped === 1 ? "" : "s"} programada${dropped === 1 ? "" : "s"} omitida${dropped === 1 ? "" : "s"} al pausarse el lanzamiento`);
-    const v = this.view(id);
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
-    if (!list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id, kind: "lanzamiento", label: `Lanzamiento de $${v.symbol}` }]));
+    const owner = this.row(id)!.user_id;
+    if (dropped) logActivity(this.db(), owner, "launch.sell", `${dropped} venta${dropped === 1 ? "" : "s"} programada${dropped === 1 ? "" : "s"} omitida${dropped === 1 ? "" : "s"} al pausarse el lanzamiento`);
+    const v = this.show(id);
+    addPaused(this.db(), owner, { id, kind: "lanzamiento", label: `Lanzamiento de $${v.symbol}` });
   }
 
   // ── REQ-LAUNCH-015: lanzamiento programado ─────────────────────────
   /** Programa un lanzamiento con el dry-run en verde. Persiste en SQLite: sobrevive a un reinicio. */
-  schedule(id: string, at: number) {
+  schedule(userId: string, id: string, at: number) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const r = this.row(id);
-    if (!r) throw Object.assign(new Error("Primero haz el dry-run."), { statusCode: 400 });
+    const r = this.mine(userId, id);
     if (r.status !== "PREPARED") throw Object.assign(new Error("Este lanzamiento ya no se puede programar."), { statusCode: 409 });
     const cfg = JSON.parse(r.config) as Stored;
     if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     const now = this.clock();
     if (at < now + SCHEDULE_MIN_LEAD_MS) throw Object.assign(new Error("Programa con al menos 20 s de margen (se puede cancelar hasta 10 s antes)."), { statusCode: 400 });
     if (at > now + SCHEDULE_MAX_LEAD_MS) throw Object.assign(new Error("Como mucho, 30 días vista."), { statusCode: 400 });
-    this.db().prepare("UPDATE launch SET scheduled_at = ?, schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ?").run(at, now, id);
-    logActivity(this.db(), "launch.schedule", `Lanzamiento de $${cfg.symbol} programado para ${new Date(at).toISOString()}`);
-    return this.view(id);
+    this.db().prepare("UPDATE launch SET scheduled_at = ?, schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(at, now, id, userId);
+    logActivity(this.db(), userId, "launch.schedule", `Lanzamiento de $${cfg.symbol} programado para ${new Date(at).toISOString()}`);
+    return this.show(id);
   }
 
   /** Cancelar hasta T−10 s (comprobado aquí, no solo en la interfaz). */
-  cancelSchedule(id: string) {
-    const r = this.row(id);
-    if (!r || r.status !== "PREPARED" || !r.scheduled_at || !["WAITING", "PAUSED", "FAILED"].includes(r.schedule_state ?? "")) throw Object.assign(new Error("No hay un lanzamiento programado que cancelar."), { statusCode: 409 });
+  cancelSchedule(userId: string, id: string) {
+    const r = this.mine(userId, id);
+    if (r.status !== "PREPARED" || !r.scheduled_at || !["WAITING", "PAUSED", "FAILED"].includes(r.schedule_state ?? "")) throw Object.assign(new Error("No hay un lanzamiento programado que cancelar."), { statusCode: 409 });
     if (r.schedule_state === "WAITING" && this.clock() > r.scheduled_at - SCHEDULE_CANCEL_CUTOFF_MS) throw Object.assign(new Error("Faltan menos de 10 s: ya no se puede cancelar."), { statusCode: 409 });
-    this.db().prepare("UPDATE launch SET scheduled_at = NULL, schedule_state = NULL, schedule_error = NULL, updated_at = ? WHERE id = ?").run(this.clock(), id);
-    this.dropPaused(id);
-    logActivity(this.db(), "launch.unschedule", `Lanzamiento de $${(JSON.parse(r.config) as Stored).symbol} desprogramado`);
-    return this.view(id);
-  }
-
-  private dropPaused(id: string) {
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string }[];
-    if (list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify(list.filter((p) => p.id !== id)));
+    this.db().prepare("UPDATE launch SET scheduled_at = NULL, schedule_state = NULL, schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, userId);
+    clearPaused(this.db(), userId, [id]);
+    logActivity(this.db(), userId, "launch.unschedule", `Lanzamiento de $${(JSON.parse(r.config) as Stored).symbol} desprogramado`);
+    return this.show(id);
   }
 
   /** Al bloquear (REQ-VAULT-003) los programados pasan a PAUSED y se listan para confirmar al desbloquear. */
-  pauseScheduled(reason: "lock" | "due-locked" | "late") {
+  pauseScheduled(reason: "lock" | "due-locked" | "late" | "disabled", userId?: string) {
     const now = this.clock();
-    const cond = reason === "due-locked" ? "AND scheduled_at <= ?" : reason === "late" ? "AND scheduled_at <= ?" : "";
-    const args = reason === "due-locked" ? [now] : reason === "late" ? [now - SCHEDULE_GRACE_MS] : [];
-    const rows = this.db().prepare(`SELECT id, config, scheduled_at FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' ${cond}`).all(...args) as { id: string; config: string; scheduled_at: number }[];
+    const cond = (reason === "due-locked" ? "AND scheduled_at <= ?" : reason === "late" ? "AND scheduled_at <= ?" : "") + (userId ? " AND user_id = ?" : "");
+    const args: (number | string)[] = [...(reason === "due-locked" ? [now] : reason === "late" ? [now - SCHEDULE_GRACE_MS] : []), ...(userId ? [userId] : [])];
+    // owner: recorrido global del programador; cada fila se apunta en la lista de su dueño
+    const rows = this.db().prepare(`SELECT id, user_id, config, scheduled_at FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' ${cond}`).all(...args) as { id: string; user_id: string; config: string; scheduled_at: number }[];
     if (!rows.length) return 0;
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
+    const per = new Map<string, number>();
     for (const r of rows) {
-      const why = reason === "late" ? `Llegó con ${Math.round((now - r.scheduled_at) / 60_000)} min de retraso (app cerrada o suspendida, o RPC caído). No se lanza sin confirmar.` : reason === "due-locked" ? "La bóveda estaba bloqueada a la hora programada." : "La bóveda se bloqueó antes de la hora programada.";
-      this.db().prepare("UPDATE launch SET schedule_state = 'PAUSED', schedule_error = ?, updated_at = ? WHERE id = ?").run(why, now, r.id);
+      const why = reason === "disabled" ? "La cuenta se desactivó." : reason === "late" ? `Llegó con ${Math.round((now - r.scheduled_at) / 60_000)} min de retraso (app cerrada o suspendida, o RPC caído). No se lanza sin confirmar.` : reason === "due-locked" ? "La bóveda estaba bloqueada a la hora programada." : "La bóveda se bloqueó antes de la hora programada.";
+      this.db().prepare("UPDATE launch SET schedule_state = 'PAUSED', schedule_error = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(why, now, r.id, r.user_id);
       const symbol = (JSON.parse(r.config) as Stored).symbol;
-      if (!list.some((p) => p.id === r.id)) list.push({ id: r.id, kind: "lanzamiento", label: `Lanzamiento programado de $${symbol}${reason === "late" ? " (llegó tarde)" : ""}` });
+      addPaused(this.db(), r.user_id, { id: r.id, kind: "lanzamiento", label: `Lanzamiento programado de $${symbol}${reason === "late" ? " (llegó tarde)" : ""}` });
+      per.set(r.user_id, (per.get(r.user_id) ?? 0) + 1);
     }
-    kvSet(this.db(), "paused", JSON.stringify(list));
-    logActivity(this.db(), "launch.schedule.paused", `${rows.length} lanzamientos programados en pausa (${reason === "lock" ? "bloqueo" : reason === "late" ? "llegaron con más de 2 min de retraso" : "llegó la hora con la bóveda bloqueada"})`);
+    for (const [userId, n] of per) logActivity(this.db(), userId, "launch.schedule.paused", `${n} lanzamientos programados en pausa (${reason === "lock" ? "bloqueo" : reason === "disabled" ? "cuenta desactivada" : reason === "late" ? "llegaron con más de 2 min de retraso" : "llegó la hora con la bóveda bloqueada"})`);
     return rows.length;
   }
 
@@ -915,6 +964,7 @@ export class Launches {
   async tickSchedule() {
     // Los que llegan tarde (más de SCHEDULE_GRACE_MS) nunca se lanzan solos, esté la bóveda como esté
     const late = this.pauseScheduled("late");
+    // owner: recorrido global del programador; cada disparo usa el dueño de su fila
     const due = this.db().prepare("SELECT id FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' AND scheduled_at <= ?").all(this.clock()) as { id: string }[];
     if (!due.length) return late;
     if (!this.vault.isUnlocked()) return this.pauseScheduled("due-locked");
@@ -936,7 +986,7 @@ export class Launches {
       void _pf;
       let v;
       try {
-        v = await this.preflight(plain);
+        v = await this.preflight(r.user_id, plain);
       } catch (e) {
         if (e instanceof VaultError && e.code === "LOCKED") return this.pauseScheduled("due-locked");
         return this.failSchedule(id, cfg.symbol, (e as Error).message, r.scheduled_at);
@@ -950,13 +1000,13 @@ export class Launches {
       if (r.preflight_fp && this.row(id)?.preflight_fp !== r.preflight_fp) {
         return this.failSchedule(id, cfg.symbol, "La propina de Jito cambió en Ajustes desde que se programó. Revisa los costes, vuelve a simular y programa de nuevo.", r.scheduled_at);
       }
-      this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ?").run(this.clock(), id);
-      logActivity(this.db(), "launch.schedule.fire", `Lanzamiento programado de $${cfg.symbol}${confirmed ? " (confirmado tras la pausa)" : ""}`);
+      this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, r.user_id);
+      logActivity(this.db(), r.user_id, "launch.schedule.fire", `Lanzamiento programado de $${cfg.symbol}${confirmed ? " (confirmado tras la pausa)" : ""}`);
       try {
-        await this.execute(id);
+        await this.execute(r.user_id, id);
       } catch (e) {
         // execute falla antes de enviar nada (comprobaciones): la programación vuelve a un estado visible
-        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', updated_at = ? WHERE id = ? AND status = 'PREPARED'").run(this.clock(), id);
+        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED'").run(this.clock(), id, r.user_id);
         if (e instanceof VaultError && e.code === "LOCKED") return this.pauseScheduled("due-locked");
         return this.failSchedule(id, cfg.symbol, `No se pudo lanzar a su hora: ${(e as Error).message}`, r.scheduled_at);
       }
@@ -970,18 +1020,23 @@ export class Launches {
    * el envío, o datos de una versión anterior). Pasa a FAILED con el motivo para que el operador la vea.
    */
   recoverInterrupted() {
+    // owner: recorrido global del arranque
     const rows = this.db().prepare("SELECT id, config, scheduled_at FROM launch WHERE status = 'PREPARED' AND schedule_state = 'FIRED'").all() as { id: string; config: string; scheduled_at: number | null }[];
     for (const r of rows) this.failSchedule(r.id, (JSON.parse(r.config) as Stored).symbol, "La ejecución programada se interrumpió (cierre de la app o error). No se envió nada: revisa y vuelve a programar o lanza a mano.", r.scheduled_at);
     return rows.length;
   }
 
   private failSchedule(id: string, symbol: string, msg: string, at: number | null) {
+    // owner: transición interna del motor, por id
     this.db().prepare("UPDATE launch SET schedule_state = 'FAILED', schedule_error = ?, scheduled_at = COALESCE(scheduled_at, ?), updated_at = ? WHERE id = ?").run(msg, at, this.clock(), id);
-    logActivity(this.db(), "launch.schedule.failed", `Lanzamiento programado de $${symbol} no ejecutado: ${msg}`);
+    logActivity(this.db(), this.row(id)!.user_id, "launch.schedule.failed", `Lanzamiento programado de $${symbol} no ejecutado: ${msg}`);
   }
 
-  pauseAllRunning() {
-    const rows = this.db().prepare("SELECT id, status FROM launch WHERE status IN ('CREATING','CREATED','BUYING')").all() as { id: string; status: Status }[];
+  pauseAllRunning(userId?: string) {
+    const rows = (userId
+      ? this.db().prepare("SELECT id, status FROM launch WHERE status IN ('CREATING','CREATED','BUYING') AND user_id = ?").all(userId)
+      : // owner: recorrido global (reinicio)
+        this.db().prepare("SELECT id, status FROM launch WHERE status IN ('CREATING','CREATED','BUYING')").all()) as { id: string; status: Status }[];
     for (const r of rows) this.pause(r.id, r.status);
     return rows.length;
   }
@@ -990,21 +1045,22 @@ export class Launches {
   private async submitBundle(id: string, cfg: Stored, devAddress: string): Promise<boolean> {
     const chain = this.chain.get();
     const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
+    const r = this.row(id)!;
+    const owner = r.user_id;
     const remember = (status: string, bundleId: string | null, message?: string) => kvSet(this.db(), `launch-bundle:${id}`, JSON.stringify({ transport: transport === "mock" ? "simulated" : "block-engine", bundleId, status, message }));
     if (transport === "unavailable") {
       const message = "No se puede enviar el bundle con la configuración actual de Jito. No se ha lanzado nada.";
       remember("failed", null, message);
       this.set(id, "FAILED", { error: message });
       this.skipSnipes(id, "El bundle no se envió: el snipe no se dispara.");
-      logActivity(this.db(), "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${message}`);
+      logActivity(this.db(), owner, "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${message}`);
       return true;
     }
-    const r = this.row(id)!;
     const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: devAddress, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
-    const built = await chain.adapter.buildLaunchBundleBuys({ mint: r.mint, creator: devAddress, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders", buys: cfg.bundle.map((b) => ({ user: this.wallet(b.walletId).address, lamports: BigInt(b.lamports) })) });
+    const built = await chain.adapter.buildLaunchBundleBuys({ mint: r.mint, creator: devAddress, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders", buys: cfg.bundle.map((b) => ({ user: this.wallet(owner, b.walletId).address, lamports: BigInt(b.lamports) })) });
     const res = await chain.sender.sendBundle(
       [{ tx, idempotencyKey: `launch:${id}:create` }, ...cfg.bundle.map((b, i) => ({ tx: built[i], idempotencyKey: `launch:${id}:buy:${b.walletId}` }))],
-      { bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
+      { owner, bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
     );
     if (res.status === "confirmed") {
       remember("confirmed", res.bundleId);
@@ -1016,13 +1072,13 @@ export class Launches {
         id,
         this.markBundleBuys(id, r.mint, res.signatures, res.signatures.map(() => true)).catch((e) => this.log(`Saldos del bundle de ${id}: ${(e as Error).message}`)),
       );
-      logActivity(this.db(), "launch.bundle", res.simulated ? `Bundle de $${cfg.symbol} simulado en local: atómico, sin Block Engine y sin bundle_id.` : `Bundle de $${cfg.symbol} aterrizado (${res.bundleId}).`);
+      logActivity(this.db(), owner, "launch.bundle", res.simulated ? `Bundle de $${cfg.symbol} simulado en local: atómico, sin Block Engine y sin bundle_id.` : `Bundle de $${cfg.symbol} aterrizado (${res.bundleId}).`);
       return false;
     }
     if (res.status === "pending") {
       remember("pending", res.bundleId, res.message);
       this.pause(id, "CREATING");
-      logActivity(this.db(), "launch.bundle", `Bundle de $${cfg.symbol} pendiente: ${res.message}`);
+      logActivity(this.db(), owner, "launch.bundle", `Bundle de $${cfg.symbol} pendiente: ${res.message}`);
       return true;
     }
     if (res.status === "partial") {
@@ -1030,14 +1086,14 @@ export class Launches {
       this.set(id, "FAILED", { create_sig: res.ok[0] ? res.signatures[0] : undefined, error: res.message });
       await this.markBundleBuys(id, r.mint, res.signatures, res.ok);
       this.skipSnipes(id, "El bundle no aterrizó completo: el snipe no se dispara.");
-      logActivity(this.db(), "launch.failed", `Bundle de $${cfg.symbol} a medias: ${res.message}`);
+      logActivity(this.db(), owner, "launch.failed", `Bundle de $${cfg.symbol} a medias: ${res.message}`);
       return true;
     }
     remember("failed", null, res.message);
     this.set(id, "FAILED", { error: res.message });
     this.db().prepare("UPDATE launch_buy SET status = 'FAILED', reason = ? WHERE launch_id = ? AND role = 'bundle' AND status = 'PENDING'").run(res.message, id);
     this.skipSnipes(id, "El bundle no se envió: el snipe no se dispara.");
-    logActivity(this.db(), "launch.failed", `Bundle de $${cfg.symbol} rechazado: ${res.message}`);
+    logActivity(this.db(), owner, "launch.failed", `Bundle de $${cfg.symbol} rechazado: ${res.message}`);
     return true;
   }
 
@@ -1046,7 +1102,8 @@ export class Launches {
     const upd = this.db().prepare("UPDATE launch_buy SET status = ?, tokens = ?, signature = ?, reason = ? WHERE launch_id = ? AND ord = ?");
     // Saldos a la vez (no uno tras otro): el snipe espera a que esto termine
     const reader = this.chain.get().reader;
-    const tokens = await Promise.all(rows.map((row, i) => (ok[i + 1] === true ? reader.tokenBalance(mint, this.wallet(row.wallet_id).address).catch(() => 0n) : Promise.resolve(null))));
+    const owner = this.row(id)!.user_id;
+    const tokens = await Promise.all(rows.map((row, i) => (ok[i + 1] === true ? reader.tokenBalance(mint, this.wallet(owner, row.wallet_id).address).catch(() => 0n) : Promise.resolve(null))));
     for (let i = 0; i < rows.length; i++) {
       const good = ok[i + 1] === true;
       upd.run(good ? "OK" : "FAILED", good ? String(tokens[i] ?? 0n) : null, signatures[i + 1] ?? null, good ? null : "Esta compra del bundle no se confirmó.", id, rows[i].ord);
@@ -1068,8 +1125,9 @@ export class Launches {
     try {
       const chain = this.chain.get();
       let r = this.row(id)!;
+      const owner = r.user_id;
       const cfg = JSON.parse(r.config) as Stored;
-      const dev = this.wallet(cfg.devWalletId);
+      const dev = this.wallet(owner, cfg.devWalletId);
 
       if (r.status === "CREATING") {
         try {
@@ -1083,7 +1141,7 @@ export class Launches {
         else {
           await chain.launchAlt.status(); // carga la tabla de direcciones (p. ej. tras un reinicio)
           const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: dev.address, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
-          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, onLanded: (at) => this.startEarly(id, cfg, at) });
+          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, owner, onLanded: (at) => this.startEarly(id, cfg, at) });
           if (res.status === "confirmed") {
             if (!res.reused) this.markLanded(id, res.landedAt);
             this.set(id, "CREATED", { create_sig: res.signature });
@@ -1091,7 +1149,7 @@ export class Launches {
           } else if (res.status === "pending") return this.pause(id, "CREATING");
           else if (res.status === "failed") {
             this.set(id, "FAILED", { error: res.message });
-            logActivity(this.db(), "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${res.message}`);
+            logActivity(this.db(), owner, "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${res.message}`);
             return;
           }
         }
@@ -1139,7 +1197,7 @@ export class Launches {
             usedEarly++;
             usedPrepared++;
             lastStart = sentEarly.at;
-            const w = this.wallet(b.wallet_id);
+            const w = this.wallet(owner, b.wallet_id);
             const mint = r.mint;
             inflight.push(
               (async () => {
@@ -1151,7 +1209,7 @@ export class Launches {
                   try {
                     const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
                     retried++;
-                    res = await chain.sender.send(fresh, { idempotencyKey: key });
+                    res = await chain.sender.send(fresh, { idempotencyKey: key, owner });
                   } catch (e) {
                     res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
                   }
@@ -1188,7 +1246,7 @@ export class Launches {
             let readError = "";
             for (let attempt = 0; attempt < 2 && ext === null; attempt++) {
               try {
-                ext = await this.externalBuys(r.mint, guard.whitelist);
+                ext = await this.externalBuys(owner, r.mint, guard.whitelist);
               } catch (e) {
                 readError = (e as Error).message;
                 if (attempt === 0) await new Promise((res) => setTimeout(res, 1500));
@@ -1197,17 +1255,17 @@ export class Launches {
             if (ext === null) {
               const why = `Launch Guard sin datos de la cadena (${readError.slice(0, 120)}): no se compra a ciegas`;
               const n = this.db().prepare("UPDATE launch_buy SET status = 'SKIPPED', reason = ? WHERE launch_id = ? AND status = 'PENDING'").run(why, id).changes;
-              logActivity(this.db(), "launch.guard", `${why}: ${n} compras planificadas omitidas en $${cfg.symbol} (no se vende nada)`);
+              logActivity(this.db(), owner, "launch.guard", `${why}: ${n} compras planificadas omitidas en $${cfg.symbol} (no se vende nada)`);
               break;
             }
             if (ext > BigInt(guard.thresholdLamports)) {
               const why = `Launch Guard: compras externas de ${(Number(ext) / 1e9).toFixed(4)} SOL superan el umbral de ${(Number(guard.thresholdLamports) / 1e9).toFixed(4)} SOL`;
               const n = this.db().prepare("UPDATE launch_buy SET status = 'SKIPPED', reason = ? WHERE launch_id = ? AND status = 'PENDING'").run(why, id).changes;
-              logActivity(this.db(), "launch.guard", `${why}: ${n} compras planificadas omitidas en $${cfg.symbol} (no se vende nada)`);
+              logActivity(this.db(), owner, "launch.guard", `${why}: ${n} compras planificadas omitidas en $${cfg.symbol} (no se vende nada)`);
               break;
             }
           }
-          const w = this.wallet(b.wallet_id);
+          const w = this.wallet(owner, b.wallet_id);
           let tx: PreparedTx;
           // Preparada de antemano y fresca (su blockhash vive ~30–60 s): sale ya. Si no, se arma con la curva real.
           const pre = ready?.get(b.wallet_id);
@@ -1226,7 +1284,7 @@ export class Launches {
           const mint = r.mint;
           const settle = async () => {
             const key = `launch:${id}:buy:${b.wallet_id}`;
-            let res = await chain.sender.send(tx, { idempotencyKey: key, ...(presigned ? { presigned } : {}) });
+            let res = await chain.sender.send(tx, { idempotencyKey: key, owner, ...(presigned ? { presigned } : {}) });
             // La preparada se armó con la curva prevista. Si otros compraron antes y el precio se salió de la
             // tolerancia, falla sin comprar: se rehace UNA vez con la curva real (mismo monto y tolerancia), que es
             // lo que hacía el camino normal. Solo si el lanzamiento sigue en marcha.
@@ -1234,7 +1292,7 @@ export class Launches {
               try {
                 const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
                 retried++;
-                res = await chain.sender.send(fresh, { idempotencyKey: key });
+                res = await chain.sender.send(fresh, { idempotencyKey: key, owner });
               } catch (e) {
                 res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
               }
@@ -1259,14 +1317,14 @@ export class Launches {
           );
         }
         await Promise.all(inflight);
-        if (usedPrepared) logActivity(this.db(), "launch.snipe", `Snipe de $${cfg.symbol}: ${usedPrepared} de ${buys.length} compras salieron preparadas de antemano (sin construir ni simular al enviar)${usedEarly ? `; ${usedEarly} salieron antes de la confirmación de la creación` : ""}${retried ? `; ${retried} se rehicieron con la curva real porque la preparada falló` : ""}`);
+        if (usedPrepared) logActivity(this.db(), owner, "launch.snipe", `Snipe de $${cfg.symbol}: ${usedPrepared} de ${buys.length} compras salieron preparadas de antemano (sin construir ni simular al enviar)${usedEarly ? `; ${usedEarly} salieron antes de la confirmación de la creación` : ""}${retried ? `; ${retried} se rehicieron con la curva real porque la preparada falló` : ""}`);
         if (unknownLanding) return this.pause(id, "BUYING");
         if (this.row(id)!.status !== "BUYING") return;
         this.set(id, "DONE");
       }
       await this.marks.get(id);
-      const v = this.view(id);
-      if (v.status === "DONE") logActivity(this.db(), "launch.done", `Lanzado $${cfg.symbol} · mint ${r.mint}${v.buys.length ? ` · ${v.buys.filter((b) => b.status === "OK").length}/${v.buys.length} compras` : ""}`);
+      const v = this.show(id);
+      if (v.status === "DONE") logActivity(this.db(), owner, "launch.done", `Lanzado $${cfg.symbol} · mint ${r.mint}${v.buys.length ? ` · ${v.buys.filter((b) => b.status === "OK").length}/${v.buys.length} compras` : ""}`);
     } catch (e) {
       const cur = this.row(id);
       if (e instanceof VaultError && e.code === "LOCKED" && cur) this.pause(id, cur.status === "PAUSED" ? "CREATING" : cur.status);

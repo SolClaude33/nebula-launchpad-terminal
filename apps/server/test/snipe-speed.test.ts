@@ -102,7 +102,7 @@ describe("Snipe rápido · mock", () => {
     sender = ctx.chain.get().sender;
     original = { send: sender.send, sendBundle: sender.sendBundle, presign: sender.presign };
     // hay compras preparadas y el sender avisa de que entró en un bloque: aun así, espera
-    sender.presign = async (items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
+    sender.presign = async (_owner, items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
     sender.send = async (tx: PreparedTx, opts: Parameters<TxSender["send"]>[1]): Promise<SendResult> => {
       if (tx.kind === "buy" && !opts.simulateOnly) buySentAt ||= Date.now();
       const res = await original.send.call(sender, tx, opts);
@@ -131,7 +131,7 @@ describe("Snipe rápido · mock", () => {
   // ── Snipe anticipado (por defecto, a petición de Nicol el 2026-11-10)
   /** La creación entra en un bloque, el sender avisa, y tarda `lag` ms más en estar confirmada. */
   const laggyCreate = (lag: number, t: { landedAt: number; confirmedAt: number; buys: { at: number; presigned: boolean }[] }, buy?: (opts: Parameters<TxSender["send"]>[1]) => SendResult | null) => {
-    sender.presign = async (items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
+    sender.presign = async (_owner, items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
     sender.send = async (tx: PreparedTx, opts: Parameters<TxSender["send"]>[1]): Promise<SendResult> => {
       if (tx.kind === "buy" && !opts.simulateOnly) {
         t.buys.push({ at: Date.now(), presigned: !!opts.presigned });
@@ -216,7 +216,7 @@ describe("Snipe rápido · mock", () => {
 
   it("snipe anticipado: si la creación no llega a confirmarse, la compra queda como fallida con el motivo real", async () => {
     let buys = 0;
-    sender.presign = async (items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
+    sender.presign = async (_owner, items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
     sender.send = async (tx: PreparedTx, opts: Parameters<TxSender["send"]>[1]): Promise<SendResult> => {
       if (opts.simulateOnly) return original.send.call(sender, tx, opts);
       if (tx.kind === "buy") {
@@ -267,7 +267,7 @@ describe("Snipe rápido · mock", () => {
 
   it("una compra preparada que falla por precio se rehace una vez con la curva real", async () => {
     const sends: { presigned: boolean }[] = [];
-    sender.presign = async (items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
+    sender.presign = async (_owner, items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
     sender.send = async (tx: PreparedTx, opts: Parameters<TxSender["send"]>[1]): Promise<SendResult> => {
       if (tx.kind === "buy" && !opts.simulateOnly) {
         sends.push({ presigned: !!opts.presigned });

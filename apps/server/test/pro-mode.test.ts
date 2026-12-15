@@ -105,7 +105,7 @@ describe("modo Pro · espera fija por wallet", () => {
 
   it("bloquear durante la espera pausa el lanzamiento sin enviar la compra pendiente", async () => {
     const id = await launch(cfg("pro", [0, 10_000]));
-    for (let i = 0; i < 100 && ((ctx.launches.view(id).buys as Buy[])[0]?.status ?? "PENDING") === "PENDING"; i++) await sleep(50);
+    for (let i = 0; i < 100 && ((ctx.launches.view(ctx.uid, id).buys as Buy[])[0]?.status ?? "PENDING") === "PENDING"; i++) await sleep(50);
     await sleep(300);
     await ctx.vault.lock("manual");
     const v = await ctx.launches.waitIdle(id, 5_000);

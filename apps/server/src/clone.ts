@@ -163,8 +163,13 @@ export class Cloner {
   }
 
   /** Nombre, símbolo y URI de metadatos: del lanzamiento propio si lo hay; si no, de la cadena. */
-  private async base(mint: string): Promise<{ own: boolean; base: { name: string; symbol: string; uri: string } | null }> {
-    const own = this.db().prepare("SELECT config FROM launch WHERE mint = ? LIMIT 1").get(mint) as { config: string } | undefined;
+  // Multiusuario: con `userId` solo cuenta como propio el lanzamiento de esa cuenta. Sin él (la foto del token, una
+  // caché compartida) vale el de cualquiera: nombre, símbolo y URI son datos públicos del token en la cadena.
+  private async base(mint: string, userId?: string): Promise<{ own: boolean; base: { name: string; symbol: string; uri: string } | null }> {
+    const own = (userId
+      ? this.db().prepare("SELECT config FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId)
+      : // owner: datos públicos del token (ver arriba); no se devuelve de quién es
+        this.db().prepare("SELECT config FROM launch WHERE mint = ? LIMIT 1").get(mint)) as { config: string } | undefined;
     if (own) {
       const c = JSON.parse(own.config) as { name: string; symbol: string; uri: string };
       return { own: true, base: { name: c.name, symbol: c.symbol, uri: c.uri } };
@@ -250,9 +255,9 @@ export class Cloner {
     return found;
   }
 
-  async clone(mint: string): Promise<CloneResult> {
+  async clone(userId: string, mint: string): Promise<CloneResult> {
     const warnings: string[] = [];
-    const { own, base } = await this.base(mint);
+    const { own, base } = await this.base(mint, userId);
     if (!base) throw new CloneError("Ese token no tiene metadatos en cadena.");
 
     let meta: Record<string, unknown> = {};

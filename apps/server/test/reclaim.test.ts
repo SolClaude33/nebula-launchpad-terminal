@@ -80,7 +80,7 @@ describe.each(backends)("Recuperar rent · %s", (backend) => {
 
   it("una wallet ocupada (orden en pausa) se omite con el motivo", async () => {
     const now = Date.now();
-    ctx.db().prepare("INSERT INTO trade_order(id, mint, side, status, config, created_at, updated_at) VALUES('o-pausa', ?, 'buy', 'PAUSED', '{}', ?, ?)").run(mint, now, now);
+    ctx.db().prepare("INSERT INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES('o-pausa', ?, 'buy', 'PAUSED', '{}', ?, ?, ?)").run(mint, now, now, ctx.uid);
     ctx.db().prepare("INSERT INTO trade_order_item(order_id, ord, wallet_id, status) VALUES('o-pausa', 0, ?, 'PENDING')").run(busy.id);
     const pv = (await call("POST", "/api/reclaim/preview", { walletIds: [busy.id], toId: funder.id })).json;
     expect(pv.items[0]).toMatchObject({ status: "SKIPPED", reason: expect.stringContaining("orden") });

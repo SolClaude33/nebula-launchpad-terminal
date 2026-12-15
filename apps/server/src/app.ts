@@ -4,7 +4,7 @@ import { join } from "node:path";
 import pino from "pino";
 import { ZodError } from "zod";
 import { allowedHosts, allowedOrigins, publicOrigin, SESSION_COOKIE, type Profile, type SessionUser } from "@nebula/shared";
-import { openDb, type DB } from "./db";
+import { assignOrphans, openDb, type DB } from "./db";
 import { Vault, VaultError, sodiumReady } from "./signer";
 import { pauseRunningTasks } from "./tasks";
 import { authRoutes, setSessionCookie } from "./routes/auth";
@@ -76,6 +76,12 @@ export type Ctx = {
   tokenOps: TokenOps;
   cloner: Cloner;
   backups: Backups;
+  /**
+   * Multiusuario (bloque 3): desactivar una cuenta cierra sus sesiones, cancela su vanity, omite sus ventas
+   * programadas y pausa todos sus motores (lanzamientos, programados, órdenes, operaciones, reclamos, rent y
+   * automatizaciones). Lo que ya se emitió se concilia; el tx-sender y la bóveda rechazan cualquier envío nuevo.
+   */
+  setUserDisabled: (userId: string, disabled: boolean, actorId: string | null) => ReturnType<Auth["setDisabled"]>;
 };
 
 /** Rutas de log que nunca deben escribirse (NFR-SEC-004). */
@@ -158,6 +164,8 @@ export async function buildApp(opts: BuildOpts) {
   await vault.openWithMasterKey(opts.masterKey);
   const auth = new Auth(getDb, { cost: opts.profile === "test" ? "fast" : "normal", clock: opts.clock });
   if (opts.bootstrapAdmin) await auth.bootstrapAdmin(opts.bootstrapAdmin.username, opts.bootstrapAdmin.password, opts.bootstrapAdmin.mustChangePassword);
+  // Datos de antes del multiusuario (user_id vacío y claves kv sin cuenta): pasan al admin más antiguo
+  assignOrphans(getDb());
   let chainManager: ChainManager | null = null;
   let tracker: Tracker | null = null;
   let operations: Operations | null = null;
@@ -221,6 +229,21 @@ export async function buildApp(opts: BuildOpts) {
       return cloner!;
     },
     backups: new Backups(getDb, opts.dataDir, opts.clock ?? Date.now),
+    setUserDisabled: (userId, disabled, actorId) => {
+      const u = auth.setDisabled(userId, disabled, actorId);
+      if (disabled) {
+        vanity?.cancelAll(userId);
+        launches?.dropAllSells("La cuenta se desactivó.", userId);
+        launches?.pauseScheduled("disabled", userId);
+        launches?.pauseAllRunning(userId);
+        trading?.pauseAllRunning(userId);
+        operations?.pauseAllRunning(userId);
+        rewards?.pauseAllRunning(userId);
+        reclaim?.pauseAllRunning(userId);
+        pauseRunningTasks(getDb(), "disabled", userId);
+      }
+      return u;
+    },
     closeDb: () => {
       db?.close();
       db = null;
@@ -274,7 +297,7 @@ export async function buildApp(opts: BuildOpts) {
   vault.onLock(() => trading?.pauseAllRunning());
   // Ventas programadas de un lanzamiento: usan el mismo motor de órdenes. Nada pendiente sobrevive a un reinicio
   // ni a un bloqueo (no se vende sin el operador delante).
-  launches.attachSeller({ create: (o) => trading!.create(o), view: (id) => trading!.view(id) }, async (mint) => (await live!.market(mint)).mcUsd);
+  launches.attachSeller({ create: ({ userId, ...o }) => trading!.create(userId, o), view: (id) => trading!.show(id) }, async (mint) => (await live!.market(mint)).mcUsd);
   launches.dropAllSells("La app se reinició. Una venta programada no se ejecuta sola tras un reinicio.");
   vault.onLock(() => launches?.dropAllSells("La bóveda se bloqueó. Una venta programada no se ejecuta con la bóveda bloqueada."));
   rewards = new Rewards(getDb, chainManager, vault, priority, (m) => logger.info(m));
@@ -335,16 +358,16 @@ export async function buildApp(opts: BuildOpts) {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof VaultError) {
-      const status = { NOT_INITIALIZED: 409, LOCKED: 423, NO_KEY: 409, BAD_MASTER_KEY: 500, LEGACY_VAULT: 500, INCONSISTENT: 500 }[err.code];
+      const status = { NOT_INITIALIZED: 409, LOCKED: 423, NO_KEY: 409, BAD_MASTER_KEY: 500, LEGACY_VAULT: 500, INCONSISTENT: 500, ACCOUNT_DISABLED: 403 }[err.code];
       return reply.code(status).send({ code: err.code, message: err.message });
     }
     if (err instanceof AuthError) {
-      const status = { BAD_CREDENTIALS: 401, RETRY_LATER: 429, BAD_PASSWORD: 400, WEAK_PASSWORD: 400, USERNAME_TAKEN: 409, BAD_USERNAME: 400, NOT_FOUND: 404 }[err.code];
+      const status = { BAD_CREDENTIALS: 401, RETRY_LATER: 429, BAD_PASSWORD: 400, WEAK_PASSWORD: 400, USERNAME_TAKEN: 409, BAD_USERNAME: 400, NOT_FOUND: 404, NOT_ALLOWED: 409 }[err.code];
       return reply.code(status).send({ code: err.code, message: err.message, retryInSec: err.retryInSec });
     }
     if (err instanceof ZodError) return reply.code(400).send({ code: "VALIDATION", message: err.issues.map((i) => i.message).join(" · ") });
     const e = err as { statusCode?: number; message?: string };
-    if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ code: "BAD_REQUEST", message: scrub(e.message ?? "") });
+    if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ code: typeof (e as { code?: unknown }).code === "string" && !String((e as { code: string }).code).startsWith("FST_") ? (e as { code: string }).code : "BAD_REQUEST", message: scrub(e.message ?? "") });
     if (isNetworkError(err)) {
       // Sin RPC alcanzable (p. ej. mainnet con el RPC local por defecto): mensaje accionable en vez de «Error interno».
       req.log.warn({ err: { message: scrub(e.message ?? "") } }, "RPC inalcanzable");

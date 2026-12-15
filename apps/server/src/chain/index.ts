@@ -296,13 +296,13 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       const rentLamports = BigInt(await pool.run((c) => c.getMinimumBalanceForRentExemption(56 + 32 * want.length)));
       return { ready: !!alt, address: alt ? alt.key.toBase58() : null, keys: want.length, rentLamports };
     },
-    ensure: async (payer: string) => {
+    ensure: async (owner: string, payer: string) => {
       const st = await launchAlt.status();
       if (st.ready && st.address) return { address: st.address, created: false };
       const want = await keys();
       const slot = await pool.run((c) => c.getSlot("finalized"));
       const { address, instructions } = altCreateInstructions(payer, slot, want);
-      const res = await sender.send({ kind: "transfer", payer, signers: [payer], cuLimit: 50_000, payload: { instructions } }, { idempotencyKey: `alt:${keysFingerprint(want)}:${slot}` });
+      const res = await sender.send({ kind: "transfer", payer, signers: [payer], cuLimit: 50_000, payload: { instructions } }, { idempotencyKey: `alt:${keysFingerprint(want)}:${slot}`, owner });
       // Un resultado pendiente (confirmación lenta) no es un fallo: se comprueba si la tabla ya existe
       if (res.status === "failed") throw Object.assign(new Error(`No se pudo crear la tabla de direcciones: ${res.message}`), { statusCode: 409 });
       // La tabla se puede usar a partir del slot siguiente a la extensión
@@ -343,13 +343,13 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
         closing: pending ? { address: pending.address, authority: pending.authority, lamports: pending.lamports, deactivationSlot: pending.deactivationSlot, slotsLeft: Math.max(0, pending.deactivationSlot + 513 - slot) } : null,
       };
     },
-    deactivate: async () => {
+    deactivate: async (owner: string) => {
       const st = await launchAlt.closing();
       if (st.closing) throw Object.assign(new Error("Ya hay una tabla desactivada pendiente de cerrar."), { statusCode: 409 });
       if (!st.current?.authority) throw Object.assign(new Error("No hay tabla de direcciones activa."), { statusCode: 409 });
       const lookupTable = new PublicKey(st.current.address);
       const authority = st.current.authority;
-      const res = await sender.send({ kind: "transfer", payer: authority, signers: [authority], cuLimit: 10_000, payload: { instructions: [AddressLookupTableProgram.deactivateLookupTable({ lookupTable, authority: new PublicKey(authority) })] } }, { idempotencyKey: `alt-deactivate:${st.current.address}` });
+      const res = await sender.send({ kind: "transfer", payer: authority, signers: [authority], cuLimit: 10_000, payload: { instructions: [AddressLookupTableProgram.deactivateLookupTable({ lookupTable, authority: new PublicKey(authority) })] } }, { idempotencyKey: `alt-deactivate:${st.current.address}`, owner });
       if (res.status === "confirmed") {
         kvSet(opts.db(), `launchAltClosing:${opts.profile}`, JSON.stringify({ address: st.current.address }));
         kvSet(opts.db(), `launchAlt:${opts.profile}`, "null");
@@ -357,13 +357,13 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       }
       return res;
     },
-    close: async (recipient: string) => {
+    close: async (owner: string, recipient: string) => {
       const st = await launchAlt.closing();
       if (!st.closing?.authority) throw Object.assign(new Error("No hay ninguna tabla desactivada que cerrar."), { statusCode: 409 });
       if (st.closing.slotsLeft > 0) throw Object.assign(new Error(`Aún no se puede cerrar: faltan ~${st.closing.slotsLeft} slots (unos ${Math.ceil((st.closing.slotsLeft * 0.4) / 60)} min).`), { statusCode: 409 });
       const authority = st.closing.authority;
       const ix = AddressLookupTableProgram.closeLookupTable({ lookupTable: new PublicKey(st.closing.address), authority: new PublicKey(authority), recipient: new PublicKey(recipient) });
-      const res = await sender.send({ kind: "transfer", payer: authority, signers: [authority], cuLimit: 10_000, payload: { instructions: [ix] } }, { idempotencyKey: `alt-close:${st.closing.address}` });
+      const res = await sender.send({ kind: "transfer", payer: authority, signers: [authority], cuLimit: 10_000, payload: { instructions: [ix] } }, { idempotencyKey: `alt-close:${st.closing.address}`, owner });
       if (res.status === "confirmed") kvSet(opts.db(), `launchAltClosing:${opts.profile}`, "null");
       return res;
     },

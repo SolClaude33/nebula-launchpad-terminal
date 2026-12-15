@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../app";
+import { requireAdmin } from "../auth";
+import { uid } from "../owner";
 import { VaultError } from "../signer";
 import { MainnetIpfsUnavailable } from "../ipfs";
 
@@ -29,97 +31,108 @@ export const launchRoutes =
       return { devTokens: q.devTokens.toString(), buyTokens: q.buyTokens.map(String), supply: q.supply.toString(), marketCapLamports: q.marketCapLamports.toString(), graduationPct: q.graduationPct, padFeeBps: q.padFeeBps };
     });
 
-    app.post("/launches/preflight", async (req) => ctx.launches.preflight(req.body));
+    app.post("/launches/preflight", async (req) => ctx.launches.preflight(uid(req), req.body));
 
     // REQ-LAUNCH-005: clonar metadatos de un token (solo rellena el formulario)
     app.post("/launches/clone", async (req) => {
       const { mint } = z.object({ mint: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "Dirección de token no válida") }).parse(req.body);
-      return ctx.cloner.clone(mint);
+      return ctx.cloner.clone(uid(req), mint);
     });
 
     app.post("/launches/alt", async (req) => {
+      requireAdmin(req.user);
       const { payerWalletId } = z.object({ payerWalletId: z.string() }).parse(req.body);
-      return ctx.launches.ensureAlt(payerWalletId);
+      return ctx.launches.ensureAlt(uid(req), payerWalletId);
     });
     // REQ-LAUNCH-006: mint vanity del borrador (generar en local con hilos aparte, o importar la clave)
     const Draft = z.object({ draftId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/) });
-    app.get("/launches/:draftId/vanity", async (req) => ctx.vanity.status(Draft.parse(req.params).draftId));
+    app.get("/launches/:draftId/vanity", async (req) => ctx.vanity.status(uid(req), Draft.parse(req.params).draftId));
     app.post("/launches/:draftId/vanity/generate", async (req) => {
       const b = z.object({ prefix: z.string().max(8).default(""), suffix: z.string().max(8).default(""), ci: z.boolean().default(false) }).parse(req.body);
-      return ctx.vanity.start(Draft.parse(req.params).draftId, b);
+      return ctx.vanity.start(uid(req), Draft.parse(req.params).draftId, b);
     });
-    app.post("/launches/:draftId/vanity/cancel", async (req) => ctx.vanity.cancel(Draft.parse(req.params).draftId));
-    app.post("/launches/:draftId/vanity/import", async (req) => ctx.vanity.importKey(Draft.parse(req.params).draftId, z.object({ secret: z.string().min(32).max(1024) }).parse(req.body).secret));
-    app.post("/launches/:draftId/vanity/clear", async (req) => ctx.vanity.unbind(Draft.parse(req.params).draftId));
+    app.post("/launches/:draftId/vanity/cancel", async (req) => ctx.vanity.cancel(uid(req), Draft.parse(req.params).draftId));
+    app.post("/launches/:draftId/vanity/import", async (req) => ctx.vanity.importKey(uid(req), Draft.parse(req.params).draftId, z.object({ secret: z.string().min(32).max(1024) }).parse(req.body).secret));
+    app.post("/launches/:draftId/vanity/clear", async (req) => ctx.vanity.unbind(uid(req), Draft.parse(req.params).draftId));
 
     // Recuperar el rent de la tabla de direcciones: desactivar y, ~512 slots después, cerrar
-    app.get("/launches/alt", async () => ctx.launches.altInfo());
-    app.post("/launches/alt/deactivate", async () => ctx.launches.deactivateAlt());
-    app.post("/launches/alt/close", async (req) => ctx.launches.closeAlt(z.object({ recipientId: z.string() }).parse(req.body).recipientId));
+    // La tabla es global (solo cuentas fijas del programa): solo el administrador la ve, la desactiva y la cierra
+    app.get("/launches/alt", async (req) => {
+      requireAdmin(req.user);
+      return ctx.launches.altInfo(uid(req));
+    });
+    app.post("/launches/alt/deactivate", async (req) => {
+      requireAdmin(req.user);
+      return ctx.launches.deactivateAlt(uid(req));
+    });
+    app.post("/launches/alt/close", async (req) => {
+      requireAdmin(req.user);
+      return ctx.launches.closeAlt(uid(req), z.object({ recipientId: z.string() }).parse(req.body).recipientId);
+    });
 
     // El mint del borrador, reservado antes de lanzar: el asistente abre el Live de ese mint en el mismo clic
-    app.post("/launches/:draftId/reserve", async (req) => ctx.launches.reserveMint(Draft.parse(req.params).draftId));
+    app.post("/launches/:draftId/reserve", async (req) => ctx.launches.reserveMint(uid(req), Draft.parse(req.params).draftId));
 
     // Un solo botón: comprueba y lanza (o programa) en la misma llamada; sin dry-run aparte
-    app.post("/launches/launch", async (req) => ctx.launches.launchNow(req.body));
+    app.post("/launches/launch", async (req) => ctx.launches.launchNow(uid(req), req.body));
     app.post("/launches/schedule-now", async (req) => {
       const { config, at } = z.object({ config: z.unknown(), at: z.number().int() }).parse(req.body);
-      return ctx.launches.scheduleNow(config, at);
+      return ctx.launches.scheduleNow(uid(req), config, at);
     });
 
     app.post("/launches/:id/execute", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.launches.execute(id);
+      return ctx.launches.execute(uid(req), id);
     });
 
     // REQ-LAUNCH-015: programar y cancelar (hasta T−10 s)
     app.post("/launches/:id/schedule", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       const { at } = z.object({ at: z.number().int() }).parse(req.body);
-      return ctx.launches.schedule(id, at);
+      return ctx.launches.schedule(uid(req), id, at);
     });
     app.post("/launches/:id/schedule/cancel", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.launches.cancelSchedule(id);
+      return ctx.launches.cancelSchedule(uid(req), id);
     });
 
     // Ventas programadas: cancelar las que aún no han salido (todas, o la de una wallet)
     app.post("/launches/:id/sells/cancel", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       const { walletId } = z.object({ walletId: z.string().optional() }).parse(req.body ?? {});
-      return ctx.launches.cancelSells(id, walletId);
+      return ctx.launches.cancelSells(uid(req), id, walletId);
     });
 
     app.post("/launches/:id/resume", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.launches.resume(id);
+      return ctx.launches.resume(uid(req), id);
     });
 
     app.get("/launches", async (req) => {
       const q = z.object({ all: z.enum(["0", "1"]).default("0"), archived: z.enum(["0", "1"]).default("0") }).parse(req.query);
-      return { items: q.all === "1" ? ctx.launches.listAll(q.archived === "1") : ctx.launches.list() };
+      return { items: q.all === "1" ? ctx.launches.listAll(uid(req), q.archived === "1") : ctx.launches.list(uid(req)) };
     });
 
     // REQ-LAUNCH-020: archivar o recuperar un lanzamiento (solo cambia la lista; nada en cadena)
     app.post("/launches/:id/archive", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
-      return ctx.launches.archive(id, archived);
+      return ctx.launches.archive(uid(req), id, archived);
     });
 
     // REQ-LAUNCH-004: borradores en el servidor
-    app.get("/drafts", async () => ({ items: ctx.drafts.list() }));
-    app.get("/drafts/latest", async () => ({ draft: ctx.drafts.latest() }));
-    app.get("/drafts/:id", async (req) => ctx.drafts.get(z.object({ id: z.string() }).parse(req.params).id));
+    app.get("/drafts", async (req) => ({ items: ctx.drafts.list(uid(req)) }));
+    app.get("/drafts/latest", async (req) => ({ draft: ctx.drafts.latest(uid(req)) }));
+    app.get("/drafts/:id", async (req) => ctx.drafts.get(uid(req), z.object({ id: z.string() }).parse(req.params).id));
     app.put("/drafts/:id", { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       const data = z.record(z.string(), z.unknown()).parse(req.body);
-      return ctx.drafts.save(id, data);
+      return ctx.drafts.save(uid(req), id, data);
     });
-    app.delete("/drafts/:id", async (req) => ctx.drafts.remove(z.object({ id: z.string() }).parse(req.params).id));
+    app.delete("/drafts/:id", async (req) => ctx.drafts.remove(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
     app.get("/launches/:id", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.launches.view(id);
+      return ctx.launches.view(uid(req), id);
     });
   };

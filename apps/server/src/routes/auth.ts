@@ -32,7 +32,7 @@ export const authRoutes =
       profile: ctx.profile,
       user: ctx.auth.user(req.user!.id)!,
       // con la contraseña temporal no se enseña nada de la cuenta todavía
-      paused: req.user!.mustChangePassword ? [] : pausedList(ctx.db()),
+      paused: req.user!.mustChangePassword ? [] : pausedList(ctx.db(), req.user!.id),
     });
 
     app.post("/login", async (req, reply) => {
@@ -61,7 +61,7 @@ export const authRoutes =
     /** Tras un reinicio: el usuario confirma qué reanudar. Aquí solo se descarta la lista; reanudar va por cada motor. */
     app.post("/paused/ack", async (req) => {
       const { ids } = z.object({ ids: z.array(z.string()).optional() }).parse(req.body ?? {});
-      clearPaused(ctx.db(), ids);
+      clearPaused(ctx.db(), req.user!.id, ids);
       return status(req);
     });
   };

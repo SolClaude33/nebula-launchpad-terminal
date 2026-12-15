@@ -39,13 +39,13 @@ describe("Live · kick al confirmarse la creación", () => {
       exists = true;
       live.kick(MINT);
       const t0 = Date.now();
-      const s = await live.snapshot(MINT);
+      const s = await live.snapshot("u-test", MINT);
       expect(s.info.mint).toBe(MINT);
       // trades indexados mucho antes del siguiente sondeo (2 s)
       let trades = 0;
       while (Date.now() - t0 < 1000 && trades === 0) {
         await sleep(20);
-        trades = (await live.snapshot(MINT)).stats.trades;
+        trades = (await live.snapshot("u-test", MINT)).stats.trades;
       }
       expect(trades).toBe(1);
       expect(Date.now() - t0).toBeLessThan(1000);

@@ -34,13 +34,14 @@ export class Tracker {
     private chain: ChainManager,
   ) {}
 
-  private rows() {
-    return this.db().prepare("SELECT t.mint, t.added_at, l.config FROM tracked t LEFT JOIN launch l ON l.mint = t.mint ORDER BY t.added_at DESC").all() as { mint: string; added_at: number; config: string | null }[];
+  // la caché es de datos públicos de la cadena (por mint) y se comparte; la lista y lo «propio» son de cada usuario
+  private rows(userId: string) {
+    return this.db().prepare("SELECT t.mint, t.added_at, l.config FROM tracked t LEFT JOIN launch l ON l.mint = t.mint AND l.user_id = t.user_id WHERE t.user_id = ? ORDER BY t.added_at DESC").all(userId) as { mint: string; added_at: number; config: string | null }[];
   }
 
   /** Lista ligera (sin cadena): para la paleta de comandos y saber si un token está seguido. */
-  lite() {
-    return this.rows().map((r) => {
+  lite(userId: string) {
+    return this.rows(userId).map((r) => {
       const own = r.config ? (JSON.parse(r.config) as { name?: string; symbol?: string }) : null;
       const c = this.cache.get(r.mint);
       const meta = c && c.error === null ? c : null;
@@ -66,8 +67,8 @@ export class Tracker {
   }
 
   /** Lista con el estado de cada token. Lo que no está en caché se espera; lo caducado se refresca en segundo plano. */
-  async list(): Promise<TrackedRow[]> {
-    const rows = this.lite();
+  async list(userId: string): Promise<TrackedRow[]> {
+    const rows = this.lite(userId);
     const now = Date.now();
     const missing = rows.filter((r) => !this.cache.has(r.mint)).map((r) => r.mint);
     const stale = rows.filter((r) => {
@@ -80,7 +81,7 @@ export class Tracker {
       for (let i = 0; i < stale.length; i += CONCURRENCY) await Promise.all(stale.slice(i, i + CONCURRENCY).map((m) => this.load(m)));
     })();
     const solUsd = await this.chain.get().reader.solUsd().catch(() => null);
-    return this.lite().map((r) => {
+    return this.lite(userId).map((r) => {
       const c = this.cache.get(r.mint);
       if (!c || c.error !== null) return { ...r, venue: null, marketCapLamports: null, mcUsd: null, graduationPct: null, updatedAt: c?.at ?? null, error: c?.error ?? null };
       return { ...r, venue: c.venue, marketCapLamports: c.marketCapLamports, mcUsd: solUsd ? (Number(c.marketCapLamports) / 1e9) * solUsd.usd : null, graduationPct: c.graduationPct, updatedAt: c.at, error: null };
@@ -88,25 +89,24 @@ export class Tracker {
   }
 
   /** Añade un token: tiene que existir y ser de Pump.fun (se comprueba leyéndolo). */
-  async add(mint: string) {
+  async add(userId: string, mint: string) {
     const db = this.db();
-    if (db.prepare("SELECT 1 FROM tracked WHERE mint = ?").get(mint)) return { added: false };
-    const n = (db.prepare("SELECT COUNT(*) AS n FROM tracked").get() as { n: number }).n;
+    if (db.prepare("SELECT 1 FROM tracked WHERE user_id = ? AND mint = ?").get(userId, mint)) return { added: false };
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM tracked WHERE user_id = ?").get(userId) as { n: number }).n;
     if (n >= TRACKER_MAX) throw Object.assign(new Error(`El tracker admite como mucho ${TRACKER_MAX} tokens.`), { statusCode: 409 });
     this.cache.delete(mint);
     await this.load(mint);
     const c = this.cache.get(mint);
     if (c?.error) throw Object.assign(new Error(c.error), { statusCode: 404 });
-    db.prepare("INSERT INTO tracked(mint, added_at) VALUES(?, ?)").run(mint, Date.now());
-    logActivity(db, "tracker.add", `Token añadido al tracker · ${mint}`);
+    db.prepare("INSERT OR IGNORE INTO tracked(user_id, mint, added_at) VALUES(?, ?, ?)").run(userId, mint, Date.now());
+    logActivity(db, userId, "tracker.add", `Token añadido al tracker · ${mint}`);
     return { added: true };
   }
 
-  remove(mint: string) {
+  remove(userId: string, mint: string) {
     const db = this.db();
-    const r = db.prepare("DELETE FROM tracked WHERE mint = ?").run(mint);
-    this.cache.delete(mint);
-    if (r.changes) logActivity(db, "tracker.remove", `Token quitado del tracker · ${mint}`);
+    const r = db.prepare("DELETE FROM tracked WHERE user_id = ? AND mint = ?").run(userId, mint);
+    if (r.changes) logActivity(db, userId, "tracker.remove", `Token quitado del tracker · ${mint}`);
     return { removed: r.changes > 0 };
   }
 }

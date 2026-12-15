@@ -6,13 +6,14 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 import sodium from "libsodium-wrappers-sumo";
 import type { DB } from "./db";
 import { b58decode, b58encode } from "./base58";
+import { assertActive } from "./active";
 
 export const KDF = { alg: "argon2id13", opslimit: 3, memlimit: 64 * 1024 * 1024 } as const;
 const VAULT_VERSION = 2;
 
 export class VaultError extends Error {
   constructor(
-    public code: "NOT_INITIALIZED" | "LOCKED" | "NO_KEY" | "BAD_MASTER_KEY" | "LEGACY_VAULT" | "INCONSISTENT",
+    public code: "NOT_INITIALIZED" | "LOCKED" | "NO_KEY" | "BAD_MASTER_KEY" | "LEGACY_VAULT" | "INCONSISTENT" | "ACCOUNT_DISABLED",
     message: string,
     public retryInSec = 0,
   ) {
@@ -210,27 +211,35 @@ export class Vault {
     return out;
   }
 
-  /** Genera la clave de un mint nuevo y la sella en la bóveda antes de usarla (REQ-LAUNCH-006). */
-  async createMintKey() {
+  /** Genera la clave de un mint nuevo para `userId` y la sella en la bóveda antes de usarla (REQ-LAUNCH-006). */
+  async createMintKey(userId: string) {
     const { address, sk } = await this.generateKey();
     const id = randomUUID();
-    this.db.prepare("INSERT INTO mint_key(id, address, encrypted_key, created_at) VALUES(?, ?, ?, ?)").run(id, address, seal(this.requireDek(), `mint:${id}`, sk), Date.now());
+    this.db.prepare("INSERT INTO mint_key(id, address, encrypted_key, created_at, user_id) VALUES(?, ?, ?, ?, ?)").run(id, address, seal(this.requireDek(), `mint:${id}`, sk), Date.now(), userId);
     sk.fill(0);
     return address;
   }
 
-  /** REQ-LAUNCH-006: sella una clave de mint vanity (64 bytes: semilla + pública, comprobada). Limpia `sk`. */
-  async importMintKey(sk: Buffer) {
+  /**
+   * REQ-LAUNCH-006: sella una clave de mint vanity de `userId` (64 bytes: semilla + pública, comprobada). Limpia `sk`.
+   * Si esa dirección ya es de otra cuenta (mint o wallet), se rechaza sin decir de quién.
+   */
+  async importMintKey(userId: string, sk: Buffer) {
     await sodiumReady();
     try {
       if (sk.length !== 64) throw Object.assign(new Error("La clave del mint debe tener 64 bytes."), { statusCode: 400 });
       const kp = sodium.crypto_sign_seed_keypair(sk.subarray(0, 32));
       if (!Buffer.from(kp.publicKey).equals(sk.subarray(32))) throw Object.assign(new Error("La clave pública no corresponde a la privada."), { statusCode: 400 });
       const address = b58encode(kp.publicKey);
-      const have = this.db.prepare("SELECT 1 FROM mint_key WHERE address = ?").get(address);
+      // owner: unicidad global de la dirección; solo se reutiliza la fila si es del mismo usuario
+      const have = this.db.prepare("SELECT user_id FROM mint_key WHERE address = ? UNION ALL SELECT user_id FROM wallet WHERE address = ?").get(address, address) as { user_id: string } | undefined;
+      if (have && have.user_id !== userId) {
+        kp.privateKey.fill(0);
+        throw Object.assign(new Error("Esa clave ya está en uso."), { statusCode: 409, code: "KEY_IN_USE" });
+      }
       if (!have) {
         const id = randomUUID();
-        this.db.prepare("INSERT INTO mint_key(id, address, encrypted_key, created_at) VALUES(?, ?, ?, ?)").run(id, address, seal(this.requireDek(), `mint:${id}`, Buffer.from(kp.privateKey)), Date.now());
+        this.db.prepare("INSERT INTO mint_key(id, address, encrypted_key, created_at, user_id) VALUES(?, ?, ?, ?, ?)").run(id, address, seal(this.requireDek(), `mint:${id}`, Buffer.from(kp.privateKey)), Date.now(), userId);
       }
       kp.privateKey.fill(0);
       return address;
@@ -240,14 +249,16 @@ export class Vault {
   }
 
   /**
-   * Firma los bytes de un mensaje de transacción con la clave de `address` (wallet propia o mint).
-   * Solo lo llama el tx-sender; ninguna ruta de la API firma bytes arbitrarios.
+   * Firma los bytes de un mensaje de transacción con la clave de `address` (wallet o mint) de `owner`.
+   * Solo lo llama el tx-sender; ninguna ruta de la API firma bytes arbitrarios. Multiusuario: una clave de otra
+   * cuenta se trata igual que una que no existe (NO_KEY, sin decir de quién es).
    */
-  signMessage(address: string, message: Uint8Array): Uint8Array {
+  signMessage(owner: string, address: string, message: Uint8Array): Uint8Array {
     const dek = this.requireDek();
-    const w = this.db.prepare("SELECT id, encrypted_key FROM wallet WHERE address = ?").get(address) as { id: string; encrypted_key: Buffer } | undefined;
-    const m = w ? undefined : (this.db.prepare("SELECT id, encrypted_key FROM mint_key WHERE address = ?").get(address) as { id: string; encrypted_key: Buffer } | undefined);
-    if (!w && !m) throw new VaultError("NO_KEY", `No hay clave para ${address.slice(0, 4)}…${address.slice(-4)} en la bóveda.`);
+    assertActive(this.db, owner);
+    const w = this.db.prepare("SELECT id, encrypted_key FROM wallet WHERE address = ? AND user_id = ?").get(address, owner) as { id: string; encrypted_key: Buffer } | undefined;
+    const m = w ? undefined : (this.db.prepare("SELECT id, encrypted_key FROM mint_key WHERE address = ? AND user_id = ?").get(address, owner) as { id: string; encrypted_key: Buffer } | undefined);
+    if (!owner || (!w && !m)) throw new VaultError("NO_KEY", `No hay clave para ${address.slice(0, 4)}…${address.slice(-4)} en la bóveda.`);
     const sk = open(dek, w ? `wallet:${w.id}` : `mint:${m!.id}`, (w ?? m)!.encrypted_key);
     try {
       return sodium.crypto_sign_detached(message, sk);

@@ -4,7 +4,7 @@
 import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DB } from "./db";
-import { logActivity } from "./db";
+import { audit } from "./db";
 
 export const KEEP = 7;
 const DAY = 86_400_000;
@@ -55,7 +55,7 @@ export class Backups {
     await this.db().backup(join(this.dir, name));
     for (const old of this.list().slice(KEEP)) rmSync(join(this.dir, old.name), { force: true });
     const made = this.list().find((b) => b.name === name) ?? null;
-    logActivity(this.db(), "vault.backup.auto", `Copia automática ${name} (${made ? Math.round(made.bytes / 1024) : 0} KB); se conservan las últimas ${KEEP}`);
+    audit(this.db(), null, "vault.backup.auto", `Copia automática ${name} (${made ? Math.round(made.bytes / 1024) : 0} KB); se conservan las últimas ${KEEP}`);
     this.log(`Copia automática ${name}`);
     return made;
   }

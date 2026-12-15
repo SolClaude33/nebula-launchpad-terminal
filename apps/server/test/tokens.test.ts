@@ -86,7 +86,7 @@ describe.each(backends)("Enviar y quemar tokens · %s", (backend) => {
     const own = await tokens(dev.address);
     // con un RPC real, leer el símbolo tarda: las dos peticiones están a la vez dentro de execute
     const realSymbol = ctx.tokenOps.symbolOf.bind(ctx.tokenOps);
-    ctx.tokenOps.symbolOf = async (m: string) => (await new Promise((r) => setTimeout(r, 200)), realSymbol(m));
+    ctx.tokenOps.symbolOf = async (u: string, m: string) => (await new Promise((r) => setTimeout(r, 200)), realSymbol(u, m));
     const body = { id: randomUUID(), mint, walletIds: [dev.id], tokensEach: "1000000", confirmSymbol: "BURN" };
     const [a, b] = await Promise.all([call("POST", "/api/tokens/burn", body), call("POST", "/api/tokens/burn", body)]);
     ctx.tokenOps.symbolOf = realSymbol;
@@ -127,10 +127,10 @@ describe.each(backends)("Enviar y quemar tokens · %s", (backend) => {
     const t = await chain.adapter.buildTokenTransferTx({ mint: m9.toBase58(), from: dev.address, to: holder.address, tokens: 2_000_000_000n });
     const ixs = (t.payload as { instructions: { data: Buffer }[] }).instructions;
     expect(ixs.at(-1)!.data[9]).toBe(9);
-    expect((await chain.sender.send(t, { idempotencyKey: `t9-${randomUUID()}` })).status).toBe("confirmed");
+    expect((await chain.sender.send(t, { idempotencyKey: `t9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
     expect(await chain.reader.tokenBalance(m9.toBase58(), holder.address)).toBe(2_000_000_000n);
     const b = await chain.adapter.buildBurnTx({ mint: m9.toBase58(), owner: dev.address, tokens: 1_000_000_000n });
-    expect((await chain.sender.send(b, { idempotencyKey: `b9-${randomUUID()}` })).status).toBe("confirmed");
+    expect((await chain.sender.send(b, { idempotencyKey: `b9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
     expect(await chain.reader.tokenBalance(m9.toBase58(), dev.address)).toBe(2_000_000_000n);
   }, 120_000);
 });

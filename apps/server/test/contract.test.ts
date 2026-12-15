@@ -7,7 +7,7 @@ import { Vault, sodiumReady } from "../src/signer";
 import { createChain, type Chain } from "../src/chain";
 import { slipUp } from "../src/chain/pumpfun";
 import { solToLamports, type PreparedTx } from "../src/chain/types";
-import { PW, TEST_MASTER_KEY, tmpDir } from "./helpers";
+import { PW, TEST_MASTER_KEY, tmpDir, OWNER, ownerDb } from "./helpers";
 
 const show = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -23,17 +23,17 @@ describe.each(backends)("Contrato del adaptador · %s", (backend) => {
   async function wallet(label: string, sol: number) {
     const { address, sk } = await vault.generateKey();
     const id = randomUUID();
-    db.prepare("INSERT INTO wallet(id, label, address, kind, encrypted_key, created_at) VALUES(?, ?, ?, 'wallet', ?, ?)").run(id, label, address, vault.sealKey(id, sk), Date.now());
+    db.prepare("INSERT INTO wallet(id, label, address, kind, encrypted_key, created_at, user_id) VALUES(?, ?, ?, 'wallet', ?, ?, ?)").run(id, label, address, vault.sealKey(id, sk), Date.now(), OWNER);
     if (sol > 0) await chain.reader.airdrop!(address, solToLamports(sol));
     addr[label] = address;
     return address;
   }
   const bal = async (a: string) => (await chain.reader.balances([a])).get(a)!;
-  const send = (tx: PreparedTx, k = key(), simulateOnly = false) => chain.sender.send(tx, { idempotencyKey: k, simulateOnly });
+  const send = (tx: PreparedTx, k = key(), simulateOnly = false) => chain.sender.send(tx, { idempotencyKey: k, owner: OWNER, simulateOnly });
 
   beforeAll(async () => {
     await sodiumReady();
-    db = openDb(tmpDir());
+    db = ownerDb(tmpDir());
     vault = new Vault(() => db);
     await vault.openWithMasterKey(TEST_MASTER_KEY);
     chain = createChain({
@@ -41,7 +41,7 @@ describe.each(backends)("Contrato del adaptador · %s", (backend) => {
       mode: backend === "mock" ? "mock" : "rpc",
       endpoints: [{ http: "http://127.0.0.1:8899", ws: "ws://127.0.0.1:8900" }],
       db: () => db,
-      sign: (a, m) => vault.signMessage(a, m),
+      sign: (o, a, m) => vault.signMessage(o, a, m),
       priorityMicroLamports: () => 10_000,
     });
     await wallet("dev", 3);
@@ -61,7 +61,7 @@ describe.each(backends)("Contrato del adaptador · %s", (backend) => {
   });
 
   it("REQ-LAUNCH-017 · dry-run: simular no cambia saldos", async () => {
-    mint = await vault.createMintKey();
+    mint = await vault.createMintKey(OWNER);
     const tx = await chain.adapter.buildCreateTx({ name: "Kepler Test", symbol: "KTEST", uri: "https://example.invalid/m.json", creator: addr.dev, mint, devBuyLamports: solToLamports(0.5), slippagePct: 15, mayhem: false });
     const before = await bal(addr.dev);
     const r = await send(tx, key(), true);

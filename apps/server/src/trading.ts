@@ -5,7 +5,9 @@
 // "Escalonado" = una wallet tras otra con un retardo FIJO (sin aleatoriedad: §2.3 de la spec).
 import { z } from "zod";
 import type { DB } from "./db";
-import { kvGet, kvSet, logActivity } from "./db";
+import { logActivity } from "./db";
+import { notFound } from "./owner";
+import { addPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -13,6 +15,8 @@ import type { Live } from "./live";
 import { txFee } from "./chain/fees";
 
 export const STAGGER_MS = 800;
+/** Órdenes manuales (ticket, Instant Trade) en marcha a la vez por usuario; las de automatizaciones y lanzamientos no cuentan. */
+export const MAX_RUNNING_MANUAL = 3;
 const PARALLEL = 6;
 /** margen que el MAX deja en cada wallet además de fees y rent (REQ-COST-002) */
 const MAX_BUFFER = 1_000_000n;
@@ -61,12 +65,13 @@ export class Trading {
     private log: (m: string) => void,
   ) {}
 
-  private walletsOf(ids: string[]) {
-    const get = this.db().prepare("SELECT id, label, address FROM wallet WHERE id = ? AND archived = 0 AND kind = 'wallet'");
+  private walletsOf(userId: string, ids: string[]) {
+    const get = this.db().prepare("SELECT id, label, address FROM wallet WHERE id = ? AND user_id = ? AND archived = 0 AND kind = 'wallet'");
     const out: W[] = [];
     for (const id of [...new Set(ids)]) {
-      const w = get.get(id) as W | undefined;
-      if (!w) throw Object.assign(new Error("Una de las wallets no existe o está archivada."), { statusCode: 400 });
+      const w = get.get(id, userId) as W | undefined;
+      // ajena, inexistente o archivada: el mismo 404
+      if (!w) throw notFound("Una de las wallets no existe o está archivada.");
       out.push(w);
     }
     return out;
@@ -77,9 +82,9 @@ export class Trading {
   }
 
   /** REQ-COST-001/002: vista previa por wallet con el desglose de costes y el MAX que reserva fees y rent. */
-  async quote(input: z.infer<typeof QuoteInput>) {
+  async quote(userId: string, input: z.infer<typeof QuoteInput>) {
     const chain = this.chain.get();
-    const wallets = this.walletsOf(input.walletIds);
+    const wallets = this.walletsOf(userId, input.walletIds);
     const info = await chain.adapter.tokenInfo(input.mint);
     const addrs = wallets.map((w) => w.address);
     const tradable = info.venue !== "migrating";
@@ -100,7 +105,7 @@ export class Trading {
         const bal = sol.get(w.address) ?? 0n;
         if (bal < PROBE_LAMPORTS * 3n) continue;
         const probe = await chain.adapter.buildBuyTx({ mint: input.mint, user: w.address, lamports: PROBE_LAMPORTS, slippagePct: input.slippagePct }).catch(() => null);
-        const sim = probe ? await chain.sender.send(probe, { idempotencyKey: `trade-quote:${Date.now()}:${w.id}`, simulateOnly: true, watch: w.address }) : null;
+        const sim = probe ? await chain.sender.send(probe, { idempotencyKey: `trade-quote:${Date.now()}:${w.id}`, owner: userId, simulateOnly: true, watch: w.address }) : null;
         if (sim?.status === "simulated" && sim.postLamports !== undefined) measured.set(w.address, bal - sim.postLamports - PROBE_LAMPORTS + WSOL_RENT);
       }
     }
@@ -163,59 +168,80 @@ export class Trading {
     };
   }
 
-  view(id: string) {
-    const o = this.db().prepare("SELECT * FROM trade_order WHERE id = ?").get(id) as { id: string; mint: string; side: string; status: string; config: string; created_at: number; updated_at: number } | undefined;
-    if (!o) throw Object.assign(new Error("Orden no encontrada"), { statusCode: 404 });
+  /** La orden del usuario, o 404 (igual si no existe que si es de otra cuenta). */
+  view(userId: string, id: string) {
+    if (!this.db().prepare("SELECT 1 FROM trade_order WHERE id = ? AND user_id = ?").get(id, userId)) throw notFound("Orden no encontrada.");
+    return this.show(id);
+  }
+
+  /** Vista por id sin comprobar el dueño: solo para el motor (automatizaciones y ventas programadas, con ids propios). */
+  show(id: string) {
+    // owner: uso interno; las rutas pasan por view(userId, id)
+    const o = this.db().prepare("SELECT * FROM trade_order WHERE id = ?").get(id) as { id: string; user_id: string; mint: string; side: string; status: string; config: string; created_at: number; updated_at: number } | undefined;
+    if (!o) throw notFound("Orden no encontrada.");
     const items = this.db()
-      .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, w.address, i.status, i.amount, i.result, i.signature, i.reason, MAX(i.attempts - 1, 0) AS retries FROM trade_order_item i LEFT JOIN wallet w ON w.id = i.wallet_id WHERE i.order_id = ? ORDER BY i.ord")
-      .all(id) as { ord: number; walletId: string; label: string; address: string; status: ItemStatus; amount: string | null; result: string | null; signature: string | null; reason: string | null; retries: number }[];
+      .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, w.address, i.status, i.amount, i.result, i.signature, i.reason, MAX(i.attempts - 1, 0) AS retries FROM trade_order_item i LEFT JOIN wallet w ON w.id = i.wallet_id AND w.user_id = ? WHERE i.order_id = ? ORDER BY i.ord")
+      .all(o.user_id, id) as { ord: number; walletId: string; label: string; address: string; status: ItemStatus; amount: string | null; result: string | null; signature: string | null; reason: string | null; retries: number }[];
     const cfg = JSON.parse(o.config) as InternalOrder;
     return { id: o.id, mint: o.mint, side: o.side, status: o.status, mode: cfg.mode, source: cfg.source, slippagePct: cfg.slippagePct, lamportsEach: cfg.lamportsEach ?? null, pct: cfg.pct ?? null, tokensEach: cfg.tokensEach ?? null, taskId: cfg.taskId ?? null, items, createdAt: o.created_at, updatedAt: o.updated_at };
   }
 
   /** Crea y lanza la orden. Repetir con el mismo id devuelve la misma orden (doble clic). */
-  async create(input: OrderInput | InternalOrder) {
+  async create(userId: string, input: OrderInput | InternalOrder) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const existing = this.db().prepare("SELECT id FROM trade_order WHERE id = ?").get(input.id);
-    if (existing) return this.view(input.id);
+    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su orden)
+    // owner: comprobación del dueño del id
+    const existing = this.db().prepare("SELECT user_id FROM trade_order WHERE id = ?").get(input.id) as { user_id: string } | undefined;
+    if (existing) {
+      if (existing.user_id !== userId) throw notFound("Orden no encontrada.");
+      return this.show(input.id);
+    }
     if (input.side === "buy" && !(BigInt(input.lamportsEach ?? "0") > 0n)) throw Object.assign(new Error("Indica el SOL por wallet."), { statusCode: 400 });
     if (input.side === "sell" && !input.pct && !("tokensEach" in input && input.tokensEach && BigInt(input.tokensEach) > 0n)) throw Object.assign(new Error("Indica el porcentaje a vender."), { statusCode: 400 });
-    const wallets = this.walletsOf(input.walletIds);
+    const wallets = this.walletsOf(userId, input.walletIds);
+    if (input.source === "ticket" || input.source === "instant") {
+      const running = (this.db().prepare("SELECT COUNT(*) AS n FROM trade_order WHERE user_id = ? AND status = 'RUNNING' AND json_extract(config, '$.source') IN ('ticket','instant')").get(userId) as { n: number }).n;
+      if (running >= MAX_RUNNING_MANUAL) throw Object.assign(new Error(`Tienes ${running} órdenes en marcha: espera a que termine alguna (máximo ${MAX_RUNNING_MANUAL} a la vez).`), { statusCode: 429, code: "LIMIT" });
+    }
     const info = await this.chain.get().adapter.tokenInfo(input.mint);
     if (info.venue === "migrating") throw Object.assign(new Error("La curva está completa y la migración a PumpSwap aún no ha ocurrido. Espera a que exista el pool."), { statusCode: 409, code: "MIGRATING" });
     const db = this.db();
     const now = Date.now();
     db.transaction(() => {
       // INSERT OR IGNORE: dos peticiones simultáneas con el mismo id crean una sola orden
-      const r = db.prepare("INSERT OR IGNORE INTO trade_order(id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'RUNNING', ?, ?, ?)").run(input.id, input.mint, input.side, JSON.stringify(input), now, now);
+      const r = db.prepare("INSERT OR IGNORE INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES(?, ?, ?, 'RUNNING', ?, ?, ?, ?)").run(input.id, input.mint, input.side, JSON.stringify(input), now, now, userId);
       if (!r.changes) return;
       const ins = db.prepare("INSERT INTO trade_order_item(order_id, ord, wallet_id, status, amount) VALUES(?, ?, ?, 'PENDING', ?)");
       wallets.forEach((w, i) => ins.run(input.id, i, w.id, input.side === "buy" ? input.lamportsEach! : null));
     })();
+    // dos peticiones a la vez con el mismo id y distinto dueño: solo una crea la orden; la otra no la ve
+    // owner: comprobación del dueño tras el INSERT OR IGNORE
+    if ((db.prepare("SELECT user_id FROM trade_order WHERE id = ?").get(input.id) as { user_id: string }).user_id !== userId) throw notFound("Orden no encontrada.");
     const sellDesc = "tokensEach" in input && input.tokensEach ? `${input.tokensEach} unidades por wallet` : `${input.pct} %`;
     const via = input.source === "launch" ? `venta programada${"label" in input && input.label ? ` de ${input.label}` : ""}` : input.source === "instant" ? "Instant Trade" : input.source === "auto" ? `automatización${"label" in input && input.label ? ` «${input.label}»` : ""}` : "ticket";
-    logActivity(db, `trade.${input.side}`, `${input.side === "buy" ? "Compra" : "Venta"} (${via}, ${input.mode === "parallel" ? "en paralelo" : "escalonada"}) en ${wallets.length} wallets · ${input.side === "buy" ? `${Number(input.lamportsEach) / 1e9} SOL por wallet` : sellDesc} · mint ${input.mint}`);
+    logActivity(db, userId, `trade.${input.side}`, `${input.side === "buy" ? "Compra" : "Venta"} (${via}, ${input.mode === "parallel" ? "en paralelo" : "escalonada"}) en ${wallets.length} wallets · ${input.side === "buy" ? `${Number(input.lamportsEach) / 1e9} SOL por wallet` : sellDesc} · mint ${input.mint}`);
     void this.run(input.id);
-    return this.view(input.id);
+    return this.show(input.id);
   }
 
-  async resume(id: string, internal = false) {
+  async resume(userId: string, id: string, internal = false) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const v = this.view(id);
+    const v = this.view(userId, id);
     if (v.taskId && !internal) throw Object.assign(new Error("Esta orden pertenece a una automatización: se reanuda desde la tarea."), { statusCode: 409 });
     if (v.status !== "PAUSED") return v;
-    this.db().prepare("UPDATE trade_order SET status = 'RUNNING', updated_at = ? WHERE id = ?").run(Date.now(), id);
+    this.db().prepare("UPDATE trade_order SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     void this.run(id);
-    return this.view(id);
+    return this.show(id);
   }
 
   async waitIdle(id: string, timeoutMs = 120_000) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
-    return this.view(id);
+    return this.show(id);
   }
 
   private status(id: string) {
+    // owner: estado interno del motor, por id
     return (this.db().prepare("SELECT status FROM trade_order WHERE id = ?").get(id) as { status: string } | undefined)?.status;
   }
 
@@ -223,13 +249,14 @@ export class Trading {
     if (this.running.has(id)) return;
     this.running.add(id);
     try {
-      const o = this.db().prepare("SELECT mint, config FROM trade_order WHERE id = ?").get(id) as { mint: string; config: string };
+      // owner: el motor lee la orden por id y usa su dueño para todo lo demás
+      const o = this.db().prepare("SELECT mint, config, user_id FROM trade_order WHERE id = ?").get(id) as { mint: string; config: string; user_id: string };
       const cfg = JSON.parse(o.config) as InternalOrder;
       const items = this.db().prepare("SELECT ord, wallet_id, amount FROM trade_order_item WHERE order_id = ? AND status = 'PENDING' ORDER BY ord").all(id) as { ord: number; wallet_id: string; amount: string | null }[];
       let pause: string | null = null;
       const one = async (it: (typeof items)[number]) => {
         if (pause || this.status(id) !== "RUNNING") return;
-        const r = await this.item(id, o.mint, cfg, it);
+        const r = await this.item(o.user_id, id, o.mint, cfg, it);
         if (r) pause ??= r;
       };
       if (cfg.mode === "staggered") {
@@ -247,20 +274,22 @@ export class Trading {
       this.pause(id);
     } finally {
       this.running.delete(id);
+      // owner: lectura interna por id
       const mint = (this.db().prepare("SELECT mint FROM trade_order WHERE id = ?").get(id) as { mint: string } | undefined)?.mint;
       if (mint) void this.live.refresh(mint).catch(() => {});
     }
   }
 
   /** Ejecuta una wallet. Devuelve un motivo si la orden debe pausarse. */
-  private async item(id: string, mint: string, cfg: InternalOrder, it: { ord: number; wallet_id: string; amount: string | null }): Promise<string | null> {
+  private async item(owner: string, id: string, mint: string, cfg: InternalOrder, it: { ord: number; wallet_id: string; amount: string | null }): Promise<string | null> {
     const chain = this.chain.get();
     const upd = this.db().prepare("UPDATE trade_order_item SET status = ?, amount = COALESCE(?, amount), result = ?, signature = ?, reason = ? WHERE order_id = ? AND ord = ?");
-    const w = this.db().prepare("SELECT address FROM wallet WHERE id = ?").get(it.wallet_id) as { address: string } | undefined;
+    const w = this.db().prepare("SELECT address FROM wallet WHERE id = ? AND user_id = ?").get(it.wallet_id, owner) as { address: string } | undefined;
     if (!w) return void upd.run("SKIPPED", null, null, null, "La wallet ya no existe.", id, it.ord), null;
     const key = `trade:${id}:${it.wallet_id}`;
     // REQ-AUTO-007: cada paso por la wallet cuenta; los reintentos son los pasos tras el primero
     this.db().prepare("UPDATE trade_order_item SET attempts = attempts + 1 WHERE order_id = ? AND ord = ?").run(id, it.ord);
+    // owner: clave derivada del id de la orden (del dueño)
     const sent = this.db().prepare("SELECT status FROM tx WHERE idempotency_key = ?").get(key) as { status: string } | undefined;
     try {
       const [sol, tok] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);
@@ -291,7 +320,7 @@ export class Trading {
         if ((e as { code?: string }).code === "MIGRATING") return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
         throw e;
       }
-      const res = await chain.sender.send(tx, { idempotencyKey: key });
+      const res = await chain.sender.send(tx, { idempotencyKey: key, owner });
       if (res.status === "confirmed") {
         // Resultado real leído de la cadena: tokens recibidos (compra) o SOL neto recibido (venta)
         const [sol2, tok2] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);
@@ -318,27 +347,35 @@ export class Trading {
     }
   }
 
+  /** Dueño de la orden (para la actividad y la lista de pausadas). */
+  private ownerOf(id: string) {
+    // owner: búsqueda del dueño por id
+    return (this.db().prepare("SELECT user_id FROM trade_order WHERE id = ?").get(id) as { user_id: string }).user_id;
+  }
+
   private finish(id: string) {
     const rows = this.db().prepare("SELECT status FROM trade_order_item WHERE order_id = ?").all(id) as { status: ItemStatus }[];
     const ok = rows.filter((r) => r.status === "OK").length;
     const failed = rows.filter((r) => r.status === "FAILED").length;
     const skipped = rows.filter((r) => r.status === "SKIPPED").length;
     const status = ok === rows.length ? "COMPLETED" : ok === 0 ? "FAILED" : "PARTIAL";
+    // owner: transición interna del motor, por id
     this.db().prepare("UPDATE trade_order SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id);
-    logActivity(this.db(), "trade.done", `Orden ${id.slice(0, 8)}: ${ok} entraron, ${failed} fallaron, ${skipped} omitidas`);
+    logActivity(this.db(), this.ownerOf(id), "trade.done", `Orden ${id.slice(0, 8)}: ${ok} entraron, ${failed} fallaron, ${skipped} omitidas`);
   }
 
   private pause(id: string) {
+    // owner: transición interna del motor, por id
     const r = this.db().prepare("UPDATE trade_order SET status = 'PAUSED', updated_at = ? WHERE id = ? AND status = 'RUNNING'").run(Date.now(), id);
     if (!r.changes) return;
-    const v = this.view(id);
+    const v = this.show(id);
     if (v.taskId) return; // la pausa la gestiona su automatización
-    const list = JSON.parse(kvGet(this.db(), "paused") ?? "[]") as { id: string; kind: string; label: string }[];
-    if (!list.some((p) => p.id === id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id, kind: "orden", label: `${v.side === "buy" ? "Compra" : "Venta"} en ${v.items.length} wallets` }]));
+    addPaused(this.db(), this.ownerOf(id), { id, kind: "orden", label: `${v.side === "buy" ? "Compra" : "Venta"} en ${v.items.length} wallets` });
   }
 
   /** La automatización pausa o para su orden: no se envía nada más (lo ya emitido termina). */
   halt(id: string) {
+    // owner: la llama la automatización dueña de la orden
     this.db().prepare("UPDATE trade_order SET status = 'PAUSED', updated_at = ? WHERE id = ? AND status = 'RUNNING'").run(Date.now(), id);
   }
 
@@ -349,6 +386,7 @@ export class Trading {
     const db = this.db();
     const items = db.prepare("SELECT ord, wallet_id FROM trade_order_item WHERE order_id = ? AND status = 'PENDING'").all(id) as { ord: number; wallet_id: string }[];
     for (const it of items) {
+      // owner: clave derivada del id de la orden
       const sent = db.prepare("SELECT status FROM tx WHERE idempotency_key = ?").get(`trade:${id}:${it.wallet_id}`) as { status: string } | undefined;
       // un envío ya emitido (SENT) se queda pendiente: la conciliación con la cadena dirá si entró
       if (sent?.status === "CONFIRMED") db.prepare("UPDATE trade_order_item SET status = 'OK', reason = NULL WHERE order_id = ? AND ord = ?").run(id, it.ord);
@@ -358,8 +396,12 @@ export class Trading {
   }
 
   /** Al bloquear o reiniciar: lo RUNNING pasa a PAUSED y solo se reanuda con confirmación (REQ-AUTO-008). */
-  pauseAllRunning() {
-    const ids = this.db().prepare("SELECT id FROM trade_order WHERE status = 'RUNNING'").all() as { id: string }[];
+  /** Todo lo RUNNING pasa a pausa; con `userId`, solo lo de esa cuenta (al desactivarla). */
+  pauseAllRunning(userId?: string) {
+    // owner: recorrido global (reinicio); cada pausa va a la lista de su dueño
+    const ids = (userId
+      ? this.db().prepare("SELECT id FROM trade_order WHERE status = 'RUNNING' AND user_id = ?").all(userId)
+      : this.db().prepare("SELECT id FROM trade_order WHERE status = 'RUNNING'").all()) as { id: string }[]; // owner: recorrido global (reinicio o bloqueo)
     for (const { id } of ids) this.pause(id);
     return ids.length;
   }

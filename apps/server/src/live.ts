@@ -62,9 +62,16 @@ type Watcher = {
   info: Swr<TokenInfo>;
   solUsd: Swr<{ usd: number; publishedAt: number } | null>;
   holders: { at: number; v: Awaited<ReturnType<Chain["reader"]["holders"]>> } | null;
-  holdersView: Swr<unknown>;
-  position: Swr<unknown>;
+  /** Por usuario: la marca de «propio» y la posición dependen de sus wallets (los datos de la cadena se comparten). */
+  holdersView: Map<string, Swr<unknown>>;
+  position: Map<string, Swr<unknown>>;
   error: string | null;
+};
+
+const per = (m: Map<string, Swr<unknown>>, userId: string) => {
+  let c = m.get(userId);
+  if (!c) m.set(userId, (c = swr()));
+  return c;
 };
 
 export type TradeRow = { seq: number; signature: string; venue: "curve" | "pumpswap"; side: "buy" | "sell"; lamports: string; tokens: string; user: string; ts: number; mc: string };
@@ -80,8 +87,8 @@ export class Live {
     private log: (m: string) => void,
   ) {}
 
-  private wallets() {
-    return this.db().prepare("SELECT id, label, address, role, kind FROM wallet WHERE archived = 0").all() as { id: string; label: string; address: string; role: string | null; kind: string }[];
+  private wallets(userId: string) {
+    return this.db().prepare("SELECT id, label, address, role, kind FROM wallet WHERE user_id = ? AND archived = 0").all(userId) as { id: string; label: string; address: string; role: string | null; kind: string }[];
   }
 
   /** Arranca (o mantiene vivo) el vigilante del mint. Si la cadena se recreó, lo rehace. */
@@ -95,7 +102,7 @@ export class Live {
     if (!w) {
       const timer = setInterval(() => void this.tick(mint), POLL_MS);
       timer.unref?.();
-      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, info: swr(), solUsd: swr(), holders: null, holdersView: swr(), position: swr(), error: null };
+      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, info: swr(), solUsd: swr(), holders: null, holdersView: new Map(), position: new Map(), error: null };
       this.watchers.set(mint, w);
       const ww = w;
       if (chain.reader.onLogs) {
@@ -130,8 +137,7 @@ export class Live {
     if (w.info.v === undefined) invalidate(w.info);
     else w.info.at = 0;
     w.holders = null;
-    w.holdersView.at = 0;
-    w.position.at = 0;
+    for (const c of [...w.holdersView.values(), ...w.position.values()]) c.at = 0;
     void this.info(mint, w).catch(() => {});
     void this.tick(mint);
     for (const ms of [500, 1500]) setTimeout(() => void this.tick(mint), ms).unref?.();
@@ -193,6 +199,7 @@ export class Live {
       if (page.length < 100) break;
     }
     // Las firmas propias confirmadas (ticket, Instant Trade, lanzamientos) siempre se indexan
+    // owner: firmas de la cadena de cualquier cuenta; solo alimentan el índice público del mint
     const own = db.prepare("SELECT signature FROM tx WHERE mint = ? AND status = 'CONFIRMED' AND signature IS NOT NULL").all(mint) as { signature: string }[];
     for (const o of own) if (!seen.get(mint, o.signature) && !fresh.includes(o.signature)) fresh.push(o.signature);
     // de la más antigua a la más nueva, para que el orden de inserción siga el de la cadena
@@ -229,7 +236,7 @@ export class Live {
     if (changed && w) {
       w.info.at = 0;
       w.holders = null;
-      w.holdersView.at = 0;
+      for (const c of w.holdersView.values()) c.at = 0;
       void this.info(mint, w).catch(() => {});
     }
   }
@@ -243,7 +250,7 @@ export class Live {
   }
 
   /** Estado del token y trades nuevos desde el cursor `after` (seq). */
-  async snapshot(mint: string, after = 0) {
+  async snapshot(userId: string, mint: string, after = 0) {
     const w = this.watch(mint);
     const info = await this.info(mint, w);
     const db = this.db();
@@ -254,8 +261,8 @@ export class Live {
         : db.prepare("SELECT * FROM (SELECT seq, signature, venue, side, lamports, tokens, user, ts, mc FROM live_trade WHERE mint = ? ORDER BY seq DESC LIMIT 2000) ORDER BY seq").all(mint)
     ) as TradeRow[];
     const stats = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(CAST(lamports AS INTEGER)), 0) AS vol, MIN(ts) AS first FROM live_trade WHERE mint = ?").get(mint) as { n: number; vol: number; first: number | null };
-    const own = new Map(this.wallets().map((x) => [x.address, x]));
-    const launch = db.prepare("SELECT id, config, created_at FROM launch WHERE mint = ? LIMIT 1").get(mint) as { id: string; config: string; created_at: number } | undefined;
+    const own = new Map(this.wallets(userId).map((x) => [x.address, x]));
+    const launch = db.prepare("SELECT id, config, created_at FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId) as { id: string; config: string; created_at: number } | undefined;
     const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
     // Wallets del lanzamiento propio (dev, bundle y snipe): la interfaz las deja seleccionadas para operar ya
     const launchWallets = cfg ? [...new Set([cfg.devWalletId, ...(cfg.bundle ?? []).map((b) => b.walletId), ...(cfg.holders ?? []).map((h) => h.walletId)].filter((x): x is string => !!x))] : [];
@@ -274,15 +281,15 @@ export class Live {
   }
 
   /** REQ-LIVE-001: holders marcando las wallets propias y las cuentas del sistema (curva, pool). */
-  async holders(mint: string) {
+  async holders(userId: string, mint: string) {
     const w = this.watch(mint);
-    return cached(w.holdersView, HOLDERS_VIEW_TTL_MS, () => this.loadHolders(mint, w));
+    return cached(per(w.holdersView, userId), HOLDERS_VIEW_TTL_MS, () => this.loadHolders(userId, mint, w));
   }
 
-  private async loadHolders(mint: string, w: Watcher) {
+  private async loadHolders(userId: string, mint: string, w: Watcher) {
     const info = await this.info(mint, w);
     if (!w.holders || Date.now() - w.holders.at > HOLDERS_TTL_MS) w.holders = { at: Date.now(), v: await w.chain.reader.holders(mint) };
-    const wallets = this.wallets();
+    const wallets = this.wallets(userId);
     const own = new Map(wallets.map((x) => [x.address, x]));
     const sys = new Map(info.systemOwners.map((s) => [s.owner, s.label]));
     const list = new Map(w.holders.v.items.map((h) => [h.owner, h.amount]));
@@ -300,14 +307,14 @@ export class Live {
   }
 
   /** Posición agregada y por wallet: saldo, tokens, coste base medio y P&L con el precio actual. */
-  async position(mint: string) {
+  async position(userId: string, mint: string) {
     const w = this.watch(mint);
-    return cached(w.position, POSITION_TTL_MS, () => this.loadPosition(mint, w));
+    return cached(per(w.position, userId), POSITION_TTL_MS, () => this.loadPosition(userId, mint, w));
   }
 
-  private async loadPosition(mint: string, w: Watcher) {
+  private async loadPosition(userId: string, mint: string, w: Watcher) {
     const info = await this.info(mint, w);
-    const wallets = this.wallets().filter((x) => x.kind === "wallet");
+    const wallets = this.wallets(userId).filter((x) => x.kind === "wallet");
     const addrs = wallets.map((x) => x.address);
     const [tokens, sol] = await Promise.all([w.chain.reader.tokenBalances(mint, addrs), w.chain.reader.balances(addrs)]);
     const unit = 10 ** info.decimals;
@@ -369,7 +376,7 @@ export class Live {
     const w = this.watchers.get(mint);
     if (!w) return;
     // orden propia: la siguiente lectura espera al dato nuevo (saldos, reservas)
-    for (const c of [w.info, w.holdersView, w.position] as Swr<unknown>[]) invalidate(c);
+    for (const c of [w.info, ...w.holdersView.values(), ...w.position.values()] as Swr<unknown>[]) invalidate(c);
     w.holders = null;
     await this.tick(mint);
   }

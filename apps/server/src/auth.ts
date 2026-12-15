@@ -25,7 +25,7 @@ const b64 = (b: Buffer) => b.toString("base64").replace(/=+$/, "");
 
 export class AuthError extends Error {
   constructor(
-    public code: "BAD_CREDENTIALS" | "RETRY_LATER" | "BAD_PASSWORD" | "WEAK_PASSWORD" | "USERNAME_TAKEN" | "BAD_USERNAME" | "NOT_FOUND",
+    public code: "BAD_CREDENTIALS" | "RETRY_LATER" | "BAD_PASSWORD" | "WEAK_PASSWORD" | "USERNAME_TAKEN" | "BAD_USERNAME" | "NOT_FOUND" | "NOT_ALLOWED",
     message: string,
     public retryInSec = 0,
   ) {
@@ -244,6 +244,26 @@ export class Auth {
 
   revokeAll(userId: string) {
     this.db.prepare("DELETE FROM app_session WHERE user_id = ?").run(userId);
+  }
+
+  /**
+   * Desactivar o reactivar una cuenta (el panel de admin). Desactivarla cierra sus sesiones; los motores los pausa
+   * quien llama (`Ctx.setUserDisabled`). Un admin no se desactiva a sí mismo ni deja el sistema sin admins activos.
+   */
+  setDisabled(userId: string, disabled: boolean, actorId: string | null) {
+    const row = this.db.prepare("SELECT * FROM app_user WHERE id = ?").get(userId) as UserRow | undefined;
+    if (!row) throw new AuthError("NOT_FOUND", "La cuenta no existe.");
+    if (disabled && actorId === userId) throw new AuthError("NOT_ALLOWED", "No puedes desactivar tu propia cuenta.");
+    this.db.transaction(() => {
+      if (disabled && row.role === "admin") {
+        const others = this.db.prepare("SELECT COUNT(*) AS n FROM app_user WHERE role = 'admin' AND disabled = 0 AND id <> ?").get(userId) as { n: number };
+        if (others.n === 0) throw new AuthError("NOT_ALLOWED", "Tiene que quedar al menos un admin activo.");
+      }
+      this.db.prepare("UPDATE app_user SET disabled = ?, updated_at = ? WHERE id = ?").run(disabled ? 1 : 0, this.now(), userId);
+      if (disabled) this.revokeAll(userId);
+    })();
+    audit(this.db, actorId, disabled ? "user.disable" : "user.enable", `Cuenta ${row.username} ${disabled ? "desactivada" : "reactivada"}`);
+    return this.user(userId)!;
   }
 
   /**

@@ -22,8 +22,8 @@ import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { Live } from "./live";
 import type { InternalOrder, Trading } from "./trading";
-import { clearPaused, pausedList } from "./tasks";
-import { kvSet } from "./db";
+import { addPaused, clearPaused } from "./tasks";
+import { notFound } from "./owner";
 
 const TICK_MS = 300;
 /** espera tras una ejecución de límite en la que no entró nadie (no se reintenta en bucle) */
@@ -53,7 +53,7 @@ export type AutoState = {
   peakUsd: number | null;
   armed: boolean;
 };
-type Row = { id: string; type: "dca" | "limit" | "trailing"; label: string; status: AutoStatus; config: string; attempt: number; mint: string; state: string; created_at: number; updated_at: number };
+type Row = { id: string; user_id: string; type: "dca" | "limit" | "trailing"; label: string; status: AutoStatus; config: string; attempt: number; mint: string; state: string; created_at: number; updated_at: number };
 type Task = Omit<Row, "config" | "state"> & { config: AutomationConfig; state: AutoState };
 
 const fresh = (): AutoState => ({ startAt: null, endsAt: null, nextAt: null, seq: 0, spent: "0", consecErrors: 0, fired: 0, order: null, waiting: null, lastError: null, endReason: null, mcUsd: null, peakUsd: null, armed: false });
@@ -85,25 +85,35 @@ export class Automations {
   }
 
   // ── lectura ─────────────────────────────────────────────
+  /** Por id, sin comprobar el dueño: solo para el motor (las rutas pasan por `mine`). */
   private load(id: string): Task {
+    // owner: uso interno del motor por id
     const r = this.db().prepare("SELECT * FROM task WHERE id = ?").get(id) as Row | undefined;
-    if (!r) throw bad("Automatización no encontrada", 404);
+    if (!r) throw notFound("Automatización no encontrada.");
     return { ...r, config: JSON.parse(r.config), state: { ...fresh(), ...JSON.parse(r.state || "{}") } };
   }
 
+  /** La tarea del usuario, o 404 (igual si no existe que si es de otra cuenta). */
+  private mine(userId: string, id: string): Task {
+    if (!this.db().prepare("SELECT 1 FROM task WHERE id = ? AND user_id = ?").get(id, userId)) throw notFound("Automatización no encontrada.");
+    return this.load(id);
+  }
+
   private save(id: string, state: AutoState) {
+    // owner: estado interno del motor, por id
     this.db().prepare("UPDATE task SET state = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(state), Date.now(), id);
   }
 
   /** Cambia de estado solo si sigue en `from` (el bloqueo o el operador pueden haberlo cambiado ya). */
   private transition(id: string, from: AutoStatus[], to: AutoStatus) {
+    // owner: transición por id (el llamante ya comprobó el dueño o es el motor)
     const q = `UPDATE task SET status = ?, updated_at = ? WHERE id = ? AND status IN (${from.map(() => "?").join(",")})`;
     return this.db().prepare(q).run(to, Date.now(), id, ...from).changes > 0;
   }
 
-  private devIds(mint: string) {
-    const ids = new Set((this.db().prepare("SELECT id FROM wallet WHERE role = 'dev'").all() as { id: string }[]).map((r) => r.id));
-    const l = this.db().prepare("SELECT config FROM launch WHERE mint = ?").all(mint) as { config: string }[];
+  private devIds(userId: string, mint: string) {
+    const ids = new Set((this.db().prepare("SELECT id FROM wallet WHERE user_id = ? AND role = 'dev'").all(userId) as { id: string }[]).map((r) => r.id));
+    const l = this.db().prepare("SELECT config FROM launch WHERE user_id = ? AND mint = ?").all(userId, mint) as { config: string }[];
     for (const x of l) {
       const d = (JSON.parse(x.config) as { devWalletId?: string }).devWalletId;
       if (d) ids.add(d);
@@ -111,20 +121,24 @@ export class Automations {
     return ids;
   }
 
-  private symbol(mint: string) {
-    const l = this.db().prepare("SELECT config FROM launch WHERE mint = ? LIMIT 1").get(mint) as { config: string } | undefined;
+  private symbol(userId: string, mint: string) {
+    const l = this.db().prepare("SELECT config FROM launch WHERE user_id = ? AND mint = ? LIMIT 1").get(userId, mint) as { config: string } | undefined;
     return l ? (JSON.parse(l.config) as { symbol?: string }).symbol ?? null : null;
   }
 
-  view(id: string) {
-    const t = this.load(id);
-    return this.summary(t);
+  view(userId: string, id: string) {
+    return this.summary(this.mine(userId, id));
+  }
+
+  /** Vista por id para el motor y los tests (sin comprobar el dueño). */
+  show(id: string) {
+    return this.summary(this.load(id));
   }
 
   private summary(t: Task) {
     const c = t.config;
-    const dev = this.devIds(t.mint);
-    const wallets = this.db().prepare(`SELECT id, label, role FROM wallet WHERE id IN (${c.walletIds.map(() => "?").join(",")})`).all(...c.walletIds) as { id: string; label: string; role: string | null }[];
+    const dev = this.devIds(t.user_id, t.mint);
+    const wallets = this.db().prepare(`SELECT id, label, role FROM wallet WHERE user_id = ? AND id IN (${c.walletIds.map(() => "?").join(",")})`).all(t.user_id, ...c.walletIds) as { id: string; label: string; role: string | null }[];
     const plan = c.type === "dca" ? dcaPlan(c, c.walletIds.length) : null;
     // ejecuciones previstas = las hechas + las que faltan con la configuración actual (tras editar en pausa)
     let planned = plan?.executions ?? null;
@@ -146,7 +160,7 @@ export class Automations {
       side: c.side,
       label: t.label,
       mint: t.mint,
-      symbol: this.symbol(t.mint),
+      symbol: this.symbol(t.user_id, t.mint),
       status: t.status,
       generation: t.attempt,
       config: c,
@@ -165,14 +179,14 @@ export class Automations {
     };
   }
 
-  list(mint?: string) {
-    const rows = (mint ? this.db().prepare("SELECT id FROM task WHERE mint = ? ORDER BY created_at DESC").all(mint) : this.db().prepare("SELECT id FROM task ORDER BY created_at DESC").all()) as { id: string }[];
-    return { items: rows.map((r) => this.view(r.id)) };
+  list(userId: string, mint?: string) {
+    const rows = (mint ? this.db().prepare("SELECT id FROM task WHERE user_id = ? AND mint = ? ORDER BY created_at DESC").all(userId, mint) : this.db().prepare("SELECT id FROM task WHERE user_id = ? ORDER BY created_at DESC").all(userId)) as { id: string }[];
+    return { items: rows.map((r) => this.show(r.id)) };
   }
 
   /** REQ-AUTO-007: ejecuciones con su resultado por wallet, de la más nueva a la más antigua, paginadas. */
-  executions(id: string, opts: { before?: number; limit?: number } = {}) {
-    this.load(id);
+  executions(userId: string, id: string, opts: { before?: number; limit?: number } = {}) {
+    this.mine(userId, id);
     const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
     const rows = this.db()
       .prepare(`SELECT rowid AS rid, generation, seq, order_id, target, mc_usd, at FROM task_run WHERE task_id = ? ${opts.before ? "AND rowid < ?" : ""} ORDER BY rowid DESC LIMIT ?`)
@@ -180,9 +194,9 @@ export class Automations {
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
     const items: (AutomationExecution & { cursor: number })[] = page.map((r) => {
-      let order: ReturnType<Trading["view"]> | null = null;
+      let order: ReturnType<Trading["show"]> | null = null;
       try {
-        order = this.trading.view(r.order_id);
+        order = this.trading.show(r.order_id);
       } catch {}
       return {
         cursor: r.rid,
@@ -200,85 +214,88 @@ export class Automations {
   }
 
   // ── validación ──────────────────────────────────────────
-  private validate(c: AutomationConfig) {
-    const wallets = this.db().prepare(`SELECT id, label, role FROM wallet WHERE archived = 0 AND kind = 'wallet' AND id IN (${c.walletIds.map(() => "?").join(",")})`).all(...c.walletIds) as { id: string; label: string }[];
-    if (wallets.length !== new Set(c.walletIds).size) throw bad("Una de las wallets no existe o está archivada.");
-    const dev = this.devIds(c.mint);
+  private validate(userId: string, c: AutomationConfig) {
+    const wallets = this.db().prepare(`SELECT id, label, role FROM wallet WHERE user_id = ? AND archived = 0 AND kind = 'wallet' AND id IN (${c.walletIds.map(() => "?").join(",")})`).all(userId, ...c.walletIds) as { id: string; label: string }[];
+    if (wallets.length !== new Set(c.walletIds).size) throw notFound("Una de las wallets no existe o está archivada.");
+    const dev = this.devIds(userId, c.mint);
     const devs = wallets.filter((w) => dev.has(w.id));
     if (devs.length && !c.includeDev) throw bad(`La wallet dev (${devs.map((d) => d.label).join(", ")}) queda excluida por defecto. Actívala de forma explícita con «Incluir la wallet dev».`);
   }
 
-  private labelFor(c: AutomationConfig) {
-    const sym = this.symbol(c.mint);
+  private labelFor(userId: string, c: AutomationConfig) {
+    const sym = this.symbol(userId, c.mint);
     const side = c.side === "buy" ? "compra" : "venta";
     if (c.type === "trailing") return `Trailing stop ${c.trailPct} % · vende ${c.sellPct} %${sym ? ` · ${sym}` : ""}`;
     return c.type === "dca" ? `DCA de ${side}${sym ? ` · ${sym}` : ""}` : `Límite de ${side} · ${c.targets.length} ${c.targets.length === 1 ? "objetivo" : "objetivos"}${sym ? ` · ${sym}` : ""}`;
   }
 
   // ── ciclo de vida (REQ-AUTO-006) ─────────────────────────
-  create(body: z.infer<typeof CreateAutomationBody>) {
+  create(userId: string, body: z.infer<typeof CreateAutomationBody>) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const exists = this.db().prepare("SELECT id FROM task WHERE id = ?").get(body.id);
-    if (exists) return this.view(body.id);
+    // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su tarea)
+    // owner: comprobación del dueño del id
+    const exists = this.db().prepare("SELECT user_id FROM task WHERE id = ?").get(body.id) as { user_id: string } | undefined;
+    if (exists) return this.view(userId, body.id);
     const c = body.config;
-    this.validate(c);
+    this.validate(userId, c);
     const now = Date.now();
-    const label = body.label || this.labelFor(c);
-    this.db()
-      .prepare("INSERT OR IGNORE INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?)")
-      .run(body.id, c.type, label, JSON.stringify(c), c.mint, JSON.stringify(fresh()), now, now);
-    logActivity(this.db(), "auto.create", `Automatización «${label}» creada (${c.walletIds.length} wallets${c.includeDev ? ", incl. dev" : ""})`);
-    if (body.start) return this.begin(body.id);
-    return this.view(body.id);
+    const label = body.label || this.labelFor(userId, c);
+    const r = this.db()
+      .prepare("INSERT OR IGNORE INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at, user_id) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?, ?)")
+      .run(body.id, c.type, label, JSON.stringify(c), c.mint, JSON.stringify(fresh()), now, now, userId);
+    if (!r.changes) return this.view(userId, body.id);
+    logActivity(this.db(), userId, "auto.create", `Automatización «${label}» creada (${c.walletIds.length} wallets${c.includeDev ? ", incl. dev" : ""})`);
+    if (body.start) return this.begin(userId, body.id);
+    return this.view(userId, body.id);
   }
 
   /** Iniciar (desde IDLE) o Ejecutar de nuevo (desde un estado final, con una generación nueva y keys nuevas). */
-  begin(id: string) {
+  begin(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const t = this.load(id);
+    const t = this.mine(userId, id);
     const again = AUTO_FINAL.includes(t.status);
     if (t.status !== "IDLE" && !again) throw bad(t.status === "PAUSED" ? "La tarea está en pausa: usa Reanudar." : "La tarea ya está en marcha.", 409);
-    this.validate(t.config);
+    this.validate(userId, t.config);
     const now = this.clock();
     const c = t.config;
     const startAt = now + c.startDelaySec * 1000;
     const span = c.type === "dca" ? (c.end.kind !== "amount" ? c.end.durationSec : null) : c.expirySec;
     const state: AutoState = { ...fresh(), startAt, endsAt: span ? startAt + span * 1000 : null, nextAt: startAt };
     const gen = again ? t.attempt + 1 : t.attempt;
-    this.db().prepare("UPDATE task SET status = 'RUNNING', attempt = ?, state = ?, updated_at = ? WHERE id = ?").run(gen, JSON.stringify(state), Date.now(), id);
-    logActivity(this.db(), "auto.start", `«${t.label}» ${again ? `ejecutada de nuevo (intento ${gen})` : "iniciada"}`);
-    return this.view(id);
+    this.db().prepare("UPDATE task SET status = 'RUNNING', attempt = ?, state = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(gen, JSON.stringify(state), Date.now(), id, userId);
+    logActivity(this.db(), userId, "auto.start", `«${t.label}» ${again ? `ejecutada de nuevo (intento ${gen})` : "iniciada"}`);
+    return this.view(userId, id);
   }
 
-  pause(id: string) {
-    const t = this.load(id);
+  pause(userId: string, id: string) {
+    const t = this.mine(userId, id);
     if (!this.transition(id, ["RUNNING"], "PAUSED")) throw bad("Solo se puede pausar una tarea en marcha.", 409);
     // no se envía nada más; lo que ya salió termina y se concilia al reanudar
     if (t.state.order) this.trading.halt(t.state.order.id);
-    logActivity(this.db(), "auto.pause", `«${t.label}» en pausa`);
-    return this.view(id);
+    logActivity(this.db(), userId, "auto.pause", `«${t.label}» en pausa`);
+    return this.view(userId, id);
   }
 
   /** REQ-AUTO-008: reanudar siempre es una acción explícita del operador. */
-  resume(id: string) {
+  resume(userId: string, id: string) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const t = this.load(id);
+    const t = this.mine(userId, id);
     if (t.status !== "PAUSED") throw bad("Solo se puede reanudar una tarea en pausa.", 409);
-    this.validate(t.config);
+    this.validate(userId, t.config);
     const now = this.clock();
     // sin backlog: como mucho una ejecución ahora y luego se reprograma desde ella
     const st: AutoState = { ...t.state, waiting: null, nextAt: t.state.nextAt !== null && t.state.nextAt < now ? now : t.state.nextAt };
     this.save(id, st);
     this.transition(id, ["PAUSED"], "RUNNING");
-    clearPaused(this.db(), [id]);
-    logActivity(this.db(), "auto.resume", `«${t.label}» reanudada`);
-    return this.view(id);
+    clearPaused(this.db(), userId, [id]);
+    logActivity(this.db(), userId, "auto.resume", `«${t.label}» reanudada`);
+    return this.view(userId, id);
   }
 
-  stopTask(id: string) {
-    const t = this.load(id);
+  stopTask(userId: string, id: string) {
+    const t = this.mine(userId, id);
     if (!this.transition(id, ["IDLE", "RUNNING", "PAUSED"], "STOPPED")) throw bad("La tarea ya no está activa.", 409);
-    clearPaused(this.db(), [id]);
+    clearPaused(this.db(), userId, [id]);
     const st = { ...t.state, waiting: null, endReason: "Parada por el operador." };
     this.save(id, st);
     if (t.state.order) {
@@ -289,17 +306,17 @@ export class Automations {
         .then(() => this.settleCounts(id, order))
         .catch((e) => this.log(`Parar ${id}: ${(e as Error).message}`));
     }
-    logActivity(this.db(), "auto.stop", `«${t.label}» parada`);
-    return this.view(id);
+    logActivity(this.db(), userId, "auto.stop", `«${t.label}» parada`);
+    return this.view(userId, id);
   }
 
   /** Editar: solo en IDLE o en pausa (en caliente). Lo ya ejecutado se conserva. */
-  edit(id: string, config: AutomationConfig, label?: string) {
-    const t = this.load(id);
+  edit(userId: string, id: string, config: AutomationConfig, label?: string) {
+    const t = this.mine(userId, id);
     if (t.status !== "IDLE" && t.status !== "PAUSED") throw bad("Solo se puede editar una tarea sin iniciar o en pausa.", 409);
     const c = config;
     if (c.type !== t.config.type || c.side !== t.config.side || c.mint !== t.config.mint) throw bad("El tipo, el lado y el token no se cambian: duplica la tarea para eso.", 409);
-    this.validate(c);
+    this.validate(userId, c);
     const st = { ...t.state };
     // una ejecución a medias sigue con sus wallets al reanudar: no se cambian por debajo (REQ-AUTO-010)
     if (st.order && (JSON.stringify([...c.walletIds].sort()) !== JSON.stringify([...t.config.walletIds].sort()) || c.includeDev !== t.config.includeDev)) throw bad("Hay una ejecución a medias con las wallets actuales: reanúdala o para la tarea antes de cambiar las wallets.", 409);
@@ -311,29 +328,29 @@ export class Automations {
       const span = c.type === "dca" ? (c.end.kind !== "amount" ? c.end.durationSec : null) : c.expirySec;
       st.endsAt = span ? st.startAt + span * 1000 : null;
     }
-    this.db().prepare("UPDATE task SET config = ?, label = ?, state = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(c), label || t.label, JSON.stringify(st), Date.now(), id);
-    logActivity(this.db(), "auto.edit", `«${t.label}» editada${t.status === "PAUSED" ? " en pausa" : ""}`);
-    return this.view(id);
+    this.db().prepare("UPDATE task SET config = ?, label = ?, state = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(JSON.stringify(c), label || t.label, JSON.stringify(st), Date.now(), id, userId);
+    logActivity(this.db(), userId, "auto.edit", `«${t.label}» editada${t.status === "PAUSED" ? " en pausa" : ""}`);
+    return this.view(userId, id);
   }
 
-  duplicate(id: string) {
-    const t = this.load(id);
+  duplicate(userId: string, id: string) {
+    const t = this.mine(userId, id);
     const nid = randomUUID();
     const now = Date.now();
     this.db()
-      .prepare("INSERT INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?)")
-      .run(nid, t.type, `${t.label} (copia)`.slice(0, 80), JSON.stringify(t.config), t.mint, JSON.stringify(fresh()), now, now);
-    logActivity(this.db(), "auto.duplicate", `«${t.label}» duplicada`);
-    return this.view(nid);
+      .prepare("INSERT INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at, user_id) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?, ?)")
+      .run(nid, t.type, `${t.label} (copia)`.slice(0, 80), JSON.stringify(t.config), t.mint, JSON.stringify(fresh()), now, now, userId);
+    logActivity(this.db(), userId, "auto.duplicate", `«${t.label}» duplicada`);
+    return this.view(userId, nid);
   }
 
   /** Borrar solo una tarea parada (sin iniciar, parada o terminada); nunca una en marcha o en pausa. */
-  remove(id: string) {
-    const t = this.load(id);
+  remove(userId: string, id: string) {
+    const t = this.mine(userId, id);
     if (t.status === "RUNNING" || t.status === "PAUSED") throw bad("Para la tarea antes de borrarla.", 409);
-    this.db().prepare("DELETE FROM task WHERE id = ?").run(id);
-    clearPaused(this.db(), [id]);
-    logActivity(this.db(), "auto.delete", `«${t.label}» borrada`);
+    this.db().prepare("DELETE FROM task WHERE id = ? AND user_id = ?").run(id, userId);
+    clearPaused(this.db(), userId, [id]);
+    logActivity(this.db(), userId, "auto.delete", `«${t.label}» borrada`);
     return { ok: true };
   }
 
@@ -341,7 +358,7 @@ export class Automations {
   async waitIdle(id: string, timeoutMs = 120_000) {
     const t0 = Date.now();
     while (this.running.has(id) && Date.now() - t0 < timeoutMs) await new Promise((r) => setTimeout(r, 25));
-    return this.view(id);
+    return this.show(id);
   }
 
   // ── motor ───────────────────────────────────────────────
@@ -349,6 +366,7 @@ export class Automations {
     if (!this.vault.isUnlocked()) return;
     let ids: { id: string }[];
     try {
+      // owner: recorrido global del motor; cada tarea usa su dueño
       ids = this.db().prepare("SELECT id FROM task WHERE status = 'RUNNING'").all() as { id: string }[];
     } catch {
       return; // base de datos cerrada (restauración)
@@ -389,7 +407,7 @@ export class Automations {
         .then(() => this.settleCounts(t.id, order))
         .catch((e) => this.log(`Cerrar ${t.id}: ${(e as Error).message}`));
     }
-    logActivity(this.db(), "auto.end", `«${t.label}»: ${reason}`);
+    logActivity(this.db(), t.user_id, "auto.end", `«${t.label}»: ${reason}`);
   }
 
   private async advance(id: string) {
@@ -465,11 +483,11 @@ export class Automations {
   private async runOrder(t: Task, ref: OrderRef) {
     let v: ReturnType<Trading["view"]> | null = null;
     try {
-      v = this.trading.view(ref.id);
+      v = this.trading.show(ref.id);
     } catch {}
     try {
-      if (!v) v = await this.trading.create(ref.body);
-      else if (v.status === "PAUSED") v = await this.trading.resume(ref.id, true);
+      if (!v) v = await this.trading.create(t.user_id, ref.body);
+      else if (v.status === "PAUSED") v = await this.trading.resume(t.user_id, ref.id, true);
     } catch (e) {
       if (e instanceof VaultError && e.code === "LOCKED") return;
       const code = (e as { code?: string }).code;
@@ -496,9 +514,8 @@ export class Automations {
       if (this.transition(t.id, ["RUNNING"], "PAUSED")) {
         const why = v.items.find((i) => i.status === "PENDING")?.reason ?? "Envío pendiente de confirmar";
         this.save(t.id, { ...cur.state, lastError: why, waiting: null });
-        const list = pausedList(this.db());
-        if (!list.some((p) => p.id === t.id)) kvSet(this.db(), "paused", JSON.stringify([...list, { id: t.id, kind: "automatización", label: cur.label }]));
-        logActivity(this.db(), "auto.pause", `«${cur.label}» en pausa: ${why}`);
+        addPaused(this.db(), t.user_id, { id: t.id, kind: "automatización", label: cur.label });
+        logActivity(this.db(), t.user_id, "auto.pause", `«${cur.label}» en pausa: ${why}`);
       }
       return;
     }
@@ -541,7 +558,7 @@ export class Automations {
       return;
     }
     if (t.state.order?.id !== ref.id) return;
-    const v = this.trading.view(ref.id);
+    const v = this.trading.show(ref.id);
     const sum = v.items.filter((i) => i.status === "OK").reduce((a, i) => a + BigInt(i.amount ?? "0"), 0n);
     this.save(id, { ...t.state, order: null, seq: ref.seq + 1, spent: (BigInt(t.state.spent) + sum).toString(), fired: t.config.type !== "dca" && sum > 0n ? (ref.target ?? t.state.fired) + 1 : t.state.fired });
   }

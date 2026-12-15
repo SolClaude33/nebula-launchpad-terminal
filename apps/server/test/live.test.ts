@@ -101,7 +101,7 @@ describe.each(backends)("Live Workspace real · %s", (backend) => {
     const first = (await call("GET", `/api/live/${mint}`)).json;
     const chain = ctx.chain.get();
     const tx = await chain.adapter.buildBuyTx({ mint, user: holders[2].address, lamports: SOL / 20n, slippagePct: 15 });
-    const res = await chain.sender.send(tx, { idempotencyKey: `t-${randomUUID()}` });
+    const res = await chain.sender.send(tx, { idempotencyKey: `t-${randomUUID()}`, owner: ctx.uid });
     expect(res.status).toBe("confirmed");
     const t0 = Date.now();
     let seen = false;

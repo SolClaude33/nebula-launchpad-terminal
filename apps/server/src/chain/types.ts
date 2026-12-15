@@ -173,8 +173,11 @@ export interface LaunchpadAdapter {
   buildMigrateTx(p: { mint: string; payer: string }): Promise<PreparedTx>;
 }
 
-/** Firma los bytes de un mensaje con la clave de `address`. Lo implementa `signer` (la bóveda). */
-export type MessageSigner = (address: string, message: Uint8Array) => Uint8Array;
+/**
+ * Firma los bytes de un mensaje con la clave de `address`, que tiene que ser de `owner` (multiusuario: una cuenta
+ * nunca firma con la clave de otra). Lo implementa `signer` (la bóveda).
+ */
+export type MessageSigner = (owner: string, address: string, message: Uint8Array) => Uint8Array;
 
 /**
  * Resultado de un bundle. `simulated` significa que el libro local lo aplicó atómico y NO se llamó al Block Engine:
@@ -194,6 +197,8 @@ export interface TxSender {
     tx: PreparedTx,
     opts: {
       idempotencyKey: string;
+      /** usuario dueño del envío: todas las firmas tienen que ser suyas y la fila de `tx` queda a su nombre */
+      owner: string;
       simulateOnly?: boolean;
       watch?: string;
       /** fuerza la propina (0n = sin propina); si no se pasa, la decide Jito */ tipLamports?: bigint;
@@ -206,9 +211,9 @@ export interface TxSender {
     },
   ): Promise<SendResult>;
   /** Arma y firma varias transacciones con un mismo blockhash, sin enviarlas (para emitirlas en cuanto toque). */
-  presign?(items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]>;
+  presign?(owner: string, items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]>;
   /** `onLanded`: igual que en `send`, cuando el bundle entero se ve en un bloque (antes de confirmarse). */
-  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult>;
+  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { owner: string; bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult>;
 }
 
 export type EmptyTokenAccount = { address: string; mint: string; program: string; lamports: bigint };
@@ -250,13 +255,13 @@ export type LaunchAltManager = {
   /** ¿está lista la tabla de direcciones para crear tokens? (no envía nada) */
   status(): Promise<{ ready: boolean; address: string | null; keys: number; rentLamports: bigint }>;
   /** la crea si falta; la paga `payer` (una sola vez por perfil y versión del programa) */
-  ensure(payer: string): Promise<{ address: string; created: boolean }>;
+  ensure(owner: string, payer: string): Promise<{ address: string; created: boolean }>;
   /** Cierre en dos pasos para recuperar su rent: desactivar y, ~512 slots después, cerrar. `null` si no hay */
   closing(): Promise<AltCloseInfo>;
   /** desactiva la tabla actual (la firma su autoridad); la siguiente creación de token creará otra */
-  deactivate(): Promise<SendResult>;
+  deactivate(owner: string): Promise<SendResult>;
   /** cierra la tabla desactivada y manda su rent a `recipient` (paga la fee la autoridad) */
-  close(recipient: string): Promise<SendResult>;
+  close(owner: string, recipient: string): Promise<SendResult>;
 };
 
 export type AltCloseInfo = {

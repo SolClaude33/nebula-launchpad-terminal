@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../app";
+import { notFound, uid } from "../owner";
 import { VaultError } from "../signer";
 import { isValidAddress } from "../chain/transfers";
 import { OrderInput, QuoteInput } from "../trading";
@@ -19,10 +20,10 @@ export const liveRoutes =
     app.get("/live/:mint", async (req) => {
       const { mint } = Mint.parse(req.params);
       const { after } = z.object({ after: z.coerce.number().int().min(0).default(0) }).parse(req.query);
-      return ctx.live.snapshot(mint, after);
+      return ctx.live.snapshot(uid(req), mint, after);
     });
-    app.get("/live/:mint/holders", async (req) => ctx.live.holders(Mint.parse(req.params).mint));
-    app.get("/live/:mint/position", async (req) => ctx.live.position(Mint.parse(req.params).mint));
+    app.get("/live/:mint/holders", async (req) => ctx.live.holders(uid(req), Mint.parse(req.params).mint));
+    app.get("/live/:mint/position", async (req) => ctx.live.position(uid(req), Mint.parse(req.params).mint));
     // La imagen del token: la descarga la API (acotada, como al clonar) y la sirve desde aquí; la web no carga
     // imágenes de otros orígenes. El tipo sale de la firma del archivo, nunca de la cabecera ajena.
     app.get("/live/:mint/image", async (req, reply) => {
@@ -32,42 +33,42 @@ export const liveRoutes =
     });
 
     // REQ-LIVE-002 / REQ-COST-001: vista previa con desglose de costes por wallet
-    app.post("/trade/quote", async (req) => ctx.trading.quote(QuoteInput.parse(req.body)));
-    app.post("/trade", async (req) => ctx.trading.create(OrderInput.parse(req.body)));
-    app.get("/trade/:id", async (req) => ctx.trading.view(z.object({ id: z.string() }).parse(req.params).id));
-    app.post("/trade/:id/resume", async (req) => ctx.trading.resume(z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/trade/quote", async (req) => ctx.trading.quote(uid(req), QuoteInput.parse(req.body)));
+    app.post("/trade", async (req) => ctx.trading.create(uid(req), OrderInput.parse(req.body)));
+    app.get("/trade/:id", async (req) => ctx.trading.view(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/trade/:id/resume", async (req) => ctx.trading.resume(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
     // REQ-REW-001/002: comisiones de creador
-    app.get("/rewards", async () => ctx.rewards.scan());
+    app.get("/rewards", async (req) => ctx.rewards.scan(uid(req)));
     app.post("/rewards/preview", async (req) => {
       const b = z.object({ walletIds: z.array(z.string()).min(1).max(200), fund: z.boolean().optional() }).parse(req.body);
-      return ctx.rewards.preview(b.walletIds, { fund: b.fund ?? false });
+      return ctx.rewards.preview(uid(req), b.walletIds, { fund: b.fund ?? false });
     });
-    app.post("/rewards/:id/execute", async (req) => ctx.rewards.execute(z.object({ id: z.string() }).parse(req.params).id));
-    app.post("/rewards/:id/resume", async (req) => ctx.rewards.resume(z.object({ id: z.string() }).parse(req.params).id));
-    app.get("/rewards/:id", async (req) => ctx.rewards.view(z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/rewards/:id/execute", async (req) => ctx.rewards.execute(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/rewards/:id/resume", async (req) => ctx.rewards.resume(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.get("/rewards/:id", async (req) => ctx.rewards.view(uid(req), z.object({ id: z.string() }).parse(req.params).id));
     // REQ-WAL-010: recuperar rent de cuentas de token vacías
-    app.get("/reclaim", async () => ctx.reclaim.scan());
+    app.get("/reclaim", async (req) => ctx.reclaim.scan(uid(req)));
     app.post("/reclaim/preview", async (req) => {
       const b = z.object({ walletIds: z.array(z.string()).min(1).max(500), toId: z.string() }).parse(req.body);
-      return ctx.reclaim.preview(b.walletIds, b.toId);
+      return ctx.reclaim.preview(uid(req), b.walletIds, b.toId);
     });
-    app.post("/reclaim/:id/execute", async (req) => ctx.reclaim.execute(z.object({ id: z.string() }).parse(req.params).id));
-    app.post("/reclaim/:id/resume", async (req) => ctx.reclaim.resume(z.object({ id: z.string() }).parse(req.params).id));
-    app.get("/reclaim/:id", async (req) => ctx.reclaim.view(z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/reclaim/:id/execute", async (req) => ctx.reclaim.execute(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.post("/reclaim/:id/resume", async (req) => ctx.reclaim.resume(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.get("/reclaim/:id", async (req) => ctx.reclaim.view(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
     // Solo en el perfil de pruebas: en mainnet la migración a PumpSwap la hace Pump.fun
     app.post("/dev/migrate", async (req) => {
       if (ctx.profile !== "test") throw Object.assign(new Error("La migración manual solo existe en el perfil de pruebas."), { statusCode: 404 });
       const { mint, payerWalletId } = z.object({ mint: z.string(), payerWalletId: z.string() }).parse(req.body);
-      const w = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND archived = 0").get(payerWalletId) as { address: string; label: string } | undefined;
-      if (!w) throw Object.assign(new Error("Wallet no encontrada"), { statusCode: 404 });
+      const w = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND user_id = ? AND archived = 0").get(payerWalletId, uid(req)) as { address: string; label: string } | undefined;
+      if (!w) throw notFound("Wallet no encontrada.");
       const chain = ctx.chain.get();
       const info = await chain.adapter.tokenInfo(mint);
       if (info.venue !== "migrating") throw Object.assign(new Error(info.venue === "curve" ? "La curva aún no está completa." : "El token ya está en PumpSwap."), { statusCode: 409 });
-      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}` });
+      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}`, owner: uid(req) });
       if (res.status === "failed") throw Object.assign(new Error(res.message), { statusCode: 409 });
-      logActivity(ctx.db(), "dev.migrate", `Migración de prueba a PumpSwap de ${mint}, pagada por ${w.label}`);
+      logActivity(ctx.db(), uid(req), "dev.migrate", `Migración de prueba a PumpSwap de ${mint}, pagada por ${w.label}`);
       void ctx.live.refresh(mint);
       return res.status === "confirmed" ? { status: "confirmed", signature: res.signature } : { status: res.status, message: "message" in res ? res.message : undefined };
     });

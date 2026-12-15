@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import type { Ctx } from "../app";
+import { uid } from "../owner";
 import { VaultError } from "../signer";
 import { isValidAddress } from "../chain/transfers";
 
@@ -16,8 +17,8 @@ export const trackerRoutes =
     // ?lite=1: sin leer la cadena (paleta de comandos, estrella del Live)
     app.get("/tracker", async (req) => {
       const { lite } = z.object({ lite: z.coerce.number().optional() }).parse(req.query);
-      return { items: lite ? ctx.tracker.lite() : await ctx.tracker.list() };
+      return { items: lite ? ctx.tracker.lite(uid(req)) : await ctx.tracker.list(uid(req)) };
     });
-    app.post("/tracker", async (req) => ctx.tracker.add(z.object({ mint: Mint }).parse(req.body).mint));
-    app.delete("/tracker/:mint", async (req) => ctx.tracker.remove(z.object({ mint: Mint }).parse(req.params).mint));
+    app.post("/tracker", async (req) => ctx.tracker.add(uid(req), z.object({ mint: Mint }).parse(req.body).mint));
+    app.delete("/tracker/:mint", async (req) => ctx.tracker.remove(uid(req), z.object({ mint: Mint }).parse(req.params).mint));
   };

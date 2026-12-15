@@ -144,7 +144,7 @@ describe.each(backends)("Movimientos de fondos · %s", (backend) => {
     for (let i = 0; i < 100 && okCount() === 0; i++) await new Promise((r) => setTimeout(r, 10));
     ctx.vault.lock("manual"); // a mitad: el primer trozo ya entró, el resto no
     await new Promise((r) => setTimeout(r, 200));
-    expect(ctx.ops.get(pv.id).status).toBe("PAUSED");
+    expect(ctx.ops.get(ctx.uid, pv.id).status).toBe("PAUSED");
     const sentBefore = okCount();
     expect(sentBefore).toBeGreaterThan(0);
     expect(sentBefore).toBeLessThan(60);
