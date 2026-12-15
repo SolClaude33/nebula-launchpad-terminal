@@ -60,16 +60,18 @@ export const liveRoutes =
 
     // Solo en el perfil de pruebas: en mainnet la migración a PumpSwap la hace Pump.fun
     app.post("/dev/migrate", async (req) => {
+      const owner = uid(req);
+      const gen = generation(owner);
       if (ctx.profile !== "test") throw Object.assign(new Error("La migración manual solo existe en el perfil de pruebas."), { statusCode: 404 });
       const { mint, payerWalletId } = z.object({ mint: z.string(), payerWalletId: z.string() }).parse(req.body);
-      const w = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND user_id = ? AND archived = 0").get(payerWalletId, uid(req)) as { address: string; label: string } | undefined;
+      const w = ctx.db().prepare("SELECT address, label FROM wallet WHERE id = ? AND user_id = ? AND archived = 0").get(payerWalletId, owner) as { address: string; label: string } | undefined;
       if (!w) throw notFound("Wallet no encontrada.");
       const chain = ctx.chain.get();
       const info = await chain.adapter.tokenInfo(mint);
       if (info.venue !== "migrating") throw Object.assign(new Error(info.venue === "curve" ? "La curva aún no está completa." : "El token ya está en PumpSwap."), { statusCode: 409 });
-      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}`, owner: uid(req), gen: generation(uid(req)) });
+      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}`, owner, gen });
       if (res.status === "failed") throw Object.assign(new Error(res.message), { statusCode: 409 });
-      logActivity(ctx.db(), uid(req), "dev.migrate", `Migración de prueba a PumpSwap de ${mint}, pagada por ${w.label}`);
+      logActivity(ctx.db(), owner, "dev.migrate", `Migración de prueba a PumpSwap de ${mint}, pagada por ${w.label}`);
       void ctx.live.refresh(mint);
       return res.status === "confirmed" ? { status: "confirmed", signature: res.signature } : { status: res.status, message: "message" in res ? res.message : undefined };
     });

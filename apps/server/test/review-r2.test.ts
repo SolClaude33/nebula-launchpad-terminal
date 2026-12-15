@@ -13,34 +13,10 @@ import type { PreparedTx } from "../src/chain/types";
 import { migrate, MIGRATIONS } from "../src/db";
 import { pausedList } from "../src/tasks";
 import { buildTestApp, HOST, loginCookie, ORIGIN, OWNER, ownerDb, PW, tmpDir } from "./helpers";
-import { accounts, buy, config, draft, finished, market, portfolio, post, secret, type Call } from "./isolation-helpers";
+import { accounts, buy, config, draft, finished, flip, gate, market, portfolio, post, secret, type Call } from "./isolation-helpers";
 
 type Ctx = Awaited<ReturnType<typeof accounts>>["ctx"];
 
-/** Detiene las llamadas a `obj[key]` que cumplan `when(n)` hasta `release()`. `calls()` cuenta todas. */
-function gate<T extends object>(obj: T, key: keyof T, when: (n: number, args: any[]) => boolean = () => true) {
-  const orig = obj[key] as unknown as (...a: unknown[]) => Promise<unknown>;
-  let n = 0;
-  let open!: () => void;
-  let hit!: () => void;
-  const opened = new Promise<void>((r) => (open = r));
-  const entered = new Promise<void>((r) => (hit = r));
-  (obj as Record<string, unknown>)[key as string] = async (...args: unknown[]) => {
-    if (when(++n, args)) {
-      hit();
-      await opened;
-    }
-    return orig.apply(obj, args);
-  };
-  onTestFinished(() => void ((obj as Record<string, unknown>)[key as string] = orig));
-  return { entered, release: () => open(), calls: () => n };
-}
-
-/** Desactivar y reactivar la cuenta en el mismo instante: solo la generación lo delata. */
-const flip = (ctx: Ctx, id: string) => {
-  ctx.setUserDisabled(id, true, ctx.uid);
-  ctx.setUserDisabled(id, false, ctx.uid);
-};
 const uidOf = async (call: Call) => (await call("GET", "/api/auth/me")).json.user.id as string;
 const until = async (cond: () => boolean, ms = 4000) => {
   const end = Date.now() + ms;

@@ -17,7 +17,6 @@ import { altCreateInstructions, keysFingerprint, staticLaunchKeys } from "./alt"
 import { kvGet, kvSet } from "../db";
 import type { AddressLookupTableAccount } from "@solana/web3.js";
 import type { JitoConfig } from "./jito";
-import { generation } from "../active";
 
 export type Chain = ChainEnv & { status: () => RpcStatus; stop: () => void; reconcile: () => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
 
@@ -307,7 +306,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       return { ready: !!alt, address: alt ? alt.key.toBase58() : null, keys: want.length, rentLamports };
     },
     // la tabla es global: crear, desactivar y cerrar van de una en una (dos admins a la vez no crean dos)
-    ensure: (owner: string, payer: string, gen = generation(owner)) => altSerial(async () => {
+    ensure: (owner: string, payer: string, gen: number) => altSerial(async () => {
       const st = await launchAlt.status();
       if (st.ready && st.address) return { address: st.address, created: false };
       const want = await keys();
@@ -354,7 +353,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
         closing: pending ? { address: pending.address, authority: pending.authority, lamports: pending.lamports, deactivationSlot: pending.deactivationSlot, slotsLeft: Math.max(0, pending.deactivationSlot + 513 - slot) } : null,
       };
     },
-    deactivate: (owner: string, gen = generation(owner)) => altSerial(async () => {
+    deactivate: (owner: string, gen: number) => altSerial(async () => {
       const st = await launchAlt.closing();
       if (st.closing) throw Object.assign(new Error("Ya hay una tabla desactivada pendiente de cerrar."), { statusCode: 409 });
       if (!st.current?.authority) throw Object.assign(new Error("No hay tabla de direcciones activa."), { statusCode: 409 });
@@ -368,7 +367,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
       }
       return res;
     }),
-    close: (owner: string, recipient: string, gen = generation(owner)) => altSerial(async () => {
+    close: (owner: string, recipient: string, gen: number) => altSerial(async () => {
       const st = await launchAlt.closing();
       if (!st.closing?.authority) throw Object.assign(new Error("No hay ninguna tabla desactivada que cerrar."), { statusCode: 409 });
       if (st.closing.slotsLeft > 0) throw Object.assign(new Error(`Aún no se puede cerrar: faltan ~${st.closing.slotsLeft} slots (unos ${Math.ceil((st.closing.slotsLeft * 0.4) / 60)} min).`), { statusCode: 409 });

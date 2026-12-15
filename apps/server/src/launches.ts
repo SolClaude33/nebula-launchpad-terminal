@@ -667,9 +667,10 @@ export class Launches {
    * crea, la desactiva y la cierra; las rutas lo exigen).
    */
   async ensureAlt(userId: string, payerWalletId: string) {
+    const gen = generation(userId);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const w = this.wallet(userId, payerWalletId);
-    const r = await this.chain.get().launchAlt.ensure(userId, w.address);
+    const r = await this.chain.get().launchAlt.ensure(userId, w.address, gen);
     if (r.created) logActivity(this.db(), userId, "launch.alt", `Tabla de direcciones de lanzamiento creada (${r.address}), pagada por ${w.label}`);
     return r;
   }
@@ -694,23 +695,25 @@ export class Launches {
   }
 
   async deactivateAlt(userId: string) {
+    const gen = generation(userId);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const b = this.altBlocker();
     if (b) throw Object.assign(new Error(b), { statusCode: 409 });
     const info = await this.altInfo(userId);
     if (info.current && !info.current.authorityWallet) throw Object.assign(new Error("La autoridad de la tabla no es una wallet de la bóveda (o está archivada)."), { statusCode: 409 });
-    const res = await this.chain.get().launchAlt.deactivate(userId);
+    const res = await this.chain.get().launchAlt.deactivate(userId, gen);
     if (res.status !== "confirmed") throw Object.assign(new Error(res.status === "pending" ? "La desactivación está pendiente de confirmar; vuelve a mirar en unos segundos." : `No se pudo desactivar: ${"message" in res ? res.message : res.status}`), { statusCode: 409 });
     logActivity(this.db(), userId, "launch.alt.deactivate", `Tabla de direcciones ${info.current!.address} desactivada (se podrá cerrar en ~512 slots)`);
     return this.altInfo(userId);
   }
 
   async closeAlt(userId: string, recipientId: string) {
+    const gen = generation(userId);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const to = this.wallet(userId, recipientId);
     const info = await this.altInfo(userId);
     if (info.closing && !info.closing.authorityWallet) throw Object.assign(new Error("La autoridad de la tabla no es una wallet de la bóveda (o está archivada)."), { statusCode: 409 });
-    const res = await this.chain.get().launchAlt.close(userId, to.address);
+    const res = await this.chain.get().launchAlt.close(userId, to.address, gen);
     if (res.status !== "confirmed") throw Object.assign(new Error(res.status === "pending" ? "El cierre está pendiente de confirmar; vuelve a mirar en unos segundos." : `No se pudo cerrar: ${"message" in res ? res.message : res.status}`), { statusCode: 409 });
     logActivity(this.db(), userId, "launch.alt.close", `Tabla de direcciones ${info.closing!.address} cerrada: ${(Number(info.closing!.lamports) / 1e9).toFixed(6)} SOL de rent a ${to.label}`);
     return { ...(await this.altInfo(userId)), recovered: info.closing!.lamports, to: to.label };

@@ -6,6 +6,32 @@ import { b58encode } from "../src/base58";
 import { makeApp } from "./helpers";
 
 export type Call = Awaited<ReturnType<typeof makeApp>>["call"];
+
+/** Detiene las llamadas a `obj[key]` que cumplan `when(n)` hasta `release()`. `calls()` cuenta todas. */
+export function gate<T extends object>(obj: T, key: keyof T, when: (n: number, args: any[]) => boolean = () => true) {
+  const orig = obj[key] as unknown as (...a: unknown[]) => Promise<unknown>;
+  let n = 0;
+  let open!: () => void;
+  let hit!: () => void;
+  const opened = new Promise<void>((r) => (open = r));
+  const entered = new Promise<void>((r) => (hit = r));
+  (obj as Record<string, unknown>)[key as string] = async (...args: unknown[]) => {
+    if (when(++n, args)) {
+      hit();
+      await opened;
+    }
+    return orig.apply(obj, args);
+  };
+  onTestFinished(() => void ((obj as Record<string, unknown>)[key as string] = orig));
+  return { entered, release: () => open(), calls: () => n };
+}
+
+/** Desactivar y reactivar la cuenta en el mismo instante: solo la generación lo delata. */
+export const flip = (ctx: Awaited<ReturnType<typeof accounts>>["ctx"], id: string, actor = ctx.uid) => {
+  ctx.setUserDisabled(id, true, actor);
+  ctx.setUserDisabled(id, false, actor);
+};
+
 export type Method = Parameters<Call>[0];
 export const secret = () => b58encode(Keypair.generate().secretKey);
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

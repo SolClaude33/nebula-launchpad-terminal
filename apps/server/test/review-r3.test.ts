@@ -1,10 +1,13 @@
 // Revisión de los bloques 1 a 3, ronda 3. Solo datos temporales y cadena simulada.
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { Keypair } from "@solana/web3.js";
+import { createChain } from "../src/chain";
+import { RpcPool } from "../src/chain/rpc";
 import { migrate, MIGRATIONS } from "../src/db";
 import { addPaused, pausedList } from "../src/tasks";
-import { OWNER, ownerDb } from "./helpers";
-import { accounts, buy, market, post, trade } from "./isolation-helpers";
+import { OWNER, ownerDb, PW } from "./helpers";
+import { accounts, buy, flip, gate, market, portfolio, post, trade } from "./isolation-helpers";
 
 // Permite forzar en el servidor el UUID de una orden que ya existe.
 vi.mock("node:crypto", async (original) => {
@@ -66,5 +69,64 @@ describe("M2 · ids exclusivos y pausas antiguas", () => {
     for (const table of ["trade_order", "operation"]) {
       expect(db.prepare(`SELECT status, updated_at FROM ${table} WHERE user_id = ? AND id = ?`).get(ctx.uid, id)).toEqual({ status: "PAUSED", updated_at: 0 });
     }
+  });
+});
+
+describe("B3 · revocación durante una espera", () => {
+  it.each(["ensure", "deactivate", "close"])("ALT %s conserva la generación de entrada hasta el envío", async (action) => {
+    const { ctx, a } = await accounts();
+    const admin = await ctx.auth.createUser({ username: "admin2", password: PW, role: "admin", mustChangePassword: false }, ctx.uid);
+    const { funder } = await portfolio(a, "A");
+    const table = { address: Keypair.generate().publicKey.toBase58(), authority: funder.address, lamports: 1000000n };
+
+    // Usar la cola, el gestor ALT y el sender reales. Solo se sustituye el RPC y lo que se lee de la cadena.
+    const rpc = {
+      getSlot: async () => 1000,
+      getLatestBlockhash: async () => ({ blockhash: table.address, lastValidBlockHeight: 1100 }),
+      simulateTransaction: async () => ({ value: { err: null, logs: [] } }),
+      sendRawTransaction: vi.fn(async () => "firma"),
+      // Si salió, basta con contar el envío, sin esperar a que se active la tabla.
+      confirmTransaction: async () => ({ value: { err: "fallo simulado" } }),
+    };
+    vi.spyOn(RpcPool.prototype, "start").mockImplementation(() => {});
+    vi.spyOn(RpcPool.prototype, "run").mockImplementation(async (fn) => fn(rpc as never));
+    onTestFinished(() => void vi.restoreAllMocks());
+    const chain = createChain({ profile: "test", mode: "rpc", endpoints: [{ http: "http://127.0.0.1:8899" }], db: ctx.db, sign: () => new Uint8Array(64), priorityMicroLamports: () => 0 });
+    const alt = chain.launchAlt;
+    ctx.chain.get().launchAlt = alt;
+    alt.closing = async () => action === "close"
+      ? { current: null, closing: { ...table, deactivationSlot: 1, slotsLeft: 0 } }
+      : { current: table, closing: null };
+    alt.status = async () => ({ ready: false, address: null, keys: 0, rentLamports: 0n });
+    chain.adapter.buildCreateTx = async () => ({ kind: "create", payer: funder.address, signers: [funder.address], payload: { instructions: [] } });
+
+    // ensure no consulta altInfo antes de entrar en la cola. Detenerlo justo al entrar en el gestor.
+    const g = gate(alt, action === "ensure" ? "ensure" : "closing");
+    const p = a("POST", "/api/launches/alt" + (action === "ensure" ? "" : "/" + action), { payerWalletId: funder.id, recipientId: funder.id });
+    await g.entered;
+    flip(ctx, ctx.uid, admin.id);
+    g.release();
+    const res = await p;
+    expect(rpc.sendRawTransaction.mock.calls).toHaveLength(0);
+    expect(res).toMatchObject({ status: 403, json: { code: "ACCOUNT_DISABLED" } });
+  });
+
+  it("migrar tras revocar la cuenta durante tokenInfo no emite la transacción", async () => {
+    const { ctx, a, b } = await accounts();
+    const m = await market(a);
+    const { funder } = await portfolio(b, "B");
+    const user = (await b("GET", "/api/auth/me")).json.user.id;
+    await post(a, "/dev/airdrop", { walletIds: [m.holder.id], sol: 100 });
+    await trade(a, { ...buy(m.mint, m.holder.id), lamportsEach: "90000000000", slippagePct: 5 });
+    const chain = ctx.chain.get();
+    expect((await chain.adapter.tokenInfo(m.mint)).venue).toBe("migrating");
+    const g = gate(chain.adapter, "tokenInfo");
+    const p = b("POST", "/api/dev/migrate", { mint: m.mint, payerWalletId: funder.id });
+    await g.entered;
+    flip(ctx, user);
+    g.release();
+    const res = await p;
+    expect(chain.ledger!.sent.has(`migrate:${m.mint}`)).toBe(false);
+    expect(res).toMatchObject({ status: 403, json: { code: "ACCOUNT_DISABLED" } });
   });
 });
