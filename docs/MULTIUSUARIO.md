@@ -1,6 +1,6 @@
 # Nox multiusuario (plan)
 
-Estado: **bloques 1 a 6 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada y la del bloque 4 va por la ronda 3. Falta el despliegue: Nicol cambió de cuenta de Railway y hay que rehacer el servicio en la nueva (`docs/HOSTING.md`). Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+Estado: **bloques 1 a 6 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada y la del bloque 4 también (visto bueno en la ronda 3). Falta el despliegue: Nicol cambió de cuenta de Railway y hay que rehacer el servicio en la nueva (`docs/HOSTING.md`). Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
 
 ## Decisiones de Nicol (2026-12-14)
 
@@ -227,6 +227,10 @@ Sin bloqueantes; dos importantes y un menor, arreglados:
 - **E2E:** el `fetch` envuelto guarda el cuerpo del 409 antes de devolver la respuesta.
 - Mutaciones: quitar cada una de las tres comprobaciones y la de la vista de ajustes hace fallar su test. E2E completo: 14/16 en la pasada completa (el de dos pestañas cayó por el hueco 401 descrito arriba y arrastró al siguiente); arreglado, 01 + 06 tres veces seguidas en verde, y sin la comprobación `x-nox-user` falla.
 - **Comprobación en el navegador con una cuenta nueva** (perfil `test`, datos temporales): Dashboard y Wallets vacíos, sin «Administración» en la barra, y Revisar con la lista de lo que falta; a 1920 × 1080 y 1280 × 720 sin scroll de página en Dashboard y Wallets; consola sin errores.
+
+## Revisión de Codex del bloque 4, ronda 3 (2026-12-15)
+
+Visto bueno sin hallazgos nuevos: los tres manejadores revalidan sin esperas antes de escribir, Ajustes comprueba la sesión vigente para la vista global y el E2E guarda el 409 antes de la recarga. Bloque 4 cerrado.
 
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
