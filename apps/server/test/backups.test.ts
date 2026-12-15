@@ -5,7 +5,8 @@ import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { buildApp } from "../src/app";
-import { buildTestApp, HOST, ORIGIN, PW, TEST_MASTER_KEY, tmpDir } from "./helpers";
+import { restoreBackup } from "../src/backups";
+import { buildTestApp, HOST, loginCookie, makeApp, ORIGIN, PW, TEST_ADMIN, TEST_MASTER_KEY, tmpDir } from "./helpers";
 
 const H = 3600_000;
 
@@ -30,6 +31,40 @@ describe("§7.3 · copias automáticas diarias", () => {
     for (const url of ["/api/backups", `/api/backups/${list[0].name}`, "/api/vault/backup"]) expect((await get(url)).statusCode, url).toBe(404);
     expect((await app.inject({ method: "POST", url: "/api/vault/restore", headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, "content-type": "application/json" }, payload: "{}" })).statusCode).toBe(404);
     await app.close();
+  });
+
+  it.each(["automática", "antigua"])("restaurar una copia %s invalida todas las sesiones, incluida la del administrador", async (kind) => {
+    const { app, ctx, dataDir, asNewUser, request } = await makeApp();
+    const dest = join(tmpDir(), "restaurada");
+    const cookies = [ctx.cookie, await loginCookie(app, TEST_ADMIN.username, PW), (await asNewUser("bruno")).cookie];
+    try {
+      if (kind === "automática") {
+        const made = (await ctx.backups.run(true))!;
+        mkdirSync(dest);
+        copyFileSync(join(dataDir, "backups", made.name), join(dest, "nebula.sqlite"));
+      } else {
+        const snapshot = join(dataDir, "antigua.sqlite");
+        await ctx.db().backup(snapshot);
+        await restoreBackup(snapshot, dest);
+        await expect(restoreBackup(snapshot, dest)).rejects.toMatchObject({ code: "EEXIST" });
+      }
+      // Hacer la copia no interrumpe a quienes están usando la base original.
+      for (const cookie of cookies) expect((await request(cookie, "GET", "/api/auth/me")).status).toBe(200);
+    } finally {
+      await app.close();
+    }
+    const restored = await buildApp({ profile: "test", dataDir: dest, masterKey: TEST_MASTER_KEY, logToStdout: false, chainMode: "mock" });
+    try {
+      // owner: ninguna cuenta debe conservar sesiones de la copia
+      expect.soft(restored.ctx.db().prepare("SELECT COUNT(*) AS n FROM app_session").get()).toEqual({ n: 0 });
+      for (const cookie of cookies) {
+        const res = await restored.app.inject({ method: "GET", url: "/api/auth/me", headers: { host: HOST, origin: ORIGIN, cookie } });
+        expect.soft(res.statusCode).toBe(401);
+      }
+      await loginCookie(restored.app, TEST_ADMIN.username, PW);
+    } finally {
+      await restored.app.close();
+    }
   });
 
   it("una copia se abre como base con la misma clave maestra (mismas wallets) y no con otra", async () => {
