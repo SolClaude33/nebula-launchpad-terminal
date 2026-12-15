@@ -12,6 +12,12 @@
 4. Las variables de la tabla de abajo. `NOX_MASTER_KEY` se genera nueva (32 bytes aleatorios) y se guarda aparte; nunca se pega en el chat ni en notas. `NOX_PUBLIC_ORIGIN` se pone cuando exista el dominio del servicio.
 5. Opcional: dar de baja el proyecto `nox` de la cuenta antigua para no confundirlos.
 
+**Hecho en la cuenta nueva (2026-12-15, autorizado por Nicol):** proyecto `nox` en el workspace de la cuenta nueva, servicio `nox` en `production`, región `us-east4-eqdc4a` con 1 réplica, volumen en `/data` (5 GB, en la misma región) y dominio `https://nox-production-0484761d.up.railway.app`. Variables: las de la tabla de abajo; `NOX_MASTER_KEY` y la contraseña inicial del admin se generaron en local con `crypto.randomBytes` y se pasaron a Railway por la entrada estándar, sin mostrarse en ningún sitio: se leen en el panel de Railway. Primer despliegue con `railway up` (sin GitHub). Comprobado desde fuera: `/api/health` 200 con `mainnet`, `/` redirige a `/login`, CSP con nonce y `upgrade-insecure-requests`, HTTP pasa a HTTPS y un login con un Origin ajeno da 403.
+
+Lo que salió distinto de lo previsto:
+- **`railway.json` ya no vale en servicios nuevos**: Railway lo considera obsoleto (Config as Code) y lo ignora; la API rechaza enlazarlo. El comando de build, el de arranque (`node scripts/start-prod.mjs`), el healthcheck (`/api/health`, 120 s) y la política de reinicio (5 reintentos) están puestos **en el propio servicio**. `railway.json` se queda como referencia de esos valores; el sustituto de Railway es `.railway/railway.ts` (Infrastructure as Code), sin migrar todavía.
+- **Región:** la cuenta nueva ponía Ámsterdam por defecto y el plan Hobby solo despliega en una región; el primer intento falló por tener dos. El volumen, creado entonces en Ámsterdam, se borró (estaba vacío) y se creó otra vez en US East.
+
 El servicio `nox` en `production`, US East, usa la raíz del monorepo, una réplica y un volumen en `/data`. Mantenerlo activo para que funcionen los motores. Solo Next recibe tráfico de internet. El borde de Railway termina TLS.
 
 ### Variables del servicio
