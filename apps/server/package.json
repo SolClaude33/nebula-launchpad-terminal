@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
+    "check:runtime": "node --import tsx --input-type=module -e \"import Database from 'better-sqlite3'; import { sodiumReady } from './src/signer.ts'; await sodiumReady(); new Database(':memory:').close();\"",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "test:chain": "node scripts/test-chain.mjs"

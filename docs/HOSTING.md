@@ -1,6 +1,44 @@
 # Hosting y registro de usuarios
 
-Estado: **decidido A2, sin aplicar** (2026-12-13). Nicol: «la A2 realmente es lo que necesito». Nox sigue siendo de un solo operador por instancia; lo que cambia es que deja de ser solo local. Plan concreto en «Plan de A2» al final.
+## Railway multiusuario
+
+**Bloque 5 preparado en local el 2026-12-14.** Nicol eligió la opción B con cuentas por invitación. El [plan multiusuario](MULTIUSUARIO.md) sustituye a A2. El despliegue requiere autorización de Nicol. Antes de dar acceso a otras personas hay que integrar los bloques 1 a 3 y aprobar sus pruebas de aislamiento.
+
+El servicio `nox` en `production`, US East, usa la raíz del monorepo, una réplica y un volumen en `/data`. Mantenerlo activo para que funcionen los motores. Solo Next recibe tráfico de internet. El borde de Railway termina TLS.
+
+### Variables del servicio
+
+| Variable | Configuración |
+| --- | --- |
+| `NEBULA_PROFILE` | `mainnet`, ya configurada según el registro del proyecto. El perfil `test` queda reservado a pruebas locales. |
+| `NEBULA_DATA_DIR` | `/data`, ya configurada. SQLite abre `/data/mainnet/nebula.sqlite` con WAL. |
+| `RAILPACK_NODE_VERSION` | `24.20.0`, la versión local verificada. El campo `packageManager` fija pnpm 10.23.0. |
+| `NOX_PUBLIC_ORIGIN` | El origen HTTPS exacto del dominio de Railway o del dominio propio, sin ruta, usuario, consulta ni fragmento. |
+| `NOX_MASTER_KEY` | Secreto estable de 32 bytes aleatorios, en base64 o hexadecimal. Guardar una copia segura aparte del volumen. Perderlo impide abrir las claves cifradas. |
+| `NOX_ADMIN_USERNAME` y `NOX_ADMIN_PASSWORD` | Solo para la primera cuenta en una base nueva. Usar una contraseña temporal aleatoria de al menos 12 caracteres. Tras cambiarla y comprobar el acceso, retirar ambas variables en una ventana sin operaciones. |
+
+Railway asigna `PORT`. Dejar `NEBULA_API_PORT` sin definir usa 4318. Si se cambia, elegir un puerto distinto al de Next. Mantener desactivada la poda de dependencias de desarrollo de Railpack (`RAILPACK_PRUNE_DEPS` sin activar), porque la API usa `tsx`. Las credenciales del RPC y de Pinata se configuran desde la aplicación.
+
+### Compilación y arranque
+
+1. [Railpack](https://railpack.com/languages/node/) reconoce el workspace de pnpm. `railway.json` instala con lockfile congelado y conserva `tsx`. `pnpm --filter server check:runtime` abre una SQLite en memoria y espera a libsodium. Así el build comprueba los binarios en el sistema de destino. `better-sqlite3` incluye precompilados Linux y ya se usa `libsodium-wrappers-sumo`. `pnpm build` compila Next y necesita acceso a Google Fonts.
+2. `node scripts/start-prod.mjs` (equivalente local, `pnpm start:prod`) lanza Fastify en loopback y espera hasta 90 segundos por `GET /api/health`. Luego lanza Next en `0.0.0.0:$PORT` sin pasarle la clave maestra ni las credenciales iniciales. Al recibir SIGTERM detiene ambos procesos. Si uno sale por su cuenta, detiene al otro y termina con código 1. Railway reintenta hasta cinco veces.
+3. El [healthcheck de Railway](https://docs.railway.com/deployments/healthchecks) tiene 120 segundos y pasa por Next y Fastify. Next permite el Host `healthcheck.railway.app` solo para `GET /api/health`. La comprobación se ejecuta al desplegar y acredita la disponibilidad de la API, sin comprobar el RPC.
+
+### Solicitudes y sesiones
+
+Next valida el Host antes de servir páginas, recursos o API. Reescribe `/api/*` a `127.0.0.1:NEBULA_API_PORT` en tiempo de ejecución. Fastify acepta ese Host interno y el público. Las mutaciones, incluido el login, requieren el Origin público exacto. HTTPS activa `Secure` en la cookie y `upgrade-insecure-requests` en la CSP. HTTP con origen configurado solo se admite en el perfil de prueba.
+
+La única entrada pública prevista es el [proxy de Railway](https://docs.railway.com/networking/public-networking/specs-and-limits), que fija `X-Real-IP`. En la reescritura HTTP de Next 16.4.5 se conserva `X-Forwarded-For`. Por eso Next descarta la cadena entrante y, con HTTPS público, pone en su lugar la única IP válida de `X-Real-IP`. La API solo la usa desde loopback. Sin ese dato, con varias IP o en local, usa la dirección del socket. No exponer Next directamente ni interponer otra pasarela sin revisar esta cadena.
+
+### Comprobación tras el primer despliegue autorizado
+
+- Verificar el dominio, el 200 de salud, la redirección a `/login`, el cambio de contraseña inicial, la cookie segura y el rechazo de un Origin local. Comprobar con dos clientes la IP que identifica cada sesión, sin volcar cookies al log.
+- Programar copias del volumen y comprobar una restauración fuera de línea. Invalidar sesiones y revisar tareas antes de reabrir. Mantener la clave maestra separada de las copias.
+- En una ventana sin operaciones, verificar que un nuevo arranque conserva la cuenta en `/data/mainnet`. No desplegar durante lanzamientos ni ventas programadas.
+
+<details>
+<summary>Antecedentes históricos de A2, sustituidos por el plan multiusuario</summary>
 
 Contexto original: Nicol quiere añadir registro de usuarios y alojar Nox en Vercel si es posible. Hoy Nox es una herramienta **privada, local y de un solo operador** (`AGENTS.md`); esa premisa no se cambia en `AGENTS.md` hasta que Nicol decida la pregunta de abajo.
 
@@ -73,3 +111,5 @@ Contexto original: Nicol quiere añadir registro de usuarios y alojar Nox en Ver
 **Si después hay otra persona:** su propio VPS (o su propia instancia con su usuario del sistema, su carpeta de datos y su puerto), nunca datos compartidos.
 
 **Pendiente de Nicol:** proveedor y región, dominio (o subdominio) y si de momento es solo para él. Publicación y despliegue solo cuando lo pida.
+
+</details>

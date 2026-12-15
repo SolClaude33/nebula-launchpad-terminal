@@ -87,14 +87,17 @@ describe("Login y sesiones", () => {
   });
 
   it("la cookie es HttpOnly y SameSite; Secure solo con un origen público https", async () => {
-    const a = track(await makeApp());
+    const a = track(await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" }));
     const r = await login(a.app, { username: "admin", password: PW });
     expect(String(r.headers["set-cookie"])).toMatch(/^nox_session=[\w-]{20,}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/);
-    const pub = track(await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock", publicOrigin: "https://nox.example.com" }));
+    const pub = track(await buildApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock", publicOrigin: "https://nox.example.com", masterKey: TEST_MASTER_KEY, bootstrapAdmin: { username: "admin", password: PW, mustChangePassword: false } }));
     const r2 = await pub.app.inject({ method: "POST", url: "/api/auth/login", headers: { host: "nox.example.com", origin: "https://nox.example.com", "content-type": "application/json" }, payload: JSON.stringify({ username: "admin", password: PW }) });
     expect(r2.statusCode).toBe(200);
     expect(String(r2.headers["set-cookie"])).toMatch(/; Secure$/);
-    // otro origen u otro host, rechazados también en el login
+    // El Host de loopback sirve para el transporte de Next, pero el Origin debe ser el público.
+    expect((await login(pub.app, { username: "admin", password: PW })).statusCode).toBe(403);
+    expect((await login(pub.app, { username: "admin", password: PW }, "https://nox.example.com")).statusCode).toBe(200);
+    expect((await pub.app.inject({ method: "GET", url: "/api/health", headers: { host: "localhost:4317" } })).statusCode).toBe(403);
     expect((await login(pub.app, { username: "admin", password: PW }, "https://evil.example.com")).statusCode).toBe(403);
   });
 
