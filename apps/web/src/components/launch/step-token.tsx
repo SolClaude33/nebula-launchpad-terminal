@@ -87,12 +87,11 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
   ] as const;
 
   return (
-    <div>
-      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px] min-[106rem]:grid-cols-[minmax(0,1fr)_38%]">
         {/* ── TOKEN ── */}
-        <section aria-label="Token" className="isle">
+        <section aria-label="Token" className="isle flex flex-col">
           <p className="sec-head">Token</p>
-          <div className="space-y-3 px-4 pt-2 pb-4">
+          <div className="launch-body launch-fields flex flex-auto flex-col">
             <div>
               <GroupLabel>Identidad</GroupLabel>
               <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
@@ -105,7 +104,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
               </div>
             </div>
 
-            <FieldCard id="description" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} on={!!d.description.trim()} error={fe.description}>
+            <FieldCard id="description" className="launch-description flex flex-auto flex-col" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} on={!!d.description.trim()} error={fe.description}>
               <textarea id="description" rows={3} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby={fe.description ? "description-msg" : undefined} placeholder="Qué es y por qué existe, en dos frases." className="fcard-input mt-0.5 resize-y !text-[14px] !font-normal leading-relaxed" />
             </FieldCard>
 
@@ -125,10 +124,10 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
         </section>
 
         {/* ── IMAGEN ── */}
-        <section aria-label="Imagen" className="isle">
+        <section aria-label="Imagen" className="isle flex flex-col">
           <p className="sec-head">Imagen</p>
-          <div className="px-4 pt-2 pb-4">
-            <div className="fcard !items-stretch !gap-4 !p-3">
+          <div className="launch-media flex flex-auto flex-col px-4 pt-2 pb-4">
+            <div className="fcard !items-center !gap-4 !p-[calc(12px+var(--air)/2)]">
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -140,7 +139,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
                   setDrag(false);
                   onFile(e.dataTransfer.files[0]);
                 }}
-                className={`relative size-[112px] shrink-0 overflow-hidden rounded-[var(--radius-md)] border transition-colors ${drag ? "border-pick bg-[color-mix(in_oklab,var(--pick)_8%,transparent)]" : d.image ? "border-line-strong bg-[var(--field)]" : "border-dashed border-line-strong bg-[var(--field)]"}`}
+                className={`launch-preview relative shrink-0 overflow-hidden rounded-[var(--radius-md)] border transition-colors ${drag ? "border-pick bg-[color-mix(in_oklab,var(--pick)_8%,transparent)]" : d.image ? "border-line-strong bg-[var(--field)]" : "border-dashed border-line-strong bg-[var(--field)]"}`}
               >
                 {d.image ? (
                   !d.image.url ? (
@@ -220,13 +219,12 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
             </div>
             <p className="mt-3 text-[12px] leading-relaxed text-muted">La imagen se sube al elegirla; los metadatos, al lanzar. Sin subida terminada no se puede lanzar.</p>
 
-            <div className="mt-5">
+            <div className="mt-auto pt-[calc(20px+var(--air))]">
               <GroupLabel>Clonar metadatos</GroupLabel>
               <CloneBar clone={clone} />
             </div>
           </div>
         </section>
-      </div>
     </div>
   );
 }

@@ -112,6 +112,9 @@
   --c-gray: #6e6e73;
 }
 
+/* Ventana alta (también a 1920 × 1080 con la escala): el asistente usa piezas más grandes */
+@custom-variant tall (@media (min-height: 860px));
+
 @theme inline {
   --color-bg: var(--bg);
   --color-surface-1: var(--surface-1);
@@ -442,11 +445,34 @@
 
 /* Línea de tiempo del lanzamiento: el bloque de una wallet, de su compra a su venta (como un evento de calendario):
    franja del color del papel a la izquierda, relleno de ese color, y hacia la venta el relleno pasa al rojo. */
+.tl-track {
+  height: 60px;
+}
+/* Pistas que crecen con el alto disponible (Parámetros y Revisar), con tope */
+.tl-lane-fill {
+  flex: 1 0 60px;
+  max-height: 96px;
+}
+.tl-lane-fill .tl-track {
+  height: auto;
+  min-height: 60px;
+}
+/* Con `fill` las pistas parten de 52 px (caben más wallets) y crecen hasta 96 px si sobra alto */
+.tl-compact .tl-lane-fill {
+  flex-basis: 52px;
+}
+.tl-compact .tl-lane-fill .tl-track {
+  min-height: 52px;
+}
+.tl-compact .tl-block {
+  top: 6px;
+  bottom: 6px;
+}
 .tl-block {
   position: absolute;
   top: 8px;
+  bottom: 8px;
   display: flex;
-  height: 44px;
   min-width: 96px;
   align-items: center;
   overflow: hidden;
@@ -851,7 +877,8 @@
 
 /* Alto útil bajo la barra superior y sobre la de estado: las pantallas de trabajo (Live, Wallets) lo llenan entero */
 .app-fill {
-  height: calc(var(--vh100) - var(--topbar-h) - var(--status-h) - var(--banner-h));
+  --app-height: calc(var(--vh100) - var(--topbar-h) - var(--status-h) - var(--banner-h));
+  height: var(--app-height);
 }
 
 /* Pestaña en cápsula (pasos del asistente, filtros del feed, marcos del gráfico): la activa se rellena */
@@ -884,6 +911,54 @@
 }
 
 /* Asistente: las superficies y los huecos separan secciones. Reservar anillos para foco, estado y selección. */
+/*
+ * Asistente a toda la altura útil, como el Live. La altura es un mínimo: un error largo o una ventana baja alargan la
+ * página en lugar de esconder acciones. `--air` es el aire que sobra en vertical (0 hasta ~630 px de alto útil, 24 px
+ * como mucho): crece el espacio entre grupos, el relleno y algunas piezas con tope (tarjetas de elección, el esquema
+ * de Modo, la imagen). Lo que sobra después va entre grupos o al pie de la isla, nunca a estirar cajas vacías.
+ */
+:root {
+  --air: 0px;
+}
+.launch-wizard {
+  height: auto;
+  min-height: var(--app-height);
+  --air: clamp(0px, (var(--app-height) - 630px) / 16, 24px);
+}
+.launch-body {
+  gap: calc(14px + var(--air));
+  padding: calc(8px + var(--air) / 2) calc(16px + var(--air) / 2) calc(16px + var(--air) / 2);
+}
+.launch-fields .fcard {
+  padding-block: calc(8px + var(--air) / 3);
+}
+.launch-description > .fcard,
+.launch-description .fcard > div,
+.launch-description textarea {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+.launch-description .fcard > div {
+  align-self: stretch;
+}
+.launch-preview {
+  width: min(60%, 112px + var(--air) * 9);
+  aspect-ratio: 1;
+}
+/* Esquema de Modo: las fichas crecen con el aire; la caja se ajusta a ellas */
+.diagram-chip,
+.diagram-wait {
+  height: calc(26px + var(--air));
+}
+.diagram-chip {
+  padding-inline: calc(8px + var(--air) / 2);
+  font-size: calc(12px + var(--air) / 8);
+}
+.diagram-caption,
+.diagram-wait {
+  font-size: calc(10.5px + var(--air) / 16);
+}
 .launch-wizard .isle {
   border: 0;
 }

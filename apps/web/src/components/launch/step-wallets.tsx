@@ -21,8 +21,6 @@ type Role = "none" | "dev" | "bundle" | "snipe";
 const TONE: Record<Role, string> = { none: "var(--c-gray)", dev: "var(--c-purple)", bundle: "var(--c-mint)", snipe: "var(--c-green)" };
 const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "N/D");
 const COLS = "grid grid-cols-[minmax(0,1fr)_84px_224px_112px] items-center gap-3";
-// alto de la lista: lo que queda de la ventana bajo barras, pestañas, cabeceras y pie del asistente
-const LIST_H = "max-h-[max(190px,calc(var(--vh100)-415px-var(--banner-h)))]";
 const tc = (tone: string) => ({ "--tc": tone }) as React.CSSProperties;
 
 export function StepWallets() {
@@ -130,9 +128,8 @@ export function StepWallets() {
   const suffix = "num pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[11px] text-faint";
 
   return (
-    <div>
-      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px]">
-        <section aria-label="Tus wallets" className={`isle min-w-0${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px] min-[106rem]:grid-cols-[minmax(0,1fr)_30%]">
+        <section aria-label="Tus wallets" className={`isle flex min-w-0 flex-col${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
           <p className="sec-head">
             Tus wallets <span className="tracking-normal text-faint normal-case">· papel y compra de cada una</span>
           </p>
@@ -222,14 +219,22 @@ export function StepWallets() {
             <span className="telemetry text-center">Papel</span>
             <span className="telemetry text-right">Compra</span>
           </div>
-          <ul id="plan" tabIndex={0} aria-label="Wallets y su papel" className={`scroll-thin relative overflow-y-scroll ${LIST_H}`}>
+          <ul id="plan" tabIndex={0} aria-label="Wallets y su papel" className="scroll-thin relative h-0 min-h-[168px] flex-auto overflow-y-scroll">
             {!loaded && <li className="skeleton mx-6 my-3 h-10" />}
-            {loaded && shown.length === 0 && <li className="px-4 py-6 text-center text-[12.5px] text-muted">{usable.length ? "Ninguna wallet con este filtro." : "Aún no tienes wallets. Créalas en Wallets."}</li>}
+            {loaded && shown.length === 0 && <li className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-[13px] text-muted">
+              {usable.length ? "Ninguna wallet con este filtro." : (
+                <>
+                  <p className="text-[16px] font-semibold text-fg">Aún no tienes wallets</p>
+                  <p>Necesitas una wallet dev para crear el token. Puedes añadir más para las compras.</p>
+                  <Link href="/wallets" className="btn btn-primary mt-2 h-9">Crear o importar wallets</Link>
+                </>
+              )}
+            </li>}
             {shown.map((w) => {
               const r = roleOf(w.id);
               const text = r === "dev" ? d.devBuy : amountOf(w.id);
               return (
-                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative py-1 pr-4 pl-4 ${r !== "none" ? "bg-surface-2/60 hover:bg-fill" : "hover:bg-fill"}`}>
+                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative py-[calc(4px+var(--air)/2)] pr-4 pl-4 ${r !== "none" ? "bg-surface-2/60 hover:bg-fill" : "hover:bg-fill"}`}>
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span aria-hidden className={`tile size-[26px] text-[10.5px] font-bold ${r === "none" ? "tile-off" : "role-badge"}`}>
                       {badgeOf(w.id)}
@@ -271,7 +276,7 @@ export function StepWallets() {
           <p className="sec-head">
             Catálogo <span className="tracking-normal text-faint normal-case">· quién hace qué</span>
           </p>
-          <div className={`scroll-thin relative space-y-2.5 overflow-y-auto px-4 py-3 lg:max-h-[max(280px,calc(var(--vh100)-340px-var(--banner-h)))]`}>
+          <div className="scroll-thin relative h-0 min-h-[265px] flex-auto space-y-2.5 overflow-y-auto px-4 py-3">
             <div id="devWallet" tabIndex={-1}>{roleCard("Dev", <Diamond className="size-4" strokeWidth={2.3} />, d.devWalletId ? [d.devWalletId] : [], "1 obligatoria · crea el token", toLamports(d.devBuy), () => d.devBuy, "Elige la wallet dev en la lista.")}</div>
             {buys ? (
               <>
@@ -288,7 +293,6 @@ export function StepWallets() {
             <span className="num text-[14px] font-semibold">{fmtLamports(toLamports(d.devBuy) + (buys ? totalBuys : 0n), 3)}</span>
           </p>
         </aside>
-      </div>
     </div>
   );
 }

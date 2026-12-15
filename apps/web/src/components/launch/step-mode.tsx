@@ -18,7 +18,7 @@ const MODES: { id: ModeId; title: string; tag: string; icon: typeof Rocket }[] =
   { id: "manual", title: "Manual", tag: "Solo la dev", icon: Rocket },
 ];
 
-const chip = "inline-flex h-[26px] items-center rounded-[var(--radius-xs)] border px-2 text-[12px] tabular-nums whitespace-nowrap";
+const chip = "diagram-chip inline-flex items-center rounded-[var(--radius-xs)] border tabular-nums whitespace-nowrap";
 
 /** Esquema del modo: fichas en fila, con un corchete bajo lo que va junto. */
 function HowItWorks({ id }: { id: ModeId }) {
@@ -28,25 +28,25 @@ function HowItWorks({ id }: { id: ModeId }) {
     <div className="flex flex-col items-center gap-1">
       <div className="flex gap-1">{children}</div>
       <span aria-hidden className={`h-1.5 w-full rounded-b-[3px] border-x border-b ${tone}`} />
-      <span className="text-[10.5px] whitespace-nowrap text-faint">{label}</span>
+      <span className="diagram-caption whitespace-nowrap text-faint">{label}</span>
     </div>
   );
   const wait = (t: string) => (
-    <span aria-hidden className="num flex h-[26px] items-center gap-1 self-start text-[10px] whitespace-nowrap text-faint">
+    <span aria-hidden className="diagram-wait num flex items-center gap-1 self-start whitespace-nowrap text-faint">
       <span className="h-px w-2 bg-line-strong" />
       {t}
       <span className="h-px w-2 bg-line-strong" />
     </span>
   );
   return (
-    <section aria-label={`Cómo funciona ${m.title}`} className="rounded-[var(--radius-md)] bg-fill p-3">
-      <p className="flex items-center gap-2 text-[13px]">
-        <Icon className="size-4"  aria-hidden />
+    <section aria-label={`Cómo funciona ${m.title}`} className="rounded-[var(--radius-md)] bg-fill p-[calc(12px+var(--air)/2)]">
+      <p className="flex items-center gap-2 text-[length:calc(13px+var(--air)/12)]">
+        <Icon className="size-4" aria-hidden />
         <span className="font-semibold">{m.title}</span>
         <span className="text-muted">Cómo funciona</span>
       </p>
-      <div className="scroll-thin mt-2.5 overflow-x-auto rounded-[var(--radius-sm)] bg-[var(--field)] px-3 pt-3 pb-2">
-        <div className="mx-auto flex w-fit items-start gap-1.5">
+      <div className="scroll-thin mt-[calc(10px+var(--air)/2)] overflow-x-auto rounded-[var(--radius-sm)] bg-[var(--field)] px-3 pt-[calc(12px+var(--air)*1.5)] pb-[calc(8px+var(--air)*1.5)]">
+        <div className="mx-auto flex w-fit shrink-0 items-start gap-1.5">
           {group("una transacción", <span className={`${chip} border-line-strong bg-surface-2 font-medium text-fg`}>Creación + dev buy</span>)}
           {id !== "manual" &&
             group(
@@ -91,7 +91,7 @@ function HowItWorks({ id }: { id: ModeId }) {
           )}
         </div>
       </div>
-      <p className="mt-2 text-[12.5px] leading-snug text-muted">
+      <p className="mt-[calc(8px+var(--air)/2)] max-w-[110ch] text-[length:calc(12.5px+var(--air)/12)] leading-snug text-muted">
         {id === "quick" && (
           <>
             Crear el token y el dev buy van en <strong className="text-fg">la misma transacción</strong>; el bundle (hasta 4 wallets, opcional) entra atómico en ese bloque. Después compra el snipe, <strong className="text-fg">una wallet tras otra</strong>, sin esperas que configurar.
@@ -131,9 +131,9 @@ function BuyPlan() {
   return (
     <aside aria-label="Plan de compra" className="flex flex-col isle">
       <p className="sec-head">Plan de compra</p>
-      <ul className="flex-1">
+      <ul className="scroll-thin h-0 min-h-[220px] flex-auto overflow-y-auto">
         {rows.map((r) => (
-          <li key={r.key} className="flex items-center gap-3 px-4 py-1.5 text-[12.5px]">
+          <li key={r.key} className="flex items-center gap-3 px-4 py-[calc(6px+var(--air)/1.5)] text-[13px]">
             <span className="min-w-0 flex-1">
               <span className={`telemetry block text-[9.5px] ${r.tone}`}>{r.role}</span>
               <span className={`block truncate ${r.name === "sin elegir" ? "text-faint" : ""}`}>{r.name}</span>
@@ -144,7 +144,7 @@ function BuyPlan() {
             </span>
           </li>
         ))}
-        {buys && bundle.length + plan.length === 0 && <li className="px-4 py-4 text-[12.5px] text-muted">Aún no hay wallets en el bundle ni en el snipe: se eligen en el paso siguiente.</li>}
+        {buys && bundle.length + plan.length === 0 && <li className="px-4 py-4 text-[12.5px] text-muted">Elige las wallets del bundle y del snipe en el paso siguiente.</li>}
         {!buys && <li className="px-4 py-4 text-[12.5px] text-muted">Manual: solo compra la wallet dev, al crear el token.</li>}
       </ul>
       <p className="flex items-baseline justify-between px-4 py-2 text-[12.5px]">
@@ -161,28 +161,27 @@ export function StepMode() {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   return (
-    <div>
-      <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="isle">
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_340px] min-[106rem]:grid-cols-[minmax(0,1fr)_30%]">
+        <div className="isle flex flex-col">
           <p className="sec-head">Lanzamiento</p>
-          <div className="space-y-3 px-4 pt-2 pb-4">
+          <div className="launch-body flex flex-auto flex-col">
             <div role="radiogroup" aria-label="Modo de lanzamiento" className="grid grid-cols-3 gap-2.5">
               {MODES.map((m) => {
                 const on = d.launchMode === m.id;
                 const Icon = m.icon;
                 return (
-                  <PickCard key={m.id} on={on} onClick={() => set({ launchMode: m.id })} title={m.title} sub={m.tag} icon={<Icon className="size-5" />} />
+                  <PickCard key={m.id} large on={on} onClick={() => set({ launchMode: m.id })} title={m.title} sub={m.tag} icon={<Icon className="size-5" />} />
                 );
               })}
             </div>
 
             <HowItWorks id={d.launchMode} />
 
-            {buysAfterCreate(d) ? <GuardPanel /> : <p className="rounded-[var(--radius-md)] bg-fill p-4 text-[12.5px] text-muted">En Manual solo se crea el token con el dev buy: no hay compras de tus wallets que proteger con el Launch Guard.</p>}
+            {/* el Launch Guard, anclado al pie de la isla: lo que sobra de alto queda encima, no dentro de las cajas */}
+            <div className="mt-auto">{buysAfterCreate(d) ? <GuardPanel /> : <p className="rounded-[var(--radius-md)] bg-fill p-4 text-[12.5px] text-muted">En Manual solo se crea el token con el dev buy: no hay compras de tus wallets que proteger con el Launch Guard.</p>}</div>
           </div>
         </div>
         <BuyPlan />
-      </div>
     </div>
   );
 }

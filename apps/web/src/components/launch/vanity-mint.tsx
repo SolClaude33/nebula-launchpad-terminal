@@ -76,6 +76,19 @@ export function VanityMint({ draftId }: { draftId: string }) {
         )}
       </div>
 
+      {/* Ventana alta: la forma de la dirección, en grande (la ligada o la que se busca) */}
+      <p aria-hidden className="num mt-3 hidden truncate rounded-[var(--radius-sm)] bg-[var(--field)] px-4 py-[calc(10px+var(--air)/2)] text-[length:calc(15px+var(--air)/3)] tracking-[0.02em] text-faint tall:block">
+        {st?.bound ? (
+          <span className="text-fg">{st.bound}</span>
+        ) : (
+          <>
+            <span className="text-fg">{prefix}</span>
+            {"•".repeat(Math.max(8, 26 - pattern.length))}
+            <span className="text-fg">{suffix}</span>
+          </>
+        )}
+      </p>
+
       <div role="tablist" aria-label="Cómo obtener el mint" className="mt-3 inline-flex gap-1 rounded-[var(--radius-sm)] bg-fill p-1">
         {(
           [
@@ -101,7 +114,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
               <input value={suffix} onChange={(e) => setSuffix(e.target.value.trim())} maxLength={5} disabled={running} className="field num h-9 w-28" placeholder="pump" />
             </label>
             <label className="mb-2 flex items-center gap-1.5 text-[12.5px]">
-              <input type="checkbox" checked={ci} onChange={(e) => setCi(e.target.checked)} disabled={running} className="size-3.5 accent-[var(--accent-a)]" /> Sin distinguir mayúsculas
+              <input type="checkbox" checked={ci} onChange={(e) => setCi(e.target.checked)} disabled={running} className="size-3.5 accent-accent" /> Sin distinguir mayúsculas
             </label>
             {running ? (
               <button type="button" onClick={() => post("cancel")} disabled={busy} className="btn h-9 px-3 text-[12.5px]">
