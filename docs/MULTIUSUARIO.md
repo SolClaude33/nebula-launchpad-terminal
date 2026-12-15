@@ -159,6 +159,14 @@ Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test
   - El diagnóstico (solo admin) lleva recuentos agregados de todas las cuentas y, con detalle, solo lo del propio admin.
   - Los cambios de ajustes globales y la copia automática van a `audit_log`.
 
+## Revisión de Codex, ronda 1 (2026-12-15)
+
+4 bloqueantes, 10 importantes y 3 menores; arreglados en `7b191fe` y `fe4ccf9`, con un test por escenario en `test/review-r1.test.ts`.
+- **Registro de ids (`client_id`, `src/client-ids.ts`):** cada id que elige el cliente (borrador = lanzamiento, preset, orden, tarea, envío o quema de tokens) queda reservado para su cuenta con `claimId`, de forma síncrona y antes de la primera espera. No se libera al borrar la fila: otra cuenta nunca hereda lo que colgaba de él. Los ids de tarea son de un solo uso, porque sus ejecuciones y órdenes hijas siguen existiendo.
+- **Generación por cuenta (`src/active.ts`):** desactivar una cuenta sube su generación en memoria. Todo lo que estaba esperando (cupo del RPC, blockhash, comprobación previa, confirmación) se para, aunque la cuenta se reactive antes de que acabe la espera. El sender la comprueba justo antes de cada envío físico, en cada reintento, en cada región de Jito y en los reenvíos. Lanzamientos, programados y automatizaciones la comprueban tras cada espera, y una transición del motor nunca pisa un PAUSED.
+- **Una sola instancia:** las reservas en memoria y la generación suponen un único proceso del servidor. Con SQLite ya es así: en Railway, una réplica.
+- **Diagnóstico:** solo lleva direcciones del admin, y el log del servidor ya no incluye el símbolo de los prevuelos.
+
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
 - Ver la private key sin reconfirmar: quien robe una sesión abierta puede llevarse las claves de ese usuario.
