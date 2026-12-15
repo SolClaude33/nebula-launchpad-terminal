@@ -13,6 +13,7 @@ import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import type { EmptyTokenAccount } from "./chain/types";
+import { assertActive, generation } from "./active";
 
 /** Cuentas por transacción: ~16 cierres + 2 firmas caben con margen en 1.232 bytes (medido en el test). */
 export const CLOSE_CHUNK = 16;
@@ -102,7 +103,7 @@ export class Reclaim {
         const tx = await chain.adapter.buildCloseAccountsTx({ owner: w.address, dest: dest.address, accounts: chunk });
         // REQ-COST-001: el neto sale de simular y leer el saldo posterior del destino (rent − fee)
         const before = (await chain.reader.balances([dest.address])).get(dest.address) ?? 0n;
-        const sim = await chain.sender.send(tx, { idempotencyKey: `reclaim-preview:${id}:${w.id}:${i}`, owner: userId, simulateOnly: true, watch: dest.address });
+        const sim = await chain.sender.send(tx, { idempotencyKey: `reclaim-preview:${id}:${w.id}:${i}`, owner: userId, gen: generation(userId), simulateOnly: true, watch: dest.address });
         if (sim.status === "simulated" && sim.postLamports !== undefined) {
           const net = sim.postLamports - before;
           rows.push({ w, accounts: chunk, expected: net, fee: rent - net, skip: net <= 0n ? "No compensa: la fee supera el rent de estas cuentas." : null });
@@ -147,6 +148,7 @@ export class Reclaim {
   }
 
   async execute(userId: string, id: string) {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     this.locked();
     const v = this.view(userId, id);
     if (v.status !== "PREVIEW") return v;
@@ -160,18 +162,21 @@ export class Reclaim {
       const now = new Set((await chain.reader.emptyTokenAccounts(it.owner)).map((a) => a.address));
       if (it.accountList.some((a) => !now.has(a.address))) throw Object.assign(new Error("Alguna cuenta ya no está vacía o ya se cerró. Prepara la recuperación de nuevo."), { statusCode: 409, code: "PREVIEW_CHANGED" });
     }
+    assertActive(this.db(), userId, gen);
     this.db().prepare("UPDATE reclaim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     logActivity(this.db(), userId, "wallets.reclaim", `Recuperar rent iniciado: ${v.totals.accounts} cuentas (≈ ${(Number(v.totals.net) / 1e9).toFixed(4)} SOL netos a ${v.to.label})`);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
   async resume(userId: string, id: string) {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     this.locked();
     const v = this.view(userId, id);
     if (v.status !== "PAUSED") return v;
+    assertActive(this.db(), userId, gen);
     this.db().prepare("UPDATE reclaim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
@@ -181,7 +186,7 @@ export class Reclaim {
     return this.show(id);
   }
 
-  private async run(id: string) {
+  private async run(id: string, gen: number) {
     if (this.running.has(id)) return;
     this.running.add(id);
     try {
@@ -199,7 +204,7 @@ export class Reclaim {
         const accounts = it.accountList.map((a) => ({ ...a, lamports: BigInt(a.lamports) }));
         let res;
         try {
-          res = await chain.sender.send(await chain.adapter.buildCloseAccountsTx({ owner: it.owner, dest, accounts }), { idempotencyKey: key, owner: this.ownerOf(id) });
+          res = await chain.sender.send(await chain.adapter.buildCloseAccountsTx({ owner: it.owner, dest, accounts }), { idempotencyKey: key, owner: this.ownerOf(id), gen });
         } catch (e) {
           if (e instanceof VaultError && e.code === "NO_KEY") {
             upd.run("FAILED", null, null, e.message, id, it.ord);

@@ -31,7 +31,7 @@ describe("Cuenta desactivada", () => {
     expect((await a("GET", "/api/auth/me")).status).toBe(200);
     expect(() => ctx.vault.signMessage(bId, addr, new Uint8Array([1, 2, 3]))).toThrow(expect.objectContaining({ code: "ACCOUNT_DISABLED" }));
     const tx = await ctx.chain.get().transfers.build(addr, [{ to: addr, lamports: 1n }]);
-    await expect(ctx.chain.get().sender.send(tx[0], { idempotencyKey: "off-1", owner: bId })).rejects.toMatchObject({ code: "ACCOUNT_DISABLED" });
+    await expect(ctx.chain.get().sender.send(tx[0], { gen: 0, idempotencyKey: "off-1", owner: bId })).rejects.toMatchObject({ code: "ACCOUNT_DISABLED" });
     expect(ctx.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE idempotency_key = 'off-1'").get()).toEqual({ n: 0 });
 
     // Reactivarla no reanuda nada
@@ -61,8 +61,8 @@ describe("Claves de envío", () => {
     ctx.db().prepare("INSERT INTO tx(idempotency_key, kind, signature, status, payer, created_at, updated_at, user_id) VALUES('k-admin', 'transfer', 'SigAdmin', 'CONFIRMED', 'PayerA', 0, 0, ?)").run(ctx.uid);
     const { sender, transfers } = ctx.chain.get();
     const tx = (await transfers.build(addr, [{ to: addr, lamports: 1n }]))[0];
-    await expect(sender.send(tx, { idempotencyKey: "k-admin", owner: bId })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(sender.sendBundle([{ tx, idempotencyKey: "k-admin" }], { owner: bId, bundleKey: "bk" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(sender.send(tx, { gen: 0, idempotencyKey: "k-admin", owner: bId })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(sender.sendBundle([{ tx, idempotencyKey: "k-admin" }], { gen: 0, owner: bId, bundleKey: "bk" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(ctx.db().prepare("SELECT signature, user_id AS u FROM tx WHERE idempotency_key = 'k-admin'").get()).toEqual({ signature: "SigAdmin", u: ctx.uid });
   });
 });

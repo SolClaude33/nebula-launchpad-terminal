@@ -15,6 +15,7 @@ import type { Live } from "./live";
 import { isOnCurve, isValidAddress } from "./chain/transfers";
 import { notFound, ownedWallets } from "./owner";
 import { claimId } from "./client-ids";
+import { generation } from "./active";
 
 const Amount = { pct: z.number().gt(0).max(100).optional(), tokensEach: z.string().regex(/^\d+$/).optional() };
 const Base = z.object({ id: z.string().uuid(), mint: z.string().refine(isValidAddress, "Token no válido"), walletIds: z.array(z.string()).min(1).max(50), ...Amount });
@@ -104,14 +105,15 @@ export class TokenOps {
     claimId(this.db(), "tokenop", input.id, userId, "Operación no encontrada.");
     if (this.running.has(key)) throw Object.assign(new Error("Esta operación ya está en marcha."), { statusCode: 409 });
     this.running.add(key);
+    const gen = generation(userId);
     try {
-      return await this.run(userId, kind, input);
+      return await this.run(userId, kind, input, gen);
     } finally {
       this.running.delete(key);
     }
   }
 
-  private async run(userId: string, kind: "send" | "burn", input: SendInput | BurnInput) {
+  private async run(userId: string, kind: "send" | "burn", input: SendInput | BurnInput, gen: number) {
     const symbol = await this.symbolOf(userId, input.mint).catch(() => null);
     if (kind === "burn") {
       const want = symbol ? norm(symbol) : "QUEMAR";
@@ -128,7 +130,7 @@ export class TokenOps {
         const tx = kind === "send" ? await chain.adapter.buildTokenTransferTx({ mint: input.mint, from: it.address, to: (input as SendInput).to, tokens: BigInt(it.amount) }) : await chain.adapter.buildBurnTx({ mint: input.mint, owner: it.address, tokens: BigInt(it.amount) });
         let res;
         try {
-          res = await chain.sender.send(tx, { idempotencyKey: `${kind === "send" ? "tsend" : "burn"}:${input.id}:${it.walletId}`, owner: userId });
+          res = await chain.sender.send(tx, { idempotencyKey: `${kind === "send" ? "tsend" : "burn"}:${input.id}:${it.walletId}`, owner: userId, gen });
         } catch (e) {
           if (e instanceof VaultError) {
             it.status = "PENDING";

@@ -12,6 +12,7 @@ import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import { isOnCurve, isValidAddress } from "./chain/transfers";
 import type { PreparedTx } from "./chain/types";
+import { assertActive, generation } from "./active";
 
 export const OperationInput = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("transfer"), fromId: z.string(), to: z.string().trim(), lamports: z.string().regex(/^\d+$/).optional(), max: z.boolean().optional() }),
@@ -219,6 +220,7 @@ export class Operations {
 
   /** Ejecuta el plan guardado. Llamar dos veces con el mismo id no duplica nada. */
   async execute(userId: string, id: string): Promise<OperationView> {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     const op = this.get(userId, id);
     if (op.status !== "PREVIEW") return op;
     if (op.errors.length) throw Object.assign(new Error(op.errors.join(" ")), { statusCode: 400 });
@@ -231,6 +233,7 @@ export class Operations {
       this.db().prepare("UPDATE operation SET plan = ?, fee_total = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(JSON.stringify(fresh), Number(fresh.feeTotal), Date.now(), id, userId);
       throw Object.assign(new Error("El coste o los saldos han cambiado desde la vista previa. Revisa y vuelve a confirmar."), { statusCode: 409, code: "PREVIEW_CHANGED" });
     }
+    assertActive(this.db(), userId, gen);
     const db = this.db();
     db.transaction(() => {
       const ins = db.prepare("INSERT INTO operation_item(op_id, idx, chunk, from_addr, to_addr, lamports, status, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?)");
@@ -238,16 +241,18 @@ export class Operations {
       db.prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     })();
     logActivity(db, userId, `funds.${op.kind}`, `${op.kind === "withdraw" ? "Retiro" : op.kind === "disperse" ? "Dispersión" : op.kind === "collect" ? "Recolección" : "Transferencia"} iniciada: ${sol(BigInt(op.totalLamports))} en ${op.items.filter((i) => i.status === "PENDING").length} transferencias${op.external ? ` a ${op.external.address}` : ""}`);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
   async resume(userId: string, id: string) {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const op = this.get(userId, id);
     if (op.status !== "PAUSED") return op;
+    assertActive(this.db(), userId, gen);
     this.db().prepare("UPDATE operation SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
@@ -258,7 +263,7 @@ export class Operations {
     return this.show(id);
   }
 
-  private async run(id: string) {
+  private async run(id: string, gen: number) {
     if (this.running.has(id)) return;
     this.running.add(id);
     try {
@@ -276,7 +281,7 @@ export class Operations {
         const [tx] = await chain.transfers.build(items[0].from, items.map((i) => ({ to: i.to, lamports: BigInt(i.lamports) })));
         let res: Awaited<ReturnType<typeof chain.sender.send>>;
         try {
-          res = await chain.sender.send(tx as PreparedTx, { idempotencyKey: `op:${id}:${chunk}`, owner });
+          res = await chain.sender.send(tx as PreparedTx, { idempotencyKey: `op:${id}:${chunk}`, owner, gen });
         } catch (e) {
           if (e instanceof VaultError && e.code === "LOCKED") return this.pause(id, "Bóveda bloqueada");
           if (e instanceof VaultError && e.code === "NO_KEY") {

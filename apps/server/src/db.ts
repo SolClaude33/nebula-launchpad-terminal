@@ -399,6 +399,13 @@ export const MIGRATIONS: string[] = [
     SELECT 'tokenop', substr(idempotency_key, instr(idempotency_key, ':') + 1, instr(substr(idempotency_key, instr(idempotency_key, ':') + 1), ':') - 1), user_id, created_at
     FROM tx WHERE (idempotency_key LIKE 'tsend:%:%' OR idempotency_key LIKE 'burn:%:%');
   `,
+  // Revisión de Codex, ronda 2: se reservan también los ids de tareas ya borradas cuyas órdenes hijas o ejecuciones
+  // siguen ahí (no se pueden recrear), y un índice por id para la exclusividad entre tipos (`claimId`).
+  `
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'task', json_extract(config, '$.taskId'), user_id, created_at FROM trade_order WHERE json_extract(config, '$.taskId') IS NOT NULL;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT DISTINCT 'task', r.task_id, COALESCE(o.user_id, ''), r.at FROM task_run r LEFT JOIN trade_order o ON o.id = r.order_id;
+  CREATE INDEX client_id_by_id ON client_id(id);
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */

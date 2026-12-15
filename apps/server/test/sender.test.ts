@@ -37,8 +37,8 @@ describe("tx-sender · timeout de confirmación tras emitir", () => {
     const db = ownerDb(tmpDir());
     const { pool, calls } = stub({ status: "confirmed", height: 500 });
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1 });
-    expect((await s.send(tx, { owner: OWNER, idempotencyKey: "k1" })).status).toBe("confirmed");
-    expect(await s.send(tx, { owner: OWNER, idempotencyKey: "k1" })).toMatchObject({ status: "confirmed", reused: true });
+    expect((await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k1" })).status).toBe("confirmed");
+    expect(await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k1" })).toMatchObject({ status: "confirmed", reused: true });
     expect(calls.sent).toBe(1);
     db.close();
   });
@@ -47,10 +47,10 @@ describe("tx-sender · timeout de confirmación tras emitir", () => {
     const db = ownerDb(tmpDir());
     const { pool, calls } = stub({ status: "unknown", height: 500 });
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1 });
-    const a = await s.send(tx, { owner: OWNER, idempotencyKey: "k2" });
+    const a = await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k2" });
     expect(a).toMatchObject({ status: "pending", signature: expect.any(String) });
     expect((db.prepare("SELECT status FROM tx WHERE idempotency_key = 'k2'").get() as { status: string }).status).toBe("SENT");
-    const b = await s.send(tx, { owner: OWNER, idempotencyKey: "k2" });
+    const b = await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k2" });
     expect(b).toMatchObject({ status: "pending" });
     expect(calls.sent).toBe(1);
     db.close();
@@ -63,7 +63,7 @@ describe("tx-sender · timeout de confirmación tras emitir", () => {
       throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     };
     const s = new SolanaSender(pool, () => db, locked, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1 });
-    await expect(s.send(tx, { owner: OWNER, idempotencyKey: "k3" })).rejects.toMatchObject({ code: "LOCKED" });
+    await expect(s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k3" })).rejects.toMatchObject({ code: "LOCKED" });
     expect(calls.sent).toBe(0);
     db.close();
   });
@@ -72,7 +72,7 @@ describe("tx-sender · timeout de confirmación tras emitir", () => {
     const db = ownerDb(tmpDir());
     const { pool, calls } = stub({ status: "unknown", height: 500, confirmError: "fetch failed" });
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1 });
-    const r = await s.send(tx, { owner: OWNER, idempotencyKey: "k4" });
+    const r = await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k4" });
     expect(r).toMatchObject({ status: "pending", signature: expect.any(String) });
     expect((db.prepare("SELECT status FROM tx WHERE idempotency_key = 'k4'").get() as { status: string }).status).toBe("SENT");
     expect(calls.sent).toBe(1);
@@ -91,7 +91,7 @@ describe("tx-sender · caducidad y reenvíos (lanzamiento $BOB, 2026-11-07)", ()
     const { pool, calls } = stub({ status: "unknown", height: 500, confirmError: "Signature x has expired: block height exceeded." });
     const sigs = new Set<string>();
     const s = new SolanaSender(pool, () => db, () => randomBytes(64), { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0 });
-    const r = await s.send(tx, { owner: OWNER, idempotencyKey: "k5" });
+    const r = await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k5" });
     expect(r).toMatchObject({ status: "failed", code: "BLOCKHASH_EXPIRED" });
     expect(calls.sent).toBe(2);
     sigs.add((db.prepare("SELECT signature FROM tx WHERE idempotency_key = 'k5'").get() as { signature: string }).signature);
@@ -113,7 +113,7 @@ describe("tx-sender · caducidad y reenvíos (lanzamiento $BOB, 2026-11-07)", ()
     };
     const pool = { run: <T>(fn: (c: never) => Promise<T>) => fn(conn as never), tryRun: <T>(fn: (c: never) => Promise<T>) => fn(conn as never) } as unknown as RpcPool;
     const s = new SolanaSender(pool, () => db, sign, { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 50 });
-    expect((await s.send(tx, { owner: OWNER, idempotencyKey: "k6" })).status).toBe("confirmed");
+    expect((await s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "k6" })).status).toBe("confirmed");
     const afterConfirm = sent.length;
     expect(confirmed).toBe(true);
     expect(sent.length).toBeGreaterThanOrEqual(3); // envío + reenvíos

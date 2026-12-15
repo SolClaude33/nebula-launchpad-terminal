@@ -164,6 +164,8 @@ const fp = (c: LaunchConfig, mint: string, tipLamports: bigint, bundleTip = 0n) 
     .update(JSON.stringify({ ...c, draftId: undefined }) + mint + (tipLamports > 0n ? `|jito:${tipLamports}` : "") + ((c.bundle?.length ?? 0) > 0 && bundleTip > 0n ? `|bundle:${bundleTip}` : ""))
     .digest("hex");
 
+type FireSnap = { id: string; state: "WAITING" | "PAUSED"; at: number | null; fp: string | null; gen: number };
+
 export class Launches {
   private running = new Set<string>();
 
@@ -401,7 +403,7 @@ export class Launches {
           // justo antes de enviar, sin ningún await en medio: el bucle normal no puede adoptar a la vez
           if (!live() || Date.now() - pre.pre.at >= PRESIGN_TTL_MS) return;
           last = Date.now();
-          const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, owner, presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
+          const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, owner, gen: this.genOf(id), presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
           st.sends.set(h.walletId, { at: last, res });
         }
       })().catch((e) => this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`));
@@ -538,8 +540,7 @@ export class Launches {
       const v = await this.preflight(userId, cfg);
       if (!v.preflight?.ok) return v;
       // si desactivaron la cuenta durante la comprobación (aunque ya la hayan reactivado), no se lanza
-      assertActive(this.db(), userId, gen);
-      return await this.execute(userId, cfg.draftId);
+      return await this.execute(userId, cfg.draftId, gen);
     } finally {
       this.launching.delete(slot);
     }
@@ -548,8 +549,11 @@ export class Launches {
   /** Igual que `launchNow`, pero programa a una hora (a su hora se vuelve a comprobar todo). */
   async scheduleNow(userId: string, input: unknown, at: number) {
     const cfg = LaunchConfig.parse(input);
+    const gen = generation(userId);
     const v = await this.preflight(userId, cfg);
     if (!v.preflight?.ok) return v;
+    // desactivada (y quizá reactivada) durante la comprobación: no se programa nada
+    assertActive(this.db(), userId, gen);
     return this.schedule(userId, cfg.draftId, at);
   }
 
@@ -717,7 +721,8 @@ export class Launches {
   }
 
   /** REQ-LAUNCH-017: dry-run honesto. Simula create + dev buy; las compras de holders se comprueban (aún no hay curva que simular). */
-  async preflight(userId: string, input: unknown) {
+  /** `guard`: se mira justo antes de guardar el resultado (sin esperas en medio); si ya no se cumple, no se toca la fila (409 STALE). */
+  async preflight(userId: string, input: unknown, guard?: () => boolean) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const cfg = LaunchConfig.parse(input);
     this.claim(userId, cfg.draftId);
@@ -766,7 +771,7 @@ export class Launches {
     const tx = await timed("armar", chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" }));
     const transport = bundleTransport(this.chain.jito(userId), chain.kind === "mock" ? "mock" : "rpc");
     // Con compras en el bundle la propina única va en la última de esas compras, no en la creación.
-    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, owner: userId, simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
+    const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, owner: userId, gen: generation(userId), simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
     const wantTip = this.chain.tipFor("create", userId);
     const tipNote = bundle.length
       ? undefined
@@ -827,6 +832,7 @@ export class Launches {
     // el log del servidor es de todas las cuentas: el id del borrador, no el símbolo del token
     this.log(`Comprobación del lanzamiento ${cfg.draftId} en ${Date.now() - t0} ms (ms desde el inicio: ${Object.entries(ms).map(([k, v]) => `${k} ${v}`).join(", ")})`);
     const stored: Stored = { ...cfg, uri: meta.uri, preflight: { ok, checks, at: Date.now() } };
+    if (guard && !guard()) throw Object.assign(new Error("El lanzamiento cambió mientras se comprobaba."), { statusCode: 409, code: "STALE" });
     const now = Date.now();
     this.db()
       .prepare(
@@ -843,11 +849,18 @@ export class Launches {
   }
 
   /** REQ-LAUNCH-016: pulsar «Lanzar» dos veces nunca produce dos tokens. */
-  async execute(userId: string, id: string) {
+  /** Como mucho un lanzamiento en curso (creando o comprando) por cuenta. */
+  private assertLaunchSlot(userId: string, id: string) {
+    if (this.db().prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
+      throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para lanzar otro."), { statusCode: 429, code: "LIMIT" });
+    }
+  }
+
+  async execute(userId: string, id: string, gen = generation(userId)) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const r = this.mine(userId, id);
     if (r.status !== "PREPARED") return this.show(id);
-    assertActive(this.db(), userId);
+    assertActive(this.db(), userId, gen);
     const cfg = JSON.parse(r.config) as Stored;
     if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create", r.user_id), this.chain.bundleTip(r.user_id))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     assertUriForProfile(this.profile, cfg.uri);
@@ -860,9 +873,9 @@ export class Launches {
         throw Object.assign(new Error("El lanzamiento cambió mientras se comprobaba. Vuelve a Revisar."), { statusCode: 409 });
       }
       // Multiusuario: el cupo del RPC y de Jito es de todos; como mucho un lanzamiento en curso por cuenta
-      if (db.prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
-        throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para lanzar otro."), { statusCode: 429, code: "LIMIT" });
-      }
+      this.assertLaunchSlot(userId, id);
+      // la cuenta sigue activa con la generación de cuando se autorizó «Lanzar»
+      assertActive(db, userId, gen);
       db.prepare("DELETE FROM launch_buy WHERE launch_id = ?").run(id);
       const ins = db.prepare("INSERT INTO launch_buy(launch_id, ord, wallet_id, lamports, status, role) VALUES(?, ?, ?, ?, 'PENDING', ?)");
       bundle.forEach((h, i) => ins.run(id, i, h.walletId, Number(h.lamports), "bundle"));
@@ -878,7 +891,7 @@ export class Launches {
       this.prewatch?.(r.mint);
     } catch {}
     logActivity(db, userId, "launch.start", `Lanzamiento de $${cfg.symbol} (${buysAfterCreate(cfg.mode) ? `${MODE_LABEL[cfg.mode]}, ${bundle.length} en el bundle, ${snipes.length} en snipe` : "Manual"}) · mint ${r.mint}`);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
@@ -887,25 +900,29 @@ export class Launches {
     const r = this.mine(userId, id);
     // Programado en pausa: si su hora aún no ha llegado vuelve a esperar; si ya pasó, confirmar = lanzar ahora
     if (r.status === "PREPARED" && r.schedule_state === "PAUSED") {
-      clearPaused(this.db(), userId, [id]);
+      const gen = generation(userId);
+      assertActive(this.db(), userId, gen);
       if ((r.scheduled_at ?? 0) > this.clock()) {
-        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, userId);
-        return this.show(id);
+        clearPaused(this.db(), userId, [id]);
+        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND schedule_state = 'PAUSED'").run(this.clock(), id, userId);
+        return this.view(userId, id);
       }
-      await this.fire(id, true);
-      return this.show(id);
+      // ya vencido: confirmar = lanzar ahora, así que antes se mira el cupo (si no cabe, sigue en pausa y 429)
+      this.assertLaunchSlot(userId, id);
+      clearPaused(this.db(), userId, [id]);
+      await this.fire({ id, state: "PAUSED", at: r.scheduled_at, fp: r.preflight_fp, gen });
+      return this.view(userId, id);
     }
     if (r.status !== "PAUSED") return this.show(id);
-    assertActive(this.db(), userId);
+    const gen = generation(userId);
+    assertActive(this.db(), userId, gen);
     const db = this.db();
     const resumed = db.transaction(() => {
       // reanudar también cuenta para «un lanzamiento en curso por cuenta»
-      if (db.prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
-        throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para reanudar este."), { statusCode: 429, code: "LIMIT" });
-      }
+      this.assertLaunchSlot(userId, id);
       return db.prepare("UPDATE launch SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PAUSED'").run(r.paused_from ?? "CREATING", Date.now(), id, userId).changes;
     })();
-    if (resumed) void this.run(id);
+    if (resumed) void this.run(id, gen);
     return this.show(id);
   }
 
@@ -998,20 +1015,31 @@ export class Launches {
     // Los que llegan tarde (más de SCHEDULE_GRACE_MS) nunca se lanzan solos, esté la bóveda como esté
     const late = this.pauseScheduled("late");
     // owner: recorrido global del programador; cada disparo usa el dueño de su fila
-    const due = this.db().prepare("SELECT id FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' AND scheduled_at <= ?").all(this.clock()) as { id: string }[];
+    const due = this.db().prepare("SELECT id, user_id, scheduled_at, preflight_fp FROM launch WHERE status = 'PREPARED' AND schedule_state = 'WAITING' AND scheduled_at <= ? ORDER BY scheduled_at, id").all(this.clock()) as { id: string; user_id: string; scheduled_at: number; preflight_fp: string | null }[];
     if (!due.length) return late;
     if (!this.vault.isUnlocked()) return this.pauseScheduled("due-locked");
-    for (const d of due) await this.fire(d.id, false);
+    // la foto de cada uno, ANTES de cualquier espera: un disparo solo sigue si su fila y su cuenta no cambiaron
+    // mientras se comprobaban los anteriores (ni pausa, ni otra hora, ni otra huella, ni cuenta desactivada)
+    const snaps = due.map((d) => ({ id: d.id, state: "WAITING" as const, at: d.scheduled_at, fp: d.preflight_fp, gen: generation(d.user_id) }));
+    for (const s of snaps) await this.fire(s);
     return due.length;
   }
 
   /** Vuelve a hacer el dry-run con la configuración guardada y solo lanza si sigue en verde. */
-  private async fire(id: string, confirmed: boolean) {
+  private async fire(snap: FireSnap) {
+    const { id, gen } = snap;
+    const confirmed = snap.state === "PAUSED";
     if (this.firing.has(id)) return;
     this.firing.add(id);
     try {
-      const r = this.row(id)!;
-      const gen = generation(r.user_id);
+      const r = this.row(id);
+      if (!r) return;
+      // sigue siendo la misma programación, con su cuenta activa (la misma generación que cuando se autorizó)
+      const same = () => {
+        const cur = this.row(id);
+        return !!cur && cur.status === "PREPARED" && cur.schedule_state === snap.state && cur.scheduled_at === snap.at && cur.preflight_fp === snap.fp && isActive(this.db(), cur.user_id, gen);
+      };
+      if (!same()) return;
       const cfg = JSON.parse(r.config) as Stored;
       // REVIEW-F1 P1-1: la fila sigue WAITING mientras se rehace el dry-run; solo pasa a FIRED justo antes
       // de ejecutar. Cualquier fallo deja un estado visible (PAUSED o FAILED), nunca un «disparado» huérfano.
@@ -1020,31 +1048,42 @@ export class Launches {
       void _pf;
       let v;
       try {
-        v = await this.preflight(r.user_id, plain);
+        // la pausaron, la desprogramaron o desactivaron la cuenta mientras se comprobaba: el resultado no se guarda
+        v = await this.preflight(r.user_id, plain, same);
       } catch (e) {
         if (e instanceof VaultError && e.code === "LOCKED") return this.pauseScheduled("due-locked");
+        if ((e as { code?: string }).code === "STALE" || !same()) return;
         return this.failSchedule(id, cfg.symbol, (e as Error).message, r.scheduled_at);
       }
+      // El resultado ya está guardado (con la programación intacta cuando se guardó). Un dry-run en rojo o con otra
+      // huella borra la programación al guardarse: se deja FAILED y visible, salvo que entre tanto pararan la cuenta.
+      const still = () => this.row(id)?.status === "PREPARED" && isActive(this.db(), r.user_id, gen);
       if (!v.preflight?.ok) {
+        if (!still()) return;
         const why = (v.preflight?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.label}: ${c.reason ?? "falló"}`).join(" · ");
         return this.failSchedule(id, cfg.symbol, `El dry-run a la hora programada no está en verde: ${why}`, r.scheduled_at);
       }
       // F2 · bloque 5: misma configuración y mint, pero otra huella = cambió la propina de Jito desde que se programó.
       // No se lanza con costes que no se vieron.
-      if (r.preflight_fp && this.row(id)?.preflight_fp !== r.preflight_fp) {
+      if (snap.fp && this.row(id)?.preflight_fp !== snap.fp) {
+        if (!still()) return;
         return this.failSchedule(id, cfg.symbol, "La propina de Jito cambió en Ajustes desde que se programó. Revisa los costes, vuelve a simular y programa de nuevo.", r.scheduled_at);
       }
-      // tras la comprobación: la cuenta sigue activa (misma generación) y nadie pausó ni canceló la programación
-      if (!isActive(this.db(), r.user_id, gen)) return;
-      const fired = this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED' AND schedule_state IS ?").run(this.clock(), id, r.user_id, r.schedule_state);
+      if (!same()) return;
+      const fired = this.db().prepare("UPDATE launch SET schedule_state = 'FIRED', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED' AND schedule_state = ? AND scheduled_at IS ? AND preflight_fp IS ?").run(this.clock(), id, r.user_id, snap.state, snap.at, snap.fp);
       if (!fired.changes) return;
       logActivity(this.db(), r.user_id, "launch.schedule.fire", `Lanzamiento programado de $${cfg.symbol}${confirmed ? " (confirmado tras la pausa)" : ""}`);
       try {
-        await this.execute(r.user_id, id);
+        await this.execute(r.user_id, id, gen);
       } catch (e) {
         // execute falla antes de enviar nada (comprobaciones): la programación vuelve a un estado visible
-        this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED'").run(this.clock(), id, r.user_id);
+        this.db().prepare("UPDATE launch SET schedule_state = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PREPARED'").run(snap.state, this.clock(), id, r.user_id);
         if (e instanceof VaultError && e.code === "LOCKED") return this.pauseScheduled("due-locked");
+        // al confirmar uno en pausa con otro lanzamiento en curso: sigue en pausa y se responde el 429
+        if (confirmed && (e as { code?: string }).code === "LIMIT") {
+          addPaused(this.db(), r.user_id, { id, kind: "lanzamiento", label: `Lanzamiento programado de $${cfg.symbol}` });
+          throw e;
+        }
         return this.failSchedule(id, cfg.symbol, `No se pudo lanzar a su hora: ${(e as Error).message}`, r.scheduled_at);
       }
     } finally {
@@ -1097,7 +1136,7 @@ export class Launches {
     const built = await chain.adapter.buildLaunchBundleBuys({ mint: r.mint, creator: devAddress, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders", buys: cfg.bundle.map((b) => ({ user: this.wallet(owner, b.walletId).address, lamports: BigInt(b.lamports) })) });
     const res = await chain.sender.sendBundle(
       [{ tx, idempotencyKey: `launch:${id}:create` }, ...cfg.bundle.map((b, i) => ({ tx: built[i], idempotencyKey: `launch:${id}:buy:${b.walletId}` }))],
-      { owner, bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
+      { owner, gen: this.genOf(id), bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
     );
     if (res.status === "confirmed") {
       remember("confirmed", res.bundleId);
@@ -1156,9 +1195,16 @@ export class Launches {
     this.db().prepare("UPDATE launch_buy SET status = 'SKIPPED', reason = ? WHERE launch_id = ? AND role = 'snipe' AND status = 'PENDING'").run(why, id);
   }
 
-  private async run(id: string) {
+  /** Generación con la que se autorizó cada lanzamiento en marcha: la llevan todos sus envíos. */
+  private gens = new Map<string, number>();
+  private genOf(id: string) {
+    return this.gens.get(id) ?? -1; // sin autorización registrada, nada sale
+  }
+
+  private async run(id: string, gen: number) {
     if (this.running.has(id)) return;
     this.running.add(id);
+    this.gens.set(id, gen);
     try {
       const chain = this.chain.get();
       let r = this.row(id)!;
@@ -1178,7 +1224,7 @@ export class Launches {
         else {
           await chain.launchAlt.status(); // carga la tabla de direcciones (p. ej. tras un reinicio)
           const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: dev.address, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
-          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, owner, onLanded: (at) => this.startEarly(id, cfg, at) });
+          const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, owner, gen, onLanded: (at) => this.startEarly(id, cfg, at) });
           if (res.status === "confirmed") {
             if (!res.reused) this.markLanded(id, res.landedAt);
             this.set(id, "CREATED", { create_sig: res.signature });
@@ -1246,7 +1292,7 @@ export class Launches {
                   try {
                     const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
                     retried++;
-                    res = await chain.sender.send(fresh, { idempotencyKey: key, owner });
+                    res = await chain.sender.send(fresh, { idempotencyKey: key, owner, gen });
                   } catch (e) {
                     res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
                   }
@@ -1321,7 +1367,7 @@ export class Launches {
           const mint = r.mint;
           const settle = async () => {
             const key = `launch:${id}:buy:${b.wallet_id}`;
-            let res = await chain.sender.send(tx, { idempotencyKey: key, owner, ...(presigned ? { presigned } : {}) });
+            let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen, ...(presigned ? { presigned } : {}) });
             // La preparada se armó con la curva prevista. Si otros compraron antes y el precio se salió de la
             // tolerancia, falla sin comprar: se rehace UNA vez con la curva real (mismo monto y tolerancia), que es
             // lo que hacía el camino normal. Solo si el lanzamiento sigue en marcha.
@@ -1329,7 +1375,7 @@ export class Launches {
               try {
                 const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
                 retried++;
-                res = await chain.sender.send(fresh, { idempotencyKey: key, owner });
+                res = await chain.sender.send(fresh, { idempotencyKey: key, owner, gen });
               } catch (e) {
                 res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
               }

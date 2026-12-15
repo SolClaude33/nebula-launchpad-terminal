@@ -29,7 +29,7 @@ describe.each(backends)("Contrato del adaptador · %s", (backend) => {
     return address;
   }
   const bal = async (a: string) => (await chain.reader.balances([a])).get(a)!;
-  const send = (tx: PreparedTx, k = key(), simulateOnly = false) => chain.sender.send(tx, { idempotencyKey: k, owner: OWNER, simulateOnly });
+  const send = (tx: PreparedTx, k = key(), simulateOnly = false) => chain.sender.send(tx, { gen: 0, idempotencyKey: k, owner: OWNER, simulateOnly });
 
   beforeAll(async () => {
     await sodiumReady();

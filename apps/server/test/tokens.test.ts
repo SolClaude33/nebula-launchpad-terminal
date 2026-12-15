@@ -127,10 +127,10 @@ describe.each(backends)("Enviar y quemar tokens · %s", (backend) => {
     const t = await chain.adapter.buildTokenTransferTx({ mint: m9.toBase58(), from: dev.address, to: holder.address, tokens: 2_000_000_000n });
     const ixs = (t.payload as { instructions: { data: Buffer }[] }).instructions;
     expect(ixs.at(-1)!.data[9]).toBe(9);
-    expect((await chain.sender.send(t, { idempotencyKey: `t9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
+    expect((await chain.sender.send(t, { gen: 0, idempotencyKey: `t9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
     expect(await chain.reader.tokenBalance(m9.toBase58(), holder.address)).toBe(2_000_000_000n);
     const b = await chain.adapter.buildBurnTx({ mint: m9.toBase58(), owner: dev.address, tokens: 1_000_000_000n });
-    expect((await chain.sender.send(b, { idempotencyKey: `b9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
+    expect((await chain.sender.send(b, { gen: 0, idempotencyKey: `b9-${randomUUID()}`, owner: ctx.uid })).status).toBe("confirmed");
     expect(await chain.reader.tokenBalance(m9.toBase58(), dev.address)).toBe(2_000_000_000n);
   }, 120_000);
 });

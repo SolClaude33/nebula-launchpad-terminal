@@ -17,6 +17,7 @@ import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import { txFee } from "./chain/fees";
+import { assertActive, generation } from "./active";
 
 type ItemStatus = "PENDING" | "OK" | "FAILED" | "SKIPPED";
 const CU_LIMIT = 400_000;
@@ -106,7 +107,7 @@ export class Rewards {
       let skip = bal < fee ? "Sin SOL para la fee de red: activa «Recargar desde el funder» o recarga la wallet." : null;
       let cost = fee;
       if (!skip) {
-        const sim = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: w.address }), { idempotencyKey: `claim-preview:${id}:${w.id}`, owner: userId, simulateOnly: true, watch: w.address });
+        const sim = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: w.address }), { idempotencyKey: `claim-preview:${id}:${w.id}`, owner: userId, gen: generation(userId), simulateOnly: true, watch: w.address });
         if (sim.status === "simulated" && sim.postLamports !== undefined) {
           cost = bal + amount - sim.postLamports;
           if (cost < fee) cost = fee;
@@ -159,6 +160,7 @@ export class Rewards {
 
   /** Ejecuta la vista previa confirmada. Si lo reclamable bajó, se vuelve a confirmar. */
   async execute(userId: string, id: string) {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const v = this.view(userId, id);
     if (v.status !== "PREVIEW") return v;
@@ -180,18 +182,21 @@ export class Rewards {
       const left = ((await chain.reader.balances([v.funder.address])).get(v.funder.address) ?? 0n) - spend;
       if (left < 0n || (left > 0n && left < rentMin)) throw Object.assign(new Error(`${v.funder.label} ya no tiene SOL suficiente para las recargas. Prepara el reclamo de nuevo.`), { statusCode: 409, code: "PREVIEW_CHANGED" });
     }
+    assertActive(this.db(), userId, gen);
     this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
     logActivity(this.db(), userId, "rewards.claim", `Reclamo de comisiones iniciado en ${todo.length} wallets (≈ ${(Number(v.totals.net) / 1e9).toFixed(4)} SOL netos)`);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
   async resume(userId: string, id: string) {
+    const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const v = this.view(userId, id);
     if (v.status !== "PAUSED") return v;
+    assertActive(this.db(), userId, gen);
     this.db().prepare("UPDATE claim SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ?").run(Date.now(), id, userId);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
@@ -201,7 +206,7 @@ export class Rewards {
     return this.show(id);
   }
 
-  private async run(id: string) {
+  private async run(id: string, gen: number) {
     if (this.running.has(id)) return;
     this.running.add(id);
     try {
@@ -227,7 +232,7 @@ export class Rewards {
             const [ftx] = await chain.transfers.build(funder.address, [{ to: it.address, lamports: BigInt(it.topup) }]);
             let fres;
             try {
-              fres = await chain.sender.send(ftx, { idempotencyKey: fundKey, owner: this.show(id).owner });
+              fres = await chain.sender.send(ftx, { idempotencyKey: fundKey, owner: this.show(id).owner, gen });
             } catch (e) {
               if (e instanceof VaultError && e.code === "NO_KEY") {
                 upd.run("FAILED", null, null, null, `Recarga desde el funder: ${e.message}`, id, it.ord);
@@ -252,7 +257,7 @@ export class Rewards {
         const before = (await chain.reader.balances([it.address])).get(it.address) ?? 0n;
         let res;
         try {
-          res = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: it.address }), { idempotencyKey: key, owner: this.show(id).owner });
+          res = await chain.sender.send(await chain.adapter.buildClaimTx({ creator: it.address }), { idempotencyKey: key, owner: this.show(id).owner, gen });
         } catch (e) {
           if (e instanceof VaultError && e.code === "LOCKED") return this.pause(id);
           if (e instanceof VaultError && e.code === "NO_KEY") {

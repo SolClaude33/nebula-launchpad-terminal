@@ -199,6 +199,11 @@ export interface TxSender {
       idempotencyKey: string;
       /** usuario dueño del envío: todas las firmas tienen que ser suyas y la fila de `tx` queda a su nombre */
       owner: string;
+      /**
+       * Generación de la cuenta cuando se AUTORIZÓ el trabajo (`active.ts`), no al enviar: si la desactivan (y la
+       * reactivan) mientras el trabajo esperaba (lecturas, construcción, cupo), este envío ya no sale.
+       */
+      gen: number;
       simulateOnly?: boolean;
       watch?: string;
       /** fuerza la propina (0n = sin propina); si no se pasa, la decide Jito */ tipLamports?: bigint;
@@ -213,7 +218,7 @@ export interface TxSender {
   /** Arma y firma varias transacciones con un mismo blockhash, sin enviarlas (para emitirlas en cuanto toque). */
   presign?(owner: string, items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]>;
   /** `onLanded`: igual que en `send`, cuando el bundle entero se ve en un bloque (antes de confirmarse). */
-  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { owner: string; bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult>;
+  sendBundle(items: { tx: PreparedTx; idempotencyKey: string }[], opts: { owner: string; gen: number; bundleKey: string; onLanded?: (at: number) => void }): Promise<BundleSendResult>;
 }
 
 export type EmptyTokenAccount = { address: string; mint: string; program: string; lamports: bigint };

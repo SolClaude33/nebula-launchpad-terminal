@@ -8,6 +8,7 @@ import { argon2, createHash, randomBytes, randomUUID, timingSafeEqual, type Argo
 import { MAX_PASSWORD, MIN_PASSWORD, USERNAME_RE, type SessionUser, type UserRole } from "@nebula/shared";
 import type { DB } from "./db";
 import { audit } from "./db";
+import { generation } from "./active";
 
 export const SESSION_TTL_MS = 30 * 24 * 3600_000;
 /** La caducidad deslizante se renueva como mucho una vez por minuto (no se escribe en cada petición). */
@@ -271,6 +272,8 @@ export class Auth {
    * de la cuenta y abre una nueva (rotación). Quita el «cambio obligatorio» y el aviso de restablecimiento.
    */
   async changeOwnPassword(userId: string, current: string, next: string, meta: { ip: string; userAgent: string }) {
+    // la generación al empezar: si desactivan (y reactivan) la cuenta mientras se calcula el hash, no se cambia
+    const gen = generation(userId);
     const key = `pw:${userId}`;
     const wait = this.retryIn(key);
     if (wait > 0) throw new AuthError("RETRY_LATER", `Demasiados intentos. Espera ${wait} s.`, wait);
@@ -288,7 +291,7 @@ export class Auth {
       // durante las esperas (verificar y calcular el hash) la cuenta pudo desactivarse o cambiar de contraseña:
       // entonces no se cambia nada ni se abre una sesión nueva
       const changed = this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 0, password_reset_by_admin = 0, updated_at = ? WHERE id = ? AND disabled = 0 AND pw_hash = ?").run(hash, this.now(), userId, row.pw_hash);
-      if (!changed.changes) throw new AuthError("NOT_ALLOWED", "La cuenta cambió mientras se guardaba la contraseña. Vuelve a entrar.");
+      if (!changed.changes || generation(userId) !== gen) throw new AuthError("NOT_ALLOWED", "La cuenta cambió mientras se guardaba la contraseña. Vuelve a entrar.");
       this.revokeAll(userId);
       return this.issueSession(userId, meta);
     })();

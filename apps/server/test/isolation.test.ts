@@ -485,8 +485,8 @@ describe("Unicidad y claves", () => {
       const r = await b("POST", "/api/wallets/import", { text });
       // Importación en bloque: cada fila lleva su estado. Una clave que ya es de otra cuenta se marca igual que un
       // duplicado propio («Ya existe»), sin importarla ni decir de quién es.
-      if (r.status === 200) expect.soft(r.json.rows[0]).toMatchObject({ status: "duplicate", reason: "Ya existe" });
-      else expect.soft([400, 409]).toContain(r.status);
+      expect(r.status).toBe(200);
+      expect.soft(r.json.rows[0]).toMatchObject({ status: "duplicate", reason: "Ya existe" });
       const response = r.raw.toString();
       for (const value of [user.id, user.username, text, before.wallets?.[0].id, before.wallets?.[0].label].filter(Boolean)) {
         expect.soft(response.includes(value), "La respuesta revela datos privados").toBe(false);

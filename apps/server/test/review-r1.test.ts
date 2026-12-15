@@ -73,14 +73,16 @@ describe("B3 · cuenta desactivada con un envío esperando cupo (sender real)", 
     const s = new SolanaSender(pool, () => db, () => new Uint8Array(64), { computeUnitLimit: 200_000, priorityMicroLamports: () => 1, rebroadcastMs: 0 });
     const payer = b58encode(randomBytes(32));
     const tx: PreparedTx = { kind: "buy", payer, signers: [payer], payload: { instructions: [] } };
-    const p = s.send(tx, { owner: OWNER, idempotencyKey: "espera-cupo" });
+    const p = s.send(tx, { gen: 0, owner: OWNER, idempotencyKey: "espera-cupo" });
     await new Promise((r) => setTimeout(r, 20));
     db.prepare("UPDATE app_user SET disabled = 1 WHERE id = ?").run(OWNER);
     bumpGeneration(OWNER);
     db.prepare("UPDATE app_user SET disabled = 0 WHERE id = ?").run(OWNER);
     release();
-    await p;
+    // no salió nada: el motivo real llega a quien llama y la fila no queda como enviada (R2: antes quedaba SENT y «pendiente»)
+    await expect(p).rejects.toMatchObject({ code: "ACCOUNT_DISABLED" });
     expect(calls.sent).toBe(0);
+    expect(db.prepare("SELECT status, error_code FROM tx WHERE idempotency_key = ?").get("espera-cupo")).toEqual({ status: "EXPIRED", error_code: "ACCOUNT_DISABLED" });
     db.close();
   });
 

@@ -1,5 +1,7 @@
-// REQ-LOG-001 / NFR-SEC-004: «Exportar diagnóstico». Junta el estado de la app, la actividad reciente y la
-// cola del log técnico en un JSON y lo redacta antes de que salga del proceso:
+// REQ-LOG-001 / NFR-SEC-004: «Exportar diagnóstico». Junta el estado de la app y la actividad reciente del admin
+// en un JSON y lo redacta antes de que salga del proceso. Multiusuario: el log técnico NO va en el archivo, porque es
+// del proceso entero y lleva lo de todas las cuentas (etiquetas, tokens, montos, errores); se lee en el servidor.
+// Redacción:
 // - por valor: los secretos de Ajustes (descifrados solo para buscarlos), el token de sesión y cualquier
 //   secreto registrado en `remember`;
 // - por patrón: claves privadas (base58 de 64 bytes, arrays JSON de 64 o 32 números), JWT, claves de API
@@ -7,15 +9,11 @@
 // - las cadenas base58 de 32 bytes (semilla o dirección: mismo formato) se acortan a `abcd…wxyz`, salvo las
 //   direcciones que la app ya conoce (wallets, mints, libreta, traders del Live y programas).
 // Nunca incluye claves de wallets (no se descifran aquí) ni el contenido de la bóveda.
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { version as nodeVersion } from "node:process";
 import type { Ctx } from "./app";
 import { audit, logActivity } from "./db";
 import { PUMP_AMM_PROGRAM_ID, PUMP_PROGRAM_ID } from "@pump-fun/pump-sdk";
 import { readSecret, remember, scrub, SECRET_NAMES, splitRpcKey, storedSettings } from "./settings";
-
-const LOG_TAIL_BYTES = 512 * 1024;
 
 // claves privadas de Solana en base58 (64 bytes ≈ 86-88 caracteres)
 const B58_64 = /\b[1-9A-HJ-NP-Za-km-z]{80,90}\b/g;
@@ -86,21 +84,6 @@ function knownAddresses(db: ReturnType<Ctx["db"]>, adminId: string) {
   ];
 }
 
-function tail(file: string, bytes: number) {
-  if (!existsSync(file)) return "";
-  const size = statSync(file).size;
-  const start = Math.max(0, size - bytes);
-  const fd = openSync(file, "r");
-  try {
-    const buf = Buffer.alloc(size - start);
-    readSync(fd, buf, 0, buf.length, start);
-    const text = buf.toString("utf8");
-    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
  * Multiusuario: lo exporta el admin. Lleva el estado del sistema, recuentos agregados de todas las cuentas (sin
  * ids ni direcciones) y, con detalle, solo lo del propio admin (`adminId`): su actividad, sus errores y sus direcciones.
@@ -133,7 +116,6 @@ export function diagnostics(ctx: Ctx, adminId: string) {
     recentErrors: db.prepare("SELECT kind, error_code AS code, error, updated_at AS at FROM tx WHERE status = 'FAILED' AND user_id = ? ORDER BY updated_at DESC LIMIT 30").all(adminId),
     activity: db.prepare("SELECT at, kind, detail FROM activity_log WHERE user_id = ? ORDER BY id DESC LIMIT 300").all(adminId),
     audit: db.prepare("SELECT at, kind, detail FROM audit_log ORDER BY id DESC LIMIT 300").all(),
-    log: tail(join(ctx.dataDir, "logs", "nebula.log"), LOG_TAIL_BYTES).split("\n").filter(Boolean),
   };
   const keep = new Set((db.prepare("SELECT signature FROM tx WHERE signature IS NOT NULL AND user_id = ?").all(adminId) as { signature: string }[]).map((r) => r.signature));
   for (const a of knownAddresses(db, adminId)) keep.add(a);

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { b58encode } from "../src/base58";
 import { HOST, makeApp, ORIGIN, PW } from "./helpers";
+import { logActivity } from "../src/db";
 
 type App = Awaited<ReturnType<typeof makeApp>>;
 const apps: App[] = [];
@@ -67,16 +68,18 @@ describe("NFR-SEC-004 · E2E-17 nada secreto en los logs", () => {
 });
 
 describe("REQ-LOG-001 · Exportar diagnóstico", () => {
-  it("el archivo trae estado, actividad y log, pero ni claves de wallets ni secretos de Ajustes ni el token", async () => {
+  it("el archivo trae estado y actividad, pero ni el log técnico (es de todas las cuentas) ni claves de wallets ni secretos de Ajustes ni el token", async () => {
     const a = await makeApp();
     apps.push(a);
     const ids = (await a.call("POST", "/api/wallets", { count: 2 })).json.created;
     const keys = (await a.call("POST", "/api/wallets/export", { ids })).json.keys as { secretKey: string }[];
     const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwaW5hdGEifQ.c2VjcmV0by1kZS1waW5hdGE";
     await a.call("PUT", "/api/settings", { ipfsKey: JWT, rpcPrimaryHttp: "http://127.0.0.1:8899/?api-key=clave-rpc-confidencial-77" });
-    // Peor caso: un secreto escrito en el texto de un log (no en un campo que pino sepa redactar)
-    a.app.log.warn(`depuración accidental ${keys[0].secretKey} ${JWT} https://x.example/?api-key=otra-credencial-99`);
-    a.app.log.warn(`array accidental [${Array.from({ length: 64 }, (_, i) => i).join(",")}]`);
+    // el log técnico no sale en el archivo: una línea marcada que sí está en el log no aparece
+    a.app.log.warn("marca-del-log-tecnico-4471");
+    // Peor caso: un secreto escrito en un texto que sí se exporta (la actividad del admin), no en un campo con nombre
+    logActivity(a.ctx.db(), a.ctx.uid, "test.leak", `depuración accidental ${keys[0].secretKey} ${JWT} https://x.example/?api-key=otra-credencial-99`);
+    logActivity(a.ctx.db(), a.ctx.uid, "test.leak", `array accidental [${Array.from({ length: 64 }, (_, i) => i).join(",")}]`);
     const r = await a.app.inject({ method: "GET", url: "/api/diagnostics", headers: { host: HOST, origin: ORIGIN, cookie: a.ctx.cookie } });
     expect(r.statusCode).toBe(200);
     expect(r.headers["content-disposition"]).toMatch(/attachment; filename="nebula-diagnostico-test-/);
@@ -92,7 +95,8 @@ describe("REQ-LOG-001 · Exportar diagnóstico", () => {
     expect(d.settings.secretsSet).toMatchObject({ ipfsKey: true, rpcKey: true });
     expect(d.settings.rpcPrimaryHttp).toBe("http://127.0.0.1:8899/?api-key={key}");
     expect(d.activity.some((x: { kind: string }) => x.kind === "wallets.export")).toBe(true);
-    expect(d.log.length).toBeGreaterThan(0);
+    expect(d.log).toBeUndefined();
+    expect(text).not.toContain("marca-del-log-tecnico-4471");
     for (const k of keys) expect(text).not.toContain(k.secretKey);
     for (const s of [PW, JWT, "clave-rpc-confidencial-77", "otra-credencial-99", a.ctx.cookie.split("=")[1], "0,1,2,3,4,5,6,7,8,9,10"]) expect(text).not.toContain(s);
     expect(text).toContain("[clave-redactada]");
@@ -120,11 +124,12 @@ describe("REQ-LOG-001 · Exportar diagnóstico", () => {
       "a1b2c3d4e5f6g7h8i9", // subdominio
       "9f8e7d6c5b4a39281706", // parámetro con otro nombre
     ];
-    a.app.log.warn(`semilla accidental ${seed} y dirección propia ${address}`);
-    a.app.log.warn(`array de 32 [${Array.from({ length: 32 }, (_, i) => 200 + (i % 50)).join(",")}]`);
-    a.app.log.warn(`config {"apiKey":"${leaks[1]}"} x-api-key: ${leaks[2]}`);
-    a.app.log.warn(`rpc https://mainnet.example-rpc.com/v2/${leaks[3]} ws wss://${leaks[4]}.rpc.example.com/ y https://rpc.example.com/?x-credencial=${leaks[5]}&net=main`);
-    a.app.log.warn(`comprador externo ${stranger}`);
+    const note = (s: string) => logActivity(a.ctx.db(), a.ctx.uid, "test.leak", s);
+    note(`semilla accidental ${seed} y dirección propia ${address}`);
+    note(`array de 32 [${Array.from({ length: 32 }, (_, i) => 200 + (i % 50)).join(",")}]`);
+    note(`config {"apiKey":"${leaks[1]}"} x-api-key: ${leaks[2]}`);
+    note(`rpc https://mainnet.example-rpc.com/v2/${leaks[3]} ws wss://${leaks[4]}.rpc.example.com/ y https://rpc.example.com/?x-credencial=${leaks[5]}&net=main`);
+    note(`comprador externo ${stranger}`);
     const text = (await a.app.inject({ method: "GET", url: "/api/diagnostics", headers: { host: HOST, origin: ORIGIN, cookie: a.ctx.cookie } })).body;
     expect(() => JSON.parse(text)).not.toThrow();
     for (const s of leaks) expect(text, s).not.toContain(s);

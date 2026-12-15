@@ -236,19 +236,22 @@ export class Automations {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su tarea). Y es de un solo uso: el de una tarea
     // borrada no se recupera, porque sus ejecuciones y órdenes hijas (`auto-<tarea>-<generación>-<n>`) siguen ahí
-    const claimed = claimId(this.db(), "task", body.id, userId, "Automatización no encontrada.");
-    // owner: comprobación del dueño del id
-    const exists = this.db().prepare("SELECT user_id FROM task WHERE id = ?").get(body.id) as { user_id: string } | undefined;
-    if (exists) return this.view(userId, body.id);
-    if (claimed === "mine") throw notFound("Automatización no encontrada.");
+    // reserva, validación e inserción en UNA transacción: un cuerpo rechazado (400) no deja el id reservado
     const c = body.config;
-    this.validate(userId, c);
-    const now = Date.now();
     const label = body.label || this.labelFor(userId, c);
-    const r = this.db()
-      .prepare("INSERT OR IGNORE INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at, user_id) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?, ?)")
-      .run(body.id, c.type, label, JSON.stringify(c), c.mint, JSON.stringify(fresh()), now, now, userId);
-    if (!r.changes) return this.view(userId, body.id);
+    const made = this.db().transaction(() => {
+      const claimed = claimId(this.db(), "task", body.id, userId, "Automatización no encontrada.");
+      // owner: comprobación del dueño del id
+      const exists = this.db().prepare("SELECT user_id FROM task WHERE id = ?").get(body.id) as { user_id: string } | undefined;
+      if (exists) return false;
+      if (claimed === "mine") throw notFound("Automatización no encontrada.");
+      this.validate(userId, c);
+      const now = Date.now();
+      return this.db()
+        .prepare("INSERT OR IGNORE INTO task(id, type, label, status, config, attempt, mint, state, created_at, updated_at, user_id) VALUES(?, ?, ?, 'IDLE', ?, 1, ?, ?, ?, ?, ?)")
+        .run(body.id, c.type, label, JSON.stringify(c), c.mint, JSON.stringify(fresh()), now, now, userId).changes > 0;
+    })();
+    if (!made) return this.view(userId, body.id);
     logActivity(this.db(), userId, "auto.create", `Automatización «${label}» creada (${c.walletIds.length} wallets${c.includeDev ? ", incl. dev" : ""})`);
     if (body.start) return this.begin(userId, body.id);
     return this.view(userId, body.id);
@@ -508,11 +511,14 @@ export class Automations {
     } catch {}
     if (!this.stillLive(t, gen)) return;
     try {
-      if (!v) v = await this.trading.create(t.user_id, ref.body);
-      else if (v.status === "PAUSED") v = await this.trading.resume(t.user_id, ref.id, true);
+      // la hija solo nace (o se reanuda) si esta misma ejecución sigue en marcha con la cuenta activa
+      if (!v) v = await this.trading.create(t.user_id, ref.body, gen, () => this.stillLive(t, gen));
+      else if (v.status === "PAUSED") v = await this.trading.resume(t.user_id, ref.id, true, gen);
     } catch (e) {
-      if (e instanceof VaultError && e.code === "LOCKED") return;
+      if (e instanceof VaultError && (e.code === "LOCKED" || e.code === "ACCOUNT_DISABLED")) return;
       const code = (e as { code?: string }).code;
+      // la pausaron, la pararon o desactivaron la cuenta mientras se preparaba: no es un error de la tarea
+      if (code === "STALE") return;
       // no se llegó a crear: se suelta la ejecución para volver a evaluarla
       this.save(t.id, { ...this.load(t.id).state, order: null, waiting: code === "MIGRATING" ? "Migración a PumpSwap en curso" : `Reintentando: ${(e as Error).message}`, nextAt: this.clock() + ERROR_BACKOFF_MS });
       this.db().prepare("DELETE FROM task_run WHERE task_id = ? AND order_id = ?").run(t.id, ref.id);

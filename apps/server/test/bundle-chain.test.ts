@@ -45,10 +45,10 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
       const buys = await chain.adapter.buildLaunchBundleBuys({ ...p, buys: buyers.slice(0, n).map((b) => ({ user: b.address, lamports: SOL / 20n })) });
       expect(buys).toHaveLength(n);
       const create = await chain.adapter.buildCreateTx({ ...p, name: "Bundle Test", symbol: "BNDL", uri: "https://example.com/meta.json" });
-      const c = await chain.sender.send(create, { idempotencyKey: `t:bundle:${mint}:create`, owner: ctx.uid });
+      const c = await chain.sender.send(create, { gen: 0, idempotencyKey: `t:bundle:${mint}:create`, owner: ctx.uid });
       expect(c.status, show(c)).toBe("confirmed");
       for (let i = 0; i < n; i++) {
-        const r = await chain.sender.send(buys[i], { idempotencyKey: `t:bundle:${mint}:buy:${i}`, owner: ctx.uid });
+        const r = await chain.sender.send(buys[i], { gen: 0, idempotencyKey: `t:bundle:${mint}:buy:${i}`, owner: ctx.uid });
         expect(r.status, `compra ${i}: ${show(r)}`).toBe("confirmed");
         expect(await chain.reader.tokenBalance(mint, buyers[i].address)).toBeGreaterThan(0n);
       }
@@ -187,7 +187,7 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
     const p = { mint, creator: dev.address, devBuyLamports: SOL / 20n, slippagePct: 15, mayhem: false, holderReward: false };
     const create = await chain.adapter.buildCreateTx({ ...p, name: "Bundle Exact", symbol: "BEXA", uri: "https://example.com/meta.json" });
     const buys = await chain.adapter.buildLaunchBundleBuys({ ...p, buys: [{ user: buyers[0].address, lamports: SOL / 50n }] });
-    const r = await sender.sendBundle([{ tx: create, idempotencyKey: `t:exact:${mint}:create` }, { tx: buys[0], idempotencyKey: `t:exact:${mint}:buy` }], { owner: ctx.uid, bundleKey: `t:exact:${mint}:bundle` });
+    const r = await sender.sendBundle([{ tx: create, idempotencyKey: `t:exact:${mint}:create` }, { tx: buys[0], idempotencyKey: `t:exact:${mint}:buy` }], { gen: 0, owner: ctx.uid, bundleKey: `t:exact:${mint}:bundle` });
     expect(r.status, show(r)).toBe("confirmed");
     expect(landed).toHaveLength(2);
     expect(await chain.reader.tokenBalance(mint, buyers[0].address)).toBeGreaterThan(0n);

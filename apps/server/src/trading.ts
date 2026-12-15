@@ -14,7 +14,7 @@ import type { ChainManager } from "./chain-manager";
 import type { Live } from "./live";
 import { txFee } from "./chain/fees";
 import { claimId } from "./client-ids";
-import { assertActive } from "./active";
+import { assertActive, generation } from "./active";
 
 export const STAGGER_MS = 800;
 /** Órdenes manuales (ticket, Instant Trade) en marcha a la vez por usuario; las de automatizaciones y lanzamientos no cuentan. */
@@ -107,7 +107,7 @@ export class Trading {
         const bal = sol.get(w.address) ?? 0n;
         if (bal < PROBE_LAMPORTS * 3n) continue;
         const probe = await chain.adapter.buildBuyTx({ mint: input.mint, user: w.address, lamports: PROBE_LAMPORTS, slippagePct: input.slippagePct }).catch(() => null);
-        const sim = probe ? await chain.sender.send(probe, { idempotencyKey: `trade-quote:${Date.now()}:${w.id}`, owner: userId, simulateOnly: true, watch: w.address }) : null;
+        const sim = probe ? await chain.sender.send(probe, { idempotencyKey: `trade-quote:${Date.now()}:${w.id}`, owner: userId, gen: generation(userId), simulateOnly: true, watch: w.address }) : null;
         if (sim?.status === "simulated" && sim.postLamports !== undefined) measured.set(w.address, bal - sim.postLamports - PROBE_LAMPORTS + WSOL_RENT);
       }
     }
@@ -189,7 +189,11 @@ export class Trading {
   }
 
   /** Crea y lanza la orden. Repetir con el mismo id devuelve la misma orden (doble clic). */
-  async create(userId: string, input: OrderInput | InternalOrder) {
+  /**
+   * `gen`: la generación de la cuenta cuando se autorizó la orden (la de la automatización si viene de una).
+   * `guard`: lo que tiene que seguir siendo cierto al darla de alta (p. ej. que su automatización siga en marcha).
+   */
+  async create(userId: string, input: OrderInput | InternalOrder, gen = generation(userId), guard?: () => boolean) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     // el id lo elige el cliente: uno de otra cuenta da 404 (nunca su orden); se reserva antes de la primera espera
     claimId(this.db(), "order", input.id, userId, "Orden no encontrada.");
@@ -203,7 +207,7 @@ export class Trading {
     if (input.side === "sell" && !input.pct && !("tokensEach" in input && input.tokensEach && BigInt(input.tokensEach) > 0n)) throw Object.assign(new Error("Indica el porcentaje a vender."), { statusCode: 400 });
     const wallets = this.walletsOf(userId, input.walletIds);
     // una cuenta desactivada no empieza órdenes nuevas
-    assertActive(this.db(), userId);
+    assertActive(this.db(), userId, gen);
     const manual = input.source === "ticket" || input.source === "instant";
     if (manual) this.assertManualSlot(userId);
     const info = await this.chain.get().adapter.tokenInfo(input.mint);
@@ -213,6 +217,9 @@ export class Trading {
     db.transaction(() => {
       // el cupo se vuelve a contar aquí, en la misma transacción que el alta: cuatro peticiones a la vez no lo pasan
       if (manual && !db.prepare("SELECT 1 FROM trade_order WHERE id = ?").get(input.id)) this.assertManualSlot(userId); // owner: existencia del id ya reservado
+      // tras las esperas (lecturas de la cadena): la cuenta y quien pidió la orden siguen igual
+      assertActive(db, userId, gen);
+      if (guard && !guard()) throw Object.assign(new Error("Quien pidió la orden ya no está en marcha."), { statusCode: 409, code: "STALE" });
       // INSERT OR IGNORE: dos peticiones simultáneas con el mismo id crean una sola orden
       const r = db.prepare("INSERT OR IGNORE INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES(?, ?, ?, 'RUNNING', ?, ?, ?, ?)").run(input.id, input.mint, input.side, JSON.stringify(input), now, now, userId);
       if (!r.changes) return;
@@ -225,16 +232,16 @@ export class Trading {
     const sellDesc = "tokensEach" in input && input.tokensEach ? `${input.tokensEach} unidades por wallet` : `${input.pct} %`;
     const via = input.source === "launch" ? `venta programada${"label" in input && input.label ? ` de ${input.label}` : ""}` : input.source === "instant" ? "Instant Trade" : input.source === "auto" ? `automatización${"label" in input && input.label ? ` «${input.label}»` : ""}` : "ticket";
     logActivity(db, userId, `trade.${input.side}`, `${input.side === "buy" ? "Compra" : "Venta"} (${via}, ${input.mode === "parallel" ? "en paralelo" : "escalonada"}) en ${wallets.length} wallets · ${input.side === "buy" ? `${Number(input.lamportsEach) / 1e9} SOL por wallet` : sellDesc} · mint ${input.mint}`);
-    void this.run(input.id);
+    void this.run(input.id, gen);
     return this.show(input.id);
   }
 
-  async resume(userId: string, id: string, internal = false) {
+  async resume(userId: string, id: string, internal = false, gen = generation(userId)) {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const v = this.view(userId, id);
     if (v.taskId && !internal) throw Object.assign(new Error("Esta orden pertenece a una automatización: se reanuda desde la tarea."), { statusCode: 409 });
     if (v.status !== "PAUSED") return v;
-    assertActive(this.db(), userId);
+    assertActive(this.db(), userId, gen);
     const db = this.db();
     const resumed = db.transaction(() => {
       // reanudar también cuenta para el cupo de órdenes manuales
@@ -242,17 +249,17 @@ export class Trading {
       return db.prepare("UPDATE trade_order SET status = 'RUNNING', updated_at = ? WHERE id = ? AND user_id = ? AND status = 'PAUSED'").run(Date.now(), id, userId).changes;
     })();
     if (!resumed) return this.view(userId, id);
-    void this.run(id);
+    void this.run(id, gen);
     return this.show(id);
   }
 
-  /** Espera a que la orden deje de correr. Con `userId`, la vista con dueño (404 si no es suya). */
   /** Como mucho MAX_RUNNING_MANUAL órdenes manuales (ticket, Instant Trade) en marcha por cuenta. */
   private assertManualSlot(userId: string) {
     const running = (this.db().prepare("SELECT COUNT(*) AS n FROM trade_order WHERE user_id = ? AND status = 'RUNNING' AND json_extract(config, '$.source') IN ('ticket','instant')").get(userId) as { n: number }).n;
     if (running >= MAX_RUNNING_MANUAL) throw Object.assign(new Error(`Tienes ${running} órdenes en marcha: espera a que termine alguna (máximo ${MAX_RUNNING_MANUAL} a la vez).`), { statusCode: 429, code: "LIMIT" });
   }
 
+  /** Espera a que la orden deje de correr. Con `userId`, la vista con dueño (404 si no es suya). */
   async waitIdle(id: string, timeoutMs = 120_000, userId?: string) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
@@ -264,9 +271,13 @@ export class Trading {
     return (this.db().prepare("SELECT status FROM trade_order WHERE id = ?").get(id) as { status: string } | undefined)?.status;
   }
 
-  private async run(id: string) {
+  /** Generación con la que se autorizó cada orden en marcha: la llevan todos sus envíos. */
+  private gens = new Map<string, number>();
+
+  private async run(id: string, gen: number) {
     if (this.running.has(id)) return;
     this.running.add(id);
+    this.gens.set(id, gen);
     try {
       // owner: el motor lee la orden por id y usa su dueño para todo lo demás
       const o = this.db().prepare("SELECT mint, config, user_id FROM trade_order WHERE id = ?").get(id) as { mint: string; config: string; user_id: string };
@@ -339,7 +350,7 @@ export class Trading {
         if ((e as { code?: string }).code === "MIGRATING") return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
         throw e;
       }
-      const res = await chain.sender.send(tx, { idempotencyKey: key, owner });
+      const res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       if (res.status === "confirmed") {
         // Resultado real leído de la cadena: tokens recibidos (compra) o SOL neto recibido (venta)
         const [sol2, tok2] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);

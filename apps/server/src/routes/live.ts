@@ -6,6 +6,7 @@ import { VaultError } from "../signer";
 import { isValidAddress } from "../chain/transfers";
 import { OrderInput, QuoteInput } from "../trading";
 import { logActivity } from "../db";
+import { generation } from "../active";
 
 const Mint = z.object({ mint: z.string().refine((v) => isValidAddress(v) || /^[\w-]{8,64}$/.test(v), "Dirección de token no válida") });
 
@@ -66,7 +67,7 @@ export const liveRoutes =
       const chain = ctx.chain.get();
       const info = await chain.adapter.tokenInfo(mint);
       if (info.venue !== "migrating") throw Object.assign(new Error(info.venue === "curve" ? "La curva aún no está completa." : "El token ya está en PumpSwap."), { statusCode: 409 });
-      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}`, owner: uid(req) });
+      const res = await chain.sender.send(await chain.adapter.buildMigrateTx({ mint, payer: w.address }), { idempotencyKey: `migrate:${mint}`, owner: uid(req), gen: generation(uid(req)) });
       if (res.status === "failed") throw Object.assign(new Error(res.message), { statusCode: 409 });
       logActivity(ctx.db(), uid(req), "dev.migrate", `Migración de prueba a PumpSwap de ${mint}, pagada por ${w.label}`);
       void ctx.live.refresh(mint);

@@ -187,11 +187,10 @@ export class JitoClient {
    * reenvíos solo usan cupo sobrante. `alive()`: si ya no hace falta (confirmada o caducada), no se envía.
    */
   async send(raw: Uint8Array, opts: { wait: boolean; alive?: () => boolean }): Promise<"sent" | "failed" | "skipped"> {
-    let waited = false;
-    if (opts.wait) waited = await this.bucket.take(1);
+    if (opts.wait) await this.bucket.take(1);
     else if (!this.bucket.tryTake(1)) return (this.stats.skipped++, "skipped");
-    // tras esperar turno (o en un reenvío), si ya no hace falta, no se envía
-    if ((waited || !opts.wait) && opts.alive && !opts.alive()) return (this.stats.skipped++, "skipped");
+    // siempre, con el cupo ya concedido: si ya no hace falta (o la cuenta se desactivó), no se envía
+    if (opts.alive && !opts.alive()) return (this.stats.skipped++, "skipped");
     return this.post(raw);
   }
 
