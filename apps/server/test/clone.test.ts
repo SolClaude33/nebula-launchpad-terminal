@@ -1,6 +1,8 @@
 // REQ-LAUNCH-005: clonar los metadatos de un token rellena el borrador (todo editable) y la descarga de
 // URIs ajenas está acotada (solo https a hosts públicos, tamaño y tipo de imagen).
 import { describe, expect, it } from "vitest";
+import { isSolanaAddress } from "@nebula/shared";
+import { PublicKey } from "@solana/web3.js";
 import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { Cloner, ipfsCandidates, isPrivateIp, safeFetch } from "../src/clone";
@@ -9,6 +11,17 @@ import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe("REQ-LAUNCH-005 · clonar metadatos", () => {
+  it("acepta solo base58 que decodifica a 32 bytes, incluidos los ceros iniciales", () => {
+    for (const byte of [0, 1, 255]) {
+      const address = new PublicKey(new Uint8Array(32).fill(byte)).toBase58();
+      expect(isSolanaAddress(address)).toBe(true);
+    }
+    expect(isSolanaAddress("1".repeat(31) + "2")).toBe(true);
+    for (const invalid of ["", "1".repeat(31), "1".repeat(33), "2".repeat(32), "z".repeat(44), "A".repeat(87), "A".repeat(88), "0OIl" + "2".repeat(39), "1".repeat(32) + "\n"]) {
+      expect(isSolanaAddress(invalid)).toBe(false);
+    }
+  });
+
   it("clona nombre, símbolo, descripción, enlaces e imagen de un token lanzado; no lanza nada", async () => {
     const { app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" });
     const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
@@ -32,6 +45,7 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     expect(c.json.image.preview).toMatch(/^data:image\/png;base64,/);
     expect((ctx.db().prepare("SELECT COUNT(*) AS n FROM launch").get() as { n: number }).n).toBe(launchesBefore);
     expect((await call("POST", "/api/launches/clone", { mint: "no-es-una-direccion" })).status).toBe(400);
+    expect((await call("POST", "/api/launches/clone", { mint: "z".repeat(44) })).status).toBe(400);
 
     // El Live pide la imagen del token a la API local (la web no carga imágenes de otros orígenes)
     const img = await app.inject({ method: "GET", url: `/api/live/${mint}/image`, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie } });

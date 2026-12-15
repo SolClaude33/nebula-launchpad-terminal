@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { isSolanaAddress } from "@nebula/shared";
 import { z } from "zod";
 import type { Ctx } from "../app";
 import { requireAdmin } from "../auth";
@@ -35,7 +36,7 @@ export const launchRoutes =
 
     // REQ-LAUNCH-005: clonar metadatos de un token (solo rellena el formulario)
     app.post("/launches/clone", async (req) => {
-      const { mint } = z.object({ mint: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "Dirección de token no válida") }).parse(req.body);
+      const { mint } = z.object({ mint: z.string().refine(isSolanaAddress, "Dirección de token no válida") }).parse(req.body);
       return ctx.cloner.clone(uid(req), mint);
     });
 

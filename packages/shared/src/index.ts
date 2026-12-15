@@ -5,6 +5,24 @@ export type Profile = (typeof PROFILES)[number];
 
 export const API_PORT = 4318;
 export const WEB_PORT = 4317;
+
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/** Dirección pública de Solana. Cada 1 inicial representa un byte cero en base58. */
+export function isSolanaAddress(value: string): boolean {
+  if (value.length < 32 || value.length > 44) return false;
+  let n = 0n;
+  let zeros = 0;
+  for (const char of value) {
+    const digit = BASE58.indexOf(char);
+    if (digit < 0) return false;
+    if (!digit && !n) zeros++;
+    n = n * 58n + BigInt(digit);
+  }
+  const bytes = n === 0n ? 0 : Math.ceil(n.toString(16).length / 2);
+  return zeros + bytes === 32;
+}
+
 /** Solo en local. Con NOX_PUBLIC_ORIGIN el navegador debe usar ese origen exacto. */
 export const ALLOWED_HOSTS = [`127.0.0.1:${WEB_PORT}`, `localhost:${WEB_PORT}`, `127.0.0.1:${API_PORT}`, `localhost:${API_PORT}`];
 export const ALLOWED_ORIGINS = [`http://127.0.0.1:${WEB_PORT}`, `http://localhost:${WEB_PORT}`];
