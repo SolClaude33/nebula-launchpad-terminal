@@ -87,6 +87,11 @@ export class Live {
     private log: (m: string) => void,
   ) {}
 
+  /** Mints con indexer en marcha (el panel de admin, carga del sistema). */
+  watching() {
+    return this.watchers.size;
+  }
+
   private wallets(userId: string) {
     return this.db().prepare("SELECT id, label, address, role, kind FROM wallet WHERE user_id = ? AND archived = 0").all(userId) as { id: string; label: string; address: string; role: string | null; kind: string }[];
   }

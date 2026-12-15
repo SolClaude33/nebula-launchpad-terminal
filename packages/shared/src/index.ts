@@ -69,6 +69,39 @@ export type SessionStatus = z.infer<typeof SessionStatus>;
 export const LoginBody = z.object({ username: z.string().trim().toLowerCase().min(1).max(64), password: z.string().min(1).max(MAX_PASSWORD) });
 export const ChangeOwnPasswordBody = z.object({ currentPassword: z.string().min(1).max(MAX_PASSWORD), newPassword: z.string().min(MIN_PASSWORD).max(MAX_PASSWORD) });
 
+// ── Panel de administrador (bloque 4) ─────────────────
+export const CreateUserBody = z.object({ username: Username, role: UserRole.default("user") });
+export const SetRoleBody = z.object({ role: UserRole });
+
+/** Una cuenta en el panel: sin direcciones ni saldos, solo recuentos. */
+export type AdminUser = {
+  id: string;
+  username: string;
+  role: UserRole;
+  disabled: boolean;
+  mustChangePassword: boolean;
+  createdAt: number;
+  lastLoginAt: number | null;
+  /** Sesiones abiertas (sin caducar). */
+  sessions: number;
+  wallets: number;
+  launches: number;
+  orders: number;
+  automations: number;
+  /** Lo que tiene en marcha ahora: lanzamientos en curso, órdenes y automatizaciones activas. */
+  running: number;
+};
+
+/** Contraseña temporal: se devuelve una sola vez (en `password`, que el log redacta). */
+export type TempPasswordResult = { user: AdminUser; password: string };
+
+export type AdminSystem = {
+  load: { launchesRunning: number; launchesScheduled: number; ordersRunning: number; automationsRunning: number; vanityRunning: number; liveIndexers: number; sessions: number };
+  limits: { launchesPerUser: number; manualOrdersPerUser: number; vanityPerUser: number; vanityTotal: number };
+};
+
+export type AuditEntry = { id: number; at: number; kind: string; detail: string; actor: string | null };
+
 // ── Wallets ───────────────────────────────────────
 export const ROLE_RE = /^[a-z0-9_]{1,32}$/;
 export const Role = z.string().regex(ROLE_RE, "Rol: minúsculas, dígitos y _, hasta 32 caracteres");

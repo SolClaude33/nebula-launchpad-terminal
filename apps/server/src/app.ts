@@ -9,6 +9,7 @@ import { Vault, VaultError, sodiumReady } from "./signer";
 import { pauseRunningTasks } from "./tasks";
 import { bumpGeneration } from "./active";
 import { authRoutes, setSessionCookie } from "./routes/auth";
+import { adminRoutes } from "./routes/admin";
 import { Auth, AuthError } from "./auth";
 import { walletRoutes } from "./routes/wallets";
 import { settingsRoutes } from "./routes/settings";
@@ -389,6 +390,7 @@ export async function buildApp(opts: BuildOpts) {
   });
 
   await app.register(authRoutes(ctx), { prefix: "/api/auth" });
+  await app.register(adminRoutes(ctx), { prefix: "/api" });
   await app.register(walletRoutes(ctx), { prefix: "/api" });
   await app.register(settingsRoutes(ctx), { prefix: "/api" });
   await app.register(chainRoutes(ctx), { prefix: "/api" });

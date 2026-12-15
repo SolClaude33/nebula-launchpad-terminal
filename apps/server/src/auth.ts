@@ -38,6 +38,8 @@ type UserRow = { id: string; username: string; pw_hash: string; role: UserRole; 
 
 const toUser = (r: UserRow): SessionUser => ({ id: r.id, username: r.username, role: r.role, mustChangePassword: r.must_change_password === 1, passwordResetByAdmin: r.password_reset_by_admin === 1 });
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+/** Contraseña temporal del panel de admin: 20 caracteres aleatorios (120 bits). Se muestra una sola vez. */
+export const tempPassword = () => randomBytes(15).toString("base64url");
 
 export type AuthOpts = {
   /** "fast" solo en el perfil de pruebas: Argon2id con el coste mínimo para que los tests no tarden minutos. */
@@ -262,8 +264,52 @@ export class Auth {
       }
       this.db.prepare("UPDATE app_user SET disabled = ?, updated_at = ? WHERE id = ?").run(disabled ? 1 : 0, this.now(), userId);
       if (disabled) this.revokeAll(userId);
+      // reactivada: los intentos de cuando estaba desactivada no la frenan
+      else this.clear(`u:${row.username}`);
     })();
     audit(this.db, actorId, disabled ? "user.disable" : "user.enable", `Cuenta ${row.username} ${disabled ? "desactivada" : "reactivada"}`);
+    return this.user(userId)!;
+  }
+
+  /**
+   * Restablecer la contraseña de otra cuenta (panel de admin): una temporal nueva que el usuario tiene que cambiar al
+   * entrar, con el aviso «restablecida por el administrador», y todas sus sesiones cerradas. La propia no: esa se
+   * cambia con la actual en Mi cuenta (si no, un admin se saltaría esa comprobación). Devuelve la temporal una vez.
+   */
+  async resetPassword(userId: string, actorId: string) {
+    if (userId === actorId) throw new AuthError("NOT_ALLOWED", "Tu propia contraseña se cambia en Mi cuenta, con la actual.");
+    const row = this.db.prepare("SELECT * FROM app_user WHERE id = ?").get(userId) as UserRow | undefined;
+    if (!row) throw new AuthError("NOT_FOUND", "La cuenta no existe.");
+    const password = tempPassword();
+    const hash = await this.hashPassword(password);
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 1, password_reset_by_admin = 1, updated_at = ? WHERE id = ?").run(hash, this.now(), userId);
+      this.revokeAll(userId);
+      // la temporal vale ya: sin la espera de intentos fallidos anteriores de esa cuenta
+      this.clear(`u:${row.username}`);
+      this.clear(`pw:${userId}`);
+    })();
+    audit(this.db, actorId, "user.reset", `Contraseña de ${row.username} restablecida (temporal nueva, sesiones cerradas)`);
+    return { password, user: this.user(userId)! };
+  }
+
+  /**
+   * Cambiar el rol de otra cuenta. El propio no (un admin no se quita el panel por error) y nunca se deja el sistema
+   * sin un admin activo. El rol se lee en cada petición: el cambio vale desde la siguiente.
+   */
+  setRole(userId: string, role: UserRole, actorId: string | null) {
+    if (userId === actorId) throw new AuthError("NOT_ALLOWED", "No puedes cambiar tu propio rol.");
+    const row = this.db.prepare("SELECT * FROM app_user WHERE id = ?").get(userId) as UserRow | undefined;
+    if (!row) throw new AuthError("NOT_FOUND", "La cuenta no existe.");
+    if (row.role === role) return this.user(userId)!;
+    this.db.transaction(() => {
+      if (role !== "admin" && row.role === "admin") {
+        const others = this.db.prepare("SELECT COUNT(*) AS n FROM app_user WHERE role = 'admin' AND disabled = 0 AND id <> ?").get(userId) as { n: number };
+        if (others.n === 0) throw new AuthError("NOT_ALLOWED", "Tiene que quedar al menos un admin activo.");
+      }
+      this.db.prepare("UPDATE app_user SET role = ?, updated_at = ? WHERE id = ?").run(role, this.now(), userId);
+    })();
+    audit(this.db, actorId, "user.role", `Cuenta ${row.username}: rol ${row.role} → ${role}`);
     return this.user(userId)!;
   }
 

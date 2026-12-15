@@ -135,6 +135,8 @@ const MODE_LABEL: Record<LaunchConfig["mode"], string> = { quick: "Quick", pro: 
 type Status = "PREPARED" | "CREATING" | "CREATED" | "BUYING" | "DONE" | "FAILED" | "PAUSED";
 type Row = { id: string; user_id: string; status: Status; paused_from: Status | null; config: string; preflight_fp: string | null; mint: string; create_sig: string | null; error: string | null; created_at: number; updated_at: number; scheduled_at: number | null; schedule_state: "WAITING" | "PAUSED" | "FIRED" | "FAILED" | null; schedule_error: string | null };
 
+/** Lanzamientos en curso (creando o comprando) a la vez por cuenta. */
+export const LAUNCHES_PER_USER = 1;
 /** Margen mínimo para programar y última ventana para cancelar (REQ-LAUNCH-015: «hasta T−10 s»). */
 export const SCHEDULE_MIN_LEAD_MS = 20_000;
 export const SCHEDULE_CANCEL_CUTOFF_MS = 10_000;
@@ -852,7 +854,7 @@ export class Launches {
   }
 
   /** REQ-LAUNCH-016: pulsar «Lanzar» dos veces nunca produce dos tokens. */
-  /** Como mucho un lanzamiento en curso (creando o comprando) por cuenta. */
+  /** Como mucho un lanzamiento en curso (creando o comprando) por cuenta (`LAUNCHES_PER_USER`). */
   private assertLaunchSlot(userId: string, id: string) {
     if (this.db().prepare("SELECT 1 FROM launch WHERE user_id = ? AND id <> ? AND status IN ('CREATING','CREATED','BUYING') LIMIT 1").get(userId, id)) {
       throw Object.assign(new Error("Ya tienes un lanzamiento en curso: espera a que termine sus compras para lanzar otro."), { statusCode: 429, code: "LIMIT" });

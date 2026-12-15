@@ -185,6 +185,11 @@ export class Vanity {
    * Para todas las búsquedas (al bloquear o cerrar); con `userId`, solo las de esa cuenta (al desactivarla). Para
    * los trabajos directamente, sin mirar el borrador: el de un borrador ya borrado también se para.
    */
+  /** Búsquedas en marcha en todo el servidor (el panel de admin). */
+  runningCount() {
+    return [...this.jobs.values()].filter((j) => j.status === "RUNNING").length;
+  }
+
   cancelAll(userId?: string) {
     for (const j of [...this.jobs.values()]) if (!userId || j.userId === userId) this.stopJob(j);
   }
