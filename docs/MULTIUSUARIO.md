@@ -1,6 +1,6 @@
 # Nox multiusuario (plan)
 
-Estado: **bloques 1, 2, 3 y 5 hechos en la rama `multiusuario`** (2026-12-15); faltan el panel de admin (4), los docs (6) y la revisión de Codex del código de 1 a 3. Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+Estado: **bloques 1 a 5 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada. Faltan la revisión de Codex del bloque 4, los docs (6) y el despliegue. Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
 
 ## Decisiones de Nicol (2026-12-14)
 
@@ -128,7 +128,7 @@ Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
   - 14: textos y diagnóstico solo para el admin.
 - En el worker de Railway (bloque 5): 4 (X-Forwarded-For), 7 (Origin y https en modo público) y 15 (presupuesto de JS).
 - Pendiente:
-  - El E2E de dos pestañas con dos cuentas espera al panel de admin (bloque 4), porque hasta entonces no se pueden crear cuentas desde la interfaz. La API ya está cubierta por test.
+  - ~~El E2E de dos pestañas con dos cuentas espera al panel de admin.~~ Hecho en el bloque 4 (`e2e/06-admin.spec.ts`).
   - La restauración fuera de línea tiene que vaciar `app_session` antes de reabrir; irá en el script de restauración y migración.
 
 ## Bloques 2 y 3 (2026-12-15)
@@ -193,6 +193,19 @@ Codex dio la ronda 3 sin visto bueno: quedaban 2 bloqueantes y 1 menor. Los cerr
 - **Copias sin sesiones:** las copias automáticas se guardan sin `app_session`. Una copia se restaura fuera de línea con `pnpm --filter server exec tsx scripts/restore-backup.ts <copia> <directorio-nuevo>`, que escribe en un directorio nuevo y deja la base sin ninguna sesión.
 
 Checks en Claude: `pnpm typecheck` y `pnpm lint` limpios; `pnpm test` 441 pasan y 9 omitidos. Una de las mutaciones se repitió por separado y confirmó el resultado.
+
+## Bloque 4: panel de administrador (2026-12-15)
+
+- **API** (`routes/admin.ts`, `admin.ts`, `auth.ts`), todo con `requireAdmin` (403 para el resto):
+  - `GET /admin/users`: cuentas con rol, estado, alta, último acceso, sesiones abiertas y recuentos (wallets activas, lanzamientos, órdenes, automatizaciones y lo que tiene en marcha). Sin direcciones, saldos ni claves.
+  - `POST /admin/users` `{username, role}`: el servidor genera una contraseña temporal (20 caracteres, 120 bits) y la devuelve una sola vez en `password` (el log la redacta; la API ya responde con `no-store`). La cuenta tiene que cambiarla al entrar.
+  - `POST /admin/users/:id/reset-password`: temporal nueva, `password_reset_by_admin`, cierra todas sus sesiones y limpia su retardo de login. No sobre la propia cuenta (esa se cambia en Mi cuenta con la actual).
+  - `POST /admin/users/:id/disable|enable`: siempre por `ctx.setUserDisabled` (pausa motores y corta lo que esperaba). Reactivar limpia el retardo de login de la cuenta y no reanuda nada.
+  - `POST /admin/users/:id/role`: no el propio rol y nunca sin un admin activo (en transacción). El rol se lee en cada petición.
+  - `GET /admin/system`: carga (lanzamientos en curso y programados, órdenes, automatizaciones, vanity, indexers del Live, sesiones) y límites por cuenta. `GET /admin/audit?limit=`: registro del sistema con el nombre de quien lo hizo.
+- **Web:** `/admin` (Sistema › Administración, solo visible para el admin; también en Ctrl+K): carga del servidor, tabla de cuentas con sus acciones y confirmación, diálogo de alta y aviso de la temporal (solo en el estado del componente; se olvida al cerrarlo) y registro con filtros. Los ajustes globales siguen en Ajustes. A 1280 × 720 la tabla cabe sin scroll horizontal (por debajo de 90rem los botones van solo con icono).
+- **Tests:** `test/admin.test.ts` (8) y 4 casos de cobertura en `isolation.test.ts`; 10 mutaciones de las guardas, todas fallan sin su arreglo. E2E-25 (`e2e/06-admin.spec.ts`): alta, entrar con la temporal, aislamiento, desactivar, restablecer con aviso; dos pestañas (un borrador nuevo sin guardar no se crea en la otra cuenta: comprobado quitando la cabecera `x-nox-user`, el test falla); montos del Live por cuenta en el mismo navegador. `/admin` entra en el axe de E2E-24.
+- Checks: typecheck, lint y `check:owner` limpios; `pnpm test` 453 pasan y 9 omitidos; `pnpm test:e2e` 16/16 en una pasada; capturas a 1920 × 1080 y 1280 × 720 en el navegador de Orca, consola y red limpias.
 
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
