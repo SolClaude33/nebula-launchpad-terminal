@@ -6,15 +6,16 @@
 import { Rocket, Timer, Zap } from "lucide-react";
 import { QUICK_GAP_MS, bundleAmounts, buysAfterCreate, delayTimeline, fmtAfter, planAmounts, toLamports, useDraft } from "@/lib/draft";
 import { fmtLamports } from "@/lib/chain";
+import { PickCard } from "./ui";
 import { GuardPanel } from "./step-config";
 import { useLaunchData } from "./use-launch-data";
 
 type ModeId = "quick" | "pro" | "manual";
 
-const MODES: { id: ModeId; title: string; tag: string; icon: typeof Rocket; tone: string }[] = [
-  { id: "quick", title: "Quick", tag: "Compran nada más crear", icon: Zap, tone: "var(--c-green)" },
-  { id: "pro", title: "Pro", tag: "Tú marcas el milisegundo", icon: Timer, tone: "var(--c-purple)" },
-  { id: "manual", title: "Manual", tag: "Solo crear el token", icon: Rocket, tone: "var(--c-orange)" },
+const MODES: { id: ModeId; title: string; tag: string; icon: typeof Rocket }[] = [
+  { id: "quick", title: "Quick", tag: "Compras seguidas", icon: Zap },
+  { id: "pro", title: "Pro", tag: "Espera por wallet", icon: Timer },
+  { id: "manual", title: "Manual", tag: "Solo la dev", icon: Rocket },
 ];
 
 const chip = "inline-flex h-[26px] items-center rounded-[var(--radius-xs)] border px-2 text-[12px] tabular-nums whitespace-nowrap";
@@ -40,7 +41,7 @@ function HowItWorks({ id }: { id: ModeId }) {
   return (
     <section aria-label={`Cómo funciona ${m.title}`} className="rounded-[var(--radius-md)] border border-line bg-surface-1 p-3">
       <p className="flex items-center gap-2 text-[13px]">
-        <Icon className="size-4" style={{ color: m.tone }} aria-hidden />
+        <Icon className="size-4"  aria-hidden />
         <span className="font-semibold">{m.title}</span>
         <span className="text-muted">Cómo funciona</span>
       </p>
@@ -51,10 +52,10 @@ function HowItWorks({ id }: { id: ModeId }) {
             group(
               "mismo bloque · atómico",
               <>
-                <span className={`${chip} border-accent-b/40 bg-[color-mix(in_oklab,var(--accent-b)_10%,transparent)] text-accent-b`}>B1</span>
-                <span className={`${chip} border-accent-b/40 bg-[color-mix(in_oklab,var(--accent-b)_10%,transparent)] text-accent-b`}>B2</span>
+                <span className={`${chip} border-line-strong bg-surface-2 text-fg`}>B1</span>
+                <span className={`${chip} border-line-strong bg-surface-2 text-fg`}>B2</span>
               </>,
-              "border-accent-b/40",
+              "border-line-strong",
             )}
           {id === "quick" && (
             <>
@@ -122,9 +123,9 @@ function BuyPlan() {
   const sA = planAmounts(d);
   const cum = d.launchMode === "pro" ? delayTimeline(d) : plan.map((_, i) => (i + 1) * QUICK_GAP_MS);
   const rows: { key: string; role: string; tone: string; name: string; amount: bigint; when: string }[] = [
-    { key: "dev", role: "Dev", tone: "text-[var(--c-purple)]", name: d.devWalletId ? (byId.get(d.devWalletId)?.label ?? "—") : "sin elegir", amount: toLamports(d.devBuy), when: "T+0" },
-    ...bundle.map((id, i) => ({ key: `b${id}`, role: `Bundle ${i + 1}`, tone: "text-[var(--c-mint)]", name: byId.get(id)?.label ?? "—", amount: bA[i], when: "T+0" })),
-    ...plan.map((id, i) => ({ key: `s${id}`, role: `Snipe ${i + 1}`, tone: "text-[var(--c-green)]", name: byId.get(id)?.label ?? "—", amount: sA[i], when: `${d.launchMode === "pro" ? "" : "≈ "}T+${fmtAfter(cum[i] ?? 0)}` })),
+    { key: "dev", role: "Dev", tone: "text-[var(--c-purple)]", name: d.devWalletId ? (byId.get(d.devWalletId)?.label ?? "N/D") : "sin elegir", amount: toLamports(d.devBuy), when: "T+0" },
+    ...bundle.map((id, i) => ({ key: `b${id}`, role: `Bundle ${i + 1}`, tone: "text-[var(--c-mint)]", name: byId.get(id)?.label ?? "N/D", amount: bA[i], when: "T+0" })),
+    ...plan.map((id, i) => ({ key: `s${id}`, role: `Snipe ${i + 1}`, tone: "text-[var(--c-green)]", name: byId.get(id)?.label ?? "N/D", amount: sA[i], when: `${d.launchMode === "pro" ? "" : "≈ "}T+${fmtAfter(cum[i] ?? 0)}` })),
   ];
   const total = rows.reduce((a, r) => a + r.amount, 0n);
   return (
@@ -170,15 +171,7 @@ export function StepMode() {
                 const on = d.launchMode === m.id;
                 const Icon = m.icon;
                 return (
-                  <button key={m.id} type="button" role="radio" aria-checked={on} onClick={() => set({ launchMode: m.id })} style={{ "--pc": m.tone, "--tc": m.tone } as React.CSSProperties} className="pick flex min-h-[72px] items-center gap-3 py-2.5 pr-9 pl-3 text-left">
-                    <span aria-hidden className={`tile size-10 ${on ? "" : "tile-off"}`}>
-                      <Icon className="size-5" strokeWidth={2.3} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-[16px] leading-tight font-semibold text-fg">{m.title}</span>
-                      <span className="mt-0.5 block text-[12.5px] leading-snug text-muted">{m.tag}</span>
-                    </span>
-                  </button>
+                  <PickCard key={m.id} on={on} onClick={() => set({ launchMode: m.id })} title={m.title} sub={m.tag} icon={<Icon className="size-5" />} />
                 );
               })}
             </div>

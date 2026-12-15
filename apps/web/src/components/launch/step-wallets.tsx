@@ -2,9 +2,8 @@
 
 // Paso 4 · Wallets: qué papel tiene cada wallet y CUÁNTO compra. Cada wallet se cataloga como dev (crea y hace el
 // dev buy), bundle (entra atómica con la creación, máx. 4) o snipe (compra justo después), y en la misma fila se
-// escribe su compra en SOL. Cada papel tiene su color en todo el paso —dev violeta, bundle menta, snipe verde—: el
-// azulejo de la fila (D, B1, S2…, como en la línea de tiempo), la opción elegida del selector, el velo de la fila y
-// su tarjeta del catálogo. Arriba, en tarjetas de campo, el dev buy y el monto común (fijo, rango o por wallet): tocar
+// escribe su compra en SOL. Solo las insignias de la tabla conservan los tonos de la línea de tiempo.
+// Arriba, en tarjetas de campo, el dev buy y el monto común (fijo, rango o por wallet): tocar
 // el monto de una fila pasa a «por wallet» sin cambiar las demás. La lista tiene su propio scroll, así el paso no
 // alarga la página. Los tiempos y las ventas programadas se ponen en el paso 5.
 import { useEffect, useMemo, useState } from "react";
@@ -20,7 +19,7 @@ import { useLaunchData } from "./use-launch-data";
 type Role = "none" | "dev" | "bundle" | "snipe";
 /** El color de cada papel (el mismo que en la línea de tiempo y en Revisar). */
 const TONE: Record<Role, string> = { none: "var(--c-gray)", dev: "var(--c-purple)", bundle: "var(--c-mint)", snipe: "var(--c-green)" };
-const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "—");
+const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "N/D");
 const COLS = "grid grid-cols-[minmax(0,1fr)_84px_224px_112px] items-center gap-3";
 // alto de la lista: lo que queda de la ventana bajo barras, pestañas, cabeceras y pie del asistente
 const LIST_H = "max-h-[max(190px,calc(var(--vh100)-415px-var(--banner-h)))]";
@@ -87,15 +86,15 @@ export function StepWallets() {
   const opt = (id: string, r: Role, label: string, disabled: boolean, title?: string) => {
     const on = roleOf(id) === r;
     return (
-      <button key={r} type="button" role="radio" aria-checked={on} disabled={disabled && !on} title={title} onClick={() => assign(id, r)} style={tc(TONE[r])} className="ropt">
+      <button key={r} type="button" role="radio" aria-checked={on} disabled={disabled && !on} title={title} onClick={() => assign(id, r)} className="ropt">
         {label}
       </button>
     );
   };
 
   /** La tarjeta de un papel en el catálogo: su azulejo, cuántas lleva, lo que suman y cada wallet con su insignia. */
-  const roleCard = (role: Exclude<Role, "none">, title: string, icon: React.ReactNode, ids: string[], hint: string, total: bigint, amount: (id: string) => string, empty: string) => (
-    <section aria-label={title} className="rcard p-2.5" style={tc(TONE[role])}>
+  const roleCard = (title: string, icon: React.ReactNode, ids: string[], hint: string, total: bigint, amount: (id: string) => string, empty: string) => (
+    <section aria-label={title} className="rcard p-2.5">
       <header className="flex items-center gap-2.5">
         <span aria-hidden className={`tile size-8 ${ids.length ? "" : "tile-off"}`}>
           {icon}
@@ -104,18 +103,18 @@ export function StepWallets() {
           <p className="text-[14px] leading-tight font-semibold">{title}</p>
           <p className="num text-[11.5px] leading-tight text-muted">{hint}</p>
         </div>
-        <span className={`num text-[13.5px] font-semibold ${ids.length ? "" : "text-faint"}`}>{ids.length ? fmtLamports(total, 3) : "—"}</span>
+        <span className={`num text-[13.5px] font-semibold ${ids.length ? "" : "text-faint"}`}>{ids.length ? fmtLamports(total, 3) : "0 SOL"}</span>
       </header>
       {ids.length === 0 ? (
         <p className="mt-2 rounded-[var(--radius-sm)] border border-dashed border-line-strong px-2.5 py-1.5 text-[11.5px] text-faint">{empty}</p>
       ) : (
         <ul className="mt-2 space-y-1">
           {ids.map((id) => (
-            <li key={id} className="flex items-center gap-2 rounded-[var(--radius-sm)] bg-[color-mix(in_oklab,var(--tc)_9%,transparent)] py-1 pr-1 pl-1.5 text-[12.5px]">
+            <li key={id} className="flex items-center gap-2 rounded-[var(--radius-sm)] bg-surface-2 py-1 pr-1 pl-1.5 text-[12.5px]">
               <span aria-hidden className="tile size-[22px] text-[9.5px] font-bold">
                 {badgeOf(id)}
               </span>
-              <span className="min-w-0 flex-1 truncate font-medium">{byId.get(id)?.label ?? "—"}</span>
+              <span className="min-w-0 flex-1 truncate font-medium">{byId.get(id)?.label ?? "N/D"}</span>
               <span className="num text-[12px]">{amount(id)} SOL</span>
               <button onClick={() => assign(id, "none")} aria-label={`Quitar ${byId.get(id)?.label}`} className="btn-ghost grid size-6 place-items-center rounded text-faint hover:text-fg">
                 <X className="size-3" />
@@ -139,14 +138,14 @@ export function StepWallets() {
           </p>
           {/* Montos: el dev buy y el monto común de las demás, en tarjetas de campo */}
           <div className="border-b border-line px-6 py-3">
-            <div className="grid grid-cols-1 gap-3 min-[900px]:grid-cols-[230px_minmax(0,1fr)]">
-              <FieldCard id="devBuy" label="Dev buy" hint="con la creación" icon={<Diamond className="size-[18px]" strokeWidth={2.3} />} tone={TONE.dev} on={num(d.devBuy) > 0}>
+            <div className="grid grid-cols-1 gap-3 min-[900px]:grid-cols-[230px_minmax(0,1fr)] [&_.fcard]:h-full">
+              <FieldCard id="devBuy" label="Dev buy" hint="con la creación" icon={<Diamond className="size-[18px]" strokeWidth={2.3} />} on={num(d.devBuy) > 0}>
                 <span className="flex items-baseline gap-1.5">
                   <input id="devBuy" inputMode="decimal" value={d.devBuy} onChange={(e) => set({ devBuy: e.target.value })} aria-invalid={!!fe.devBuy} className="fcard-input num !w-[92px]" />
                   <span className="num text-[12px] text-faint">SOL</span>
                 </span>
               </FieldCard>
-              <div className="fcard" style={{ "--pc": "var(--c-teal)", "--tc": "var(--c-teal)" } as React.CSSProperties}>
+              <div className="fcard">
                 <span aria-hidden className={`tile size-9 ${buys ? "" : "tile-off"}`}>
                   <Coins className="size-[18px]" strokeWidth={2.3} />
                 </span>
@@ -166,7 +165,7 @@ export function StepWallets() {
                       {d.amountMode === "range" ? (
                         <span className="flex items-center gap-1.5">
                           <input id="rangeMin" aria-label="Mínimo, en SOL" inputMode="decimal" value={d.rangeMin} onChange={(e) => set({ rangeMin: e.target.value })} aria-invalid={!!fe.range} className="field num h-8 w-[70px] text-right text-[12.5px]" />
-                          <span className="text-faint">–</span>
+                          <span className="text-faint"> a </span>
                           <input aria-label="Máximo, en SOL" inputMode="decimal" value={d.rangeMax} onChange={(e) => set({ rangeMax: e.target.value })} aria-invalid={!!fe.range} className="field num h-8 w-[70px] text-right text-[12.5px]" />
                           <span className="num text-[11px] text-faint">SOL</span>
                         </span>
@@ -210,7 +209,7 @@ export function StepWallets() {
             </select>
             {buys && (
               <button onClick={allToSnipe} disabled={!shown.some((w) => roleOf(w.id) === "none")} className="btn h-8 text-[12px]" title="Las que se ven y aún no tienen papel">
-                <Zap className="size-3.5 text-[var(--c-green)]" aria-hidden /> Todas al snipe
+                <Zap className="size-3.5 text-muted" aria-hidden /> Todas al snipe
               </button>
             )}
             <Link href="/wallets" className="btn btn-ghost h-8 text-[12px]">
@@ -230,24 +229,24 @@ export function StepWallets() {
               const r = roleOf(w.id);
               const text = r === "dev" ? d.devBuy : amountOf(w.id);
               return (
-                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative border-b border-line/60 py-1 pr-6 pl-6 ${r !== "none" ? "bg-[color-mix(in_oklab,var(--tc)_7%,transparent)] shadow-[inset_3px_0_0_var(--tc)]" : "hover:bg-surface-1"}`}>
+                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative border-b border-line/60 py-1 pr-6 pl-6 ${r !== "none" ? "bg-surface-1/60 hover:bg-surface-2" : "hover:bg-surface-1"}`}>
                   <span className="flex min-w-0 items-center gap-2.5">
-                    <span aria-hidden className={`tile size-[26px] text-[10.5px] font-bold ${r === "none" ? "tile-off" : ""}`}>
+                    <span aria-hidden className={`tile size-[26px] text-[10.5px] font-bold ${r === "none" ? "tile-off" : "role-badge"}`}>
                       {badgeOf(w.id)}
                     </span>
                     <span className="truncate text-[13px] font-medium">{w.label}</span>
-                    {w.role && <span className={`chip h-[18px] shrink-0 px-1.5 text-[10px] ${w.role === "dev" ? "chip-violet" : ""}`}>{w.role}</span>}
+                    {w.role && <span className="chip h-[18px] shrink-0 px-1.5 text-[10px]">{w.role}</span>}
                     <span className="num hidden shrink-0 text-[11px] text-faint min-[1440px]:inline">{short(w.address)}</span>
                   </span>
                   <span className="num text-right text-[12px]">{fmtLamports(balances[w.address], 3)}</span>
                   <span role="radiogroup" aria-label={`Papel de ${w.label}`} className="flex gap-0.5 rounded-[var(--radius-sm)] bg-[var(--field)] p-0.5">
-                    {opt(w.id, "none", "Sin", false, "Sin asignar")}
+                    {opt(w.id, "none", "Libre", false, "Sin asignar")}
                     {opt(w.id, "dev", "Dev", false, "Crea el token y hace el dev buy (solo una)")}
                     {opt(w.id, "bundle", "Bundle", !buys || bundle.length >= MAX_BUNDLE_BUYS, !buys ? "Manual no tiene bundle" : bundle.length >= MAX_BUNDLE_BUYS ? `Máximo ${MAX_BUNDLE_BUYS} en el bundle` : "Compra atómica con la creación")}
                     {opt(w.id, "snipe", "Snipe", !buys, !buys ? "Manual no tiene snipe" : "Compra justo después de la creación")}
                   </span>
                   {r === "none" ? (
-                    <span className="text-right text-[12px] text-faint">—</span>
+                    <span className="text-right text-[12px] text-faint">Sin compra</span>
                   ) : (
                     <span className="relative">
                       <input
@@ -273,11 +272,11 @@ export function StepWallets() {
             Catálogo <span className="tracking-normal text-faint normal-case">· quién hace qué</span>
           </p>
           <div className={`scroll-thin relative space-y-2.5 overflow-y-auto px-4 py-3 lg:max-h-[max(280px,calc(var(--vh100)-340px-var(--banner-h)))]`}>
-            <div id="devWallet">{roleCard("dev", "Dev", <Diamond className="size-4" strokeWidth={2.3} />, d.devWalletId ? [d.devWalletId] : [], "1 obligatoria · crea el token", toLamports(d.devBuy), () => d.devBuy, "Elige la wallet dev en la lista.")}</div>
+            <div id="devWallet" tabIndex={-1}>{roleCard("Dev", <Diamond className="size-4" strokeWidth={2.3} />, d.devWalletId ? [d.devWalletId] : [], "1 obligatoria · crea el token", toLamports(d.devBuy), () => d.devBuy, "Elige la wallet dev en la lista.")}</div>
             {buys ? (
               <>
-                <div id="bundle">{roleCard("bundle", "Bundle", <Layers className="size-4" strokeWidth={2.3} />, bundle, `${bundle.length}/${MAX_BUNDLE_BUYS} · mismo bloque, atómico`, sum(bA), amountOf, "Ninguna. Opcional: hasta 4 wallets.")}</div>
-                {roleCard("snipe", "Snipe", <Zap className="size-4" strokeWidth={2.3} />, d.plan, `${d.plan.length} · compran después, en orden`, sum(sA), amountOf, "Ninguna todavía.")}
+                <div id="bundle" tabIndex={-1}>{roleCard("Bundle", <Layers className="size-4" strokeWidth={2.3} />, bundle, `${bundle.length}/${MAX_BUNDLE_BUYS} · mismo bloque, atómico`, sum(bA), amountOf, "Opcional. Hasta 4 wallets.")}</div>
+                {roleCard("Snipe", <Zap className="size-4" strokeWidth={2.3} />, d.plan, `${d.plan.length} · compran después, en orden`, sum(sA), amountOf, "Elige Snipe en la lista para añadir compras.")}
                 <p className="px-1 text-[11.5px] text-faint">El orden del snipe es el orden de compra; se ajusta en Parámetros.</p>
               </>
             ) : (

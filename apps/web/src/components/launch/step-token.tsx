@@ -82,9 +82,9 @@ export function StepToken() {
   const up = d.upload;
   const video = d.image?.type.startsWith("video");
   const links = [
-    ["x", "X / Twitter", "https://x.com/…", d.links.x, AtSign, "var(--c-gray)"],
-    ["telegram", "Telegram", "https://t.me/…", d.links.telegram, Send, "var(--c-teal)"],
-    ["web", "Web", "https://…", d.links.web, Globe, "var(--c-orange)"],
+    ["x", "X / Twitter", "https://x.com/…", d.links.x, AtSign],
+    ["telegram", "Telegram", "https://t.me/…", d.links.telegram, Send],
+    ["web", "Web", "https://…", d.links.web, Globe],
   ] as const;
 
   return (
@@ -97,16 +97,16 @@ export function StepToken() {
             <div>
               <GroupLabel>Identidad</GroupLabel>
               <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
-                <FieldCard id="name" label="Nombre" hint={<span className="num">{d.name.length}/32</span>} icon={<Tag className="size-[18px]" strokeWidth={2.3} />} tone="var(--c-pink)" on={!!d.name.trim()} error={fe.name}>
+                <FieldCard id="name" label="Nombre" hint={<span className="num">{d.name.length}/32</span>} icon={<Tag className="size-[18px]" strokeWidth={2.3} />} on={!!d.name.trim()} error={fe.name}>
                   <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} aria-describedby={fe.name ? "name-msg" : undefined} placeholder="Mi token" className="fcard-input" />
                 </FieldCard>
-                <FieldCard id="symbol" label="Símbolo" hint="A–Z y 0–9" icon={<DollarSign className="size-[18px]" strokeWidth={2.3} />} tone="var(--c-blue)" on={!!d.symbol} error={fe.symbol}>
+                <FieldCard id="symbol" label="Símbolo" hint="A a Z y 0 a 9" icon={<DollarSign className="size-[18px]" strokeWidth={2.3} />} on={!!d.symbol} error={fe.symbol}>
                   <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} aria-describedby={fe.symbol ? "symbol-msg" : undefined} placeholder="TICK" className="fcard-input num uppercase" />
                 </FieldCard>
               </div>
             </div>
 
-            <FieldCard id="description" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} tone="var(--c-indigo)" on={!!d.description.trim()} error={fe.description}>
+            <FieldCard id="description" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} on={!!d.description.trim()} error={fe.description}>
               <textarea id="description" rows={3} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby={fe.description ? "description-msg" : undefined} placeholder="Qué es y por qué existe, en dos frases." className="fcard-input mt-0.5 resize-y !text-[14px] !font-normal leading-relaxed" />
             </FieldCard>
 
@@ -115,8 +115,8 @@ export function StepToken() {
                 Enlaces <span className="tracking-normal text-faint normal-case">· opcionales</span>
               </GroupLabel>
               <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-                {links.map(([key, text, ph, value, Icon, tone]) => (
-                  <FieldCard key={key} id={key} label={text} icon={<Icon className="size-[18px]" strokeWidth={2.3} />} tone={tone} on={!!value} error={fe[key]}>
+                {links.map(([key, text, ph, value, Icon]) => (
+                  <FieldCard key={key} id={key} label={text} icon={<Icon className="size-[18px]" strokeWidth={2.3} />} on={!!value} error={fe[key]}>
                     <input id={key} value={value} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} aria-describedby={fe[key] ? `${key}-msg` : undefined} placeholder={ph} className="fcard-input !text-[13.5px]" />
                   </FieldCard>
                 ))}
@@ -129,7 +129,7 @@ export function StepToken() {
         <section aria-label="Imagen" className="border-t border-line lg:border-t-0">
           <p className="sec-head">Imagen</p>
           <div className="px-6 pt-4 pb-5">
-            <div className="fcard !items-stretch !gap-4 !p-3" style={{ "--pc": "var(--c-yellow)", "--tc": "var(--c-yellow)" } as React.CSSProperties}>
+            <div className="fcard !items-stretch !gap-4 !p-3">
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -272,7 +272,7 @@ function CloneBar() {
         }}
         className="fcard"
         data-invalid={error ? "true" : undefined}
-        style={{ "--pc": "var(--c-mint)", "--tc": "var(--c-mint)" } as React.CSSProperties}
+
       >
         <span aria-hidden className={`tile size-9 ${valid ? "" : "tile-off"}`}>
           <Copy className="size-[18px]" strokeWidth={2.3} />

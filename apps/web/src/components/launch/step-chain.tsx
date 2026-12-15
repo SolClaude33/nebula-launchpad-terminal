@@ -3,7 +3,7 @@
 // Paso 1 · Cadena, en dos columnas para que quepa sin scroll: a la izquierda la blockchain y el launchpad (solo
 // Solana y Pump.fun, decisión de Nicol, 2026-11-07) y las opciones del pad —Classic o Mayhem y el destino de las
 // comisiones (irreversible)—; a la derecha, la dirección del token (mint personalizado) y el
-// atajo para clonar los metadatos de otro token. Las tarjetas son `.pick`: la elegida se tiñe y marca sus esquinas.
+// atajo para clonar los metadatos de otro token. Las tarjetas son `.pick`: la elegida lleva una marca azul.
 import { Copy, Crown, Flame, TrendingUp, TriangleAlert, Users } from "lucide-react";
 import { useDraft } from "@/lib/draft";
 import { SolanaGlyph } from "@/components/shell/topbar";
@@ -15,8 +15,8 @@ function PumpGlyph({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 20 20" className={className} aria-hidden>
       <g transform="rotate(-45 10 10)">
-        <rect x="2" y="6" width="16" height="8" rx="4" fill="#fff" />
-        <path d="M10 6h4a4 4 0 0 1 0 8h-4Z" fill="#0b3d24" fillOpacity="0.55" />
+        <rect x="2" y="6" width="16" height="8" rx="4" fill="currentColor" />
+        <path d="M10 6h4a4 4 0 0 1 0 8h-4Z" fill="var(--surface-1)" fillOpacity="0.55" />
       </g>
     </svg>
   );
@@ -31,34 +31,30 @@ export function StepChain({ goto }: { goto: (step: number, field?: string) => vo
         <section aria-label="Cadena y launchpad" className="border-line lg:border-r">
           <p className="sec-head px-6">Cadena y launchpad</p>
           <div className="space-y-4 px-6 py-4">
-            <div className="grid grid-cols-2 gap-3">
+            <dl className="grid grid-cols-2 gap-3 rounded-[var(--radius-md)] bg-surface-1 px-4 py-3">
               <div>
-                <GroupLabel id="chain-label">Blockchain</GroupLabel>
-                <div role="radiogroup" aria-labelledby="chain-label">
-                  <PickCard on title="Solana" icon={<SolanaGlyph className="size-5" mono />} sub="La cadena de Pump.fun" tone="#9945ff" className="w-full" />
-                </div>
+                <dt className="text-[12px] text-muted">Red</dt>
+                <dd className="mt-1 flex items-center gap-2 text-[15px] font-semibold"><SolanaGlyph className="size-4" mono /> Solana</dd>
               </div>
-              <div>
-                <GroupLabel id="pad-label">Launchpad</GroupLabel>
-                <div role="radiogroup" aria-labelledby="pad-label">
-                  <PickCard on title="Pump.fun" icon={<PumpGlyph className="size-6" />} sub="Curva en SOL, gradúa a PumpSwap" tone="var(--c-green)" className="w-full" />
-                </div>
+              <div className="border-l border-line-strong pl-4">
+                <dt className="text-[12px] text-muted">Launchpad</dt>
+                <dd className="mt-1 flex items-center gap-2 text-[15px] font-semibold"><PumpGlyph className="size-5" /> Pump.fun</dd>
               </div>
-            </div>
+            </dl>
 
             <div>
-              <GroupLabel id="pad-mode-label">Modo del pad</GroupLabel>
+              <GroupLabel id="pad-mode-label">Modo de Pump.fun</GroupLabel>
               <div role="radiogroup" aria-labelledby="pad-mode-label" className="grid grid-cols-2 gap-3">
-                <PickCard on={d.mode === "classic"} onClick={() => set({ mode: "classic" })} title="Classic" sub="La curva estándar" icon={<TrendingUp className="size-5" strokeWidth={2.3} />} tone="var(--c-blue)" />
-                <PickCard on={d.mode === "mayhem"} onClick={() => set({ mode: "mayhem" })} title="Mayhem" sub="La variante agresiva del pad" icon={<Flame className="size-5" strokeWidth={2.3} />} tone="var(--c-orange)" />
+                <PickCard on={d.mode === "classic"} onClick={() => set({ mode: "classic" })} title="Classic" sub="Curva estándar en SOL" icon={<TrendingUp className="size-5" strokeWidth={2.3} />} />
+                <PickCard on={d.mode === "mayhem"} onClick={() => set({ mode: "mayhem" })} title="Mayhem" sub="Curva con Mayhem" icon={<Flame className="size-5" strokeWidth={2.3} />} />
               </div>
             </div>
 
             <div>
-              <GroupLabel id="pad-fees-label">Comisiones</GroupLabel>
+              <GroupLabel id="pad-fees-label">Destino de las comisiones</GroupLabel>
               <div role="radiogroup" aria-labelledby="pad-fees-label" className="grid grid-cols-2 gap-3">
-                <PickCard on={d.feeMode === "creator"} onClick={() => set({ feeMode: "creator" })} title="Creator Fees" sub="Van a la wallet dev" icon={<Crown className="size-5" strokeWidth={2.3} />} tone="var(--c-pink)" />
-                <PickCard on={d.feeMode === "holders"} onClick={() => set({ feeMode: "holders" })} title="Holder Rewards" sub="Se reparten entre los holders" icon={<Users className="size-5" strokeWidth={2.3} />} tone="var(--c-mint)" />
+                <PickCard on={d.feeMode === "creator"} onClick={() => set({ feeMode: "creator" })} title="Creator Fees" sub="Van a la wallet dev" icon={<Crown className="size-5" strokeWidth={2.3} />} />
+                <PickCard on={d.feeMode === "holders"} onClick={() => set({ feeMode: "holders" })} title="Holder Rewards" sub="Para los holders" icon={<Users className="size-5" strokeWidth={2.3} />} />
               </div>
               <p className="mt-3 flex items-start gap-2 text-[12.5px] leading-snug text-muted" aria-live="polite">
                 <TriangleAlert className="mt-px size-3.5 shrink-0 text-warn" aria-hidden />
@@ -75,7 +71,7 @@ export function StepChain({ goto }: { goto: (step: number, field?: string) => vo
           <div className="space-y-4 px-6 py-4">
             <VanityMint draftId={d.draftId} />
             <div className="border-t border-line pt-4">
-              <p className="telemetry mb-2">¿Partes de un token que ya existe?</p>
+              <p className="mb-2 text-[13px] font-medium text-muted">¿Partes de un token que ya existe?</p>
               <button onClick={() => goto(2, "clone-mint")} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Copia nombre, símbolo, descripción, enlaces e imagen de un token que ya existe. No lanza nada.">
                 <Copy className="size-3.5" aria-hidden /> Clonar sus metadatos
               </button>

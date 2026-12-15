@@ -87,8 +87,7 @@ export function useLaunchCosts() {
 
 /**
  * Coste desglosado antes del clic único (sin dry-run aparte, esto es lo que se ve antes de mover dinero), como una
- * barra apilada: un tramo por concepto, del color de su papel (dev violeta, bundle menta, snipe verde; propinas en
- * naranja, priority fee en amarillo, firmas y rent en gris), con su leyenda debajo, que es a la vez la tabla de cifras.
+ * barra apilada: un tramo por concepto, con una escala de grises para gastos y verdes para compras, con su leyenda debajo, que es a la vez la tabla de cifras.
  */
 export function LaunchCostBreakdown() {
   const d = useDraft((s) => s.draft);
@@ -106,17 +105,17 @@ export function LaunchCostBreakdown() {
   const sumOf = (l: bigint[]) => l.reduce((a, x) => a + x, 0n);
   const bundleBuys = sumOf(c.amounts.slice(0, c.bundleCount));
   const snipeBuys = sumOf(c.amounts.slice(c.bundleCount));
-  const TIP = "var(--c-orange)";
+  const TIP = "var(--text-muted)";
   type Row = { k: string; v: bigint | null; t: string; tone: string };
   const rows: Row[] = [
-    { k: "Dev buy", v: c.devBuy, t: "Va en la misma transacción que la creación.", tone: "var(--c-purple)" },
-    ...(c.bundleCount > 0 ? [{ k: `Compras del bundle (${c.bundleCount})`, v: bundleBuys, t: "Lo que compran las wallets del bundle, en el mismo bloque que la creación.", tone: "var(--c-mint)" }] : []),
-    ...(c.snipeCount > 0 ? [{ k: `Compras del snipe (${c.snipeCount})`, v: snipeBuys, t: "Suma de lo que compra cada wallet del snipe, en orden.", tone: "var(--c-green)" }] : []),
+    { k: "Dev buy", v: c.devBuy, t: "Va en la misma transacción que la creación.", tone: "color-mix(in oklab, var(--buy) 52%, var(--surface-2))" },
+    ...(c.bundleCount > 0 ? [{ k: `Compras del bundle (${c.bundleCount})`, v: bundleBuys, t: "Lo que compran las wallets del bundle, en el mismo bloque que la creación.", tone: "color-mix(in oklab, var(--buy) 76%, var(--surface-2))" }] : []),
+    ...(c.snipeCount > 0 ? [{ k: `Compras del snipe (${c.snipeCount})`, v: snipeBuys, t: "Suma de lo que compra cada wallet del snipe, en orden.", tone: "var(--buy)" }] : []),
     ...(jitoTip > 0n && c.bundleCount > 0 ? [{ k: "Propina del bundle", v: bundleTip, t: "Una sola, en la última compra del bundle. Se cambia en Ajustes › Jito. Solo se paga si el bundle aterriza.", tone: TIP }] : []),
     ...(jitoTip > 0n && c.snipeCount > 0 ? [{ k: `Propinas de snipe (${c.snipeCount} × ${fmtLamports(jitoTip, 6)})`, v: jitoTip * BigInt(c.snipeCount), t: "Cada compra del snipe lleva la propina general de Jito.", tone: TIP }] : []),
     ...(jitoTip > 0n && c.bundleCount === 0 ? [{ k: "Propina de la creación", v: jitoTip, t: "La creación sale con la propina general si cabe en la transacción.", tone: TIP }] : []),
     ...(jitoTip > 0n && sellCount > 0 ? [{ k: `Propinas de las ventas (${sellCount} × ${fmtLamports(jitoTip, 6)})`, v: jitoTip * BigInt(sellCount), t: "Cada venta programada lleva la propina general de Jito, solo si esa venta entra.", tone: TIP }] : []),
-    { k: `Priority fee (${txs} tx)`, v: prio, t: sellCount ? "La de Ajustes, por cada transacción (creación, compras y ventas programadas)." : "La de Ajustes, por cada transacción.", tone: "var(--c-yellow)" },
+    { k: `Priority fee (${txs} tx)`, v: prio, t: sellCount ? "La de Ajustes, por cada transacción (creación, compras y ventas programadas)." : "La de Ajustes, por cada transacción.", tone: "var(--text)" },
     { k: "Firmas y rent (estimado)", v: c.extra - c.tips, t: "5.000 lamports por firma, cuentas de token de cada comprador y rent de la creación (mint y curva). El rent de las cuentas de token se recupera al cerrarlas.", tone: "var(--c-gray)" },
   ];
   const total = rows.reduce((a, r) => a + (r.v ?? 0n), 0n);
@@ -150,7 +149,7 @@ export function LaunchCostBreakdown() {
             </dt>
             <dd className="num flex items-baseline gap-2">
               <span className="w-[52px] text-right text-[11.5px] text-faint">{pctText(r.v)}</span>
-              <span className="min-w-[92px] text-right">{r.v === null ? "—" : fmtLamports(r.v, r.v < 10_000_000n ? 6 : 3)}</span>
+              <span className="min-w-[92px] text-right">{r.v === null ? "N/D" : fmtLamports(r.v, r.v < 10_000_000n ? 6 : 3)}</span>
             </dd>
           </div>
         ))}
@@ -167,14 +166,14 @@ export function LaunchEstimates() {
   const devTokens = q ? BigInt(q.devTokens) : 0n;
   const holderTokens = q ? q.buyTokens.reduce((a, t) => a + BigInt(t), 0n) : 0n;
   const rows: [string, string, string][] = [
-    ["Market cap tras las compras", q ? fmtLamports(BigInt(q.marketCapLamports), 2) : "—", "Reservas de la curva tras el dev buy y las compras del plan, calculadas por el adaptador de Pump.fun."],
-    ["Supply del dev", q ? `${pct(devTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "—", "Tokens del dev buy ÷ supply total, con las fees del programa."],
-    ["Supply de tus wallets", q ? `${pct(holderTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "—", "Suma de las compras del bundle y del snipe, en orden, sobre la misma curva."],
-    ["Fee del pad", q ? `${(q.padFeeBps / 100).toLocaleString("es-ES")} %` : "—", "Incluida en cada compra."],
+    ["Market cap tras las compras", q ? fmtLamports(BigInt(q.marketCapLamports), 2) : "N/D", "Reservas de la curva tras el dev buy y las compras del plan, calculadas por el adaptador de Pump.fun."],
+    ["Supply del dev", q ? `${pct(devTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Tokens del dev buy ÷ supply total, con las fees del programa."],
+    ["Supply de tus wallets", q ? `${pct(holderTokens, supply).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %` : "N/D", "Suma de las compras del bundle y del snipe, en orden, sobre la misma curva."],
+    ["Fee del pad", q ? `${(q.padFeeBps / 100).toLocaleString("es-ES")} %` : "N/D", "Incluida en cada compra."],
   ];
   return (
     <div className="panel p-4">
-      <p className="telemetry mb-2.5">Estimación</p>
+      <p className="mb-2.5 text-[15px] font-semibold">Estimación</p>
       <dl className="space-y-1.5 text-[12.5px]">
         {rows.map(([k, v, t]) => (
           <div key={k} className="flex items-center justify-between gap-2">
@@ -188,10 +187,10 @@ export function LaunchEstimates() {
       <div className="mt-3">
         <div className="flex justify-between text-[11.5px] text-muted">
           <span>Hacia la graduación</span>
-          <span className="num">{q ? `${q.graduationPct.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` : "—"}</span>
+          <span className="num">{q ? `${q.graduationPct.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` : "N/D"}</span>
         </div>
         <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
-          <div className="h-full rounded-full bg-gradient-to-r from-accent-a to-accent-b transition-[width] duration-300" style={{ width: `${q?.graduationPct ?? 0}%` }} />
+          <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${q?.graduationPct ?? 0}%` }} />
         </div>
       </div>
     </div>
@@ -354,7 +353,7 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
             {launching ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Rocket className="size-4" aria-hidden />}
             {launching ? "Comprobando y lanzando…" : "Lanzar"}
           </button>
-          <p className="mt-2 text-center text-[11.5px] text-faint">{chainOff ? "Sin RPC configurado." : blockers.length ? "Resuelve la lista para habilitar el lanzamiento." : "Crea el token con el dev buy y luego compran tus wallets."}</p>
+          <p className="mt-2 text-center text-[11.5px] text-faint">{chainOff ? "Sin RPC configurado." : blockers.length ? "Resuelve la lista para habilitar el lanzamiento." : "Se comprueba el plan antes de enviar cualquier transacción."}</p>
           <ScheduleForm disabled={blockers.length > 0 || chainOff} />
         </>
       )}
@@ -464,7 +463,7 @@ function ScheduledCard() {
   return (
     <div aria-live="polite" className={`mt-4 rounded-[var(--radius-md)] border p-3 ${s.state === "FAILED" ? "border-sell/30 bg-[var(--sell-soft)]" : s.state === "PAUSED" ? "border-warn/30 bg-[var(--warn-soft)]" : "border-accent-b/30 bg-surface-2/60"}`}>
       <p className="flex items-center gap-2 text-[13px] font-semibold">
-        <CalendarClock className="size-4 text-accent-b" aria-hidden />
+        <CalendarClock className="size-4 text-accent" aria-hidden />
         {s.state === "WAITING" ? "Programado" : s.state === "PAUSED" ? "Programado · en pausa" : "No se lanzó a su hora"}
       </p>
       <p className="num mt-1 text-[12px] text-muted">{new Date(s.at).toLocaleString("es-ES", { weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p>

@@ -14,7 +14,7 @@ import { LaunchTimeline } from "./launch-timeline";
 import { useLaunchCosts } from "./summary";
 import { ProfileBar } from "./profile-bar";
 
-const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "—");
+const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "N/D");
 
 export function StepParams({ goto }: { goto: (step: number, field?: string) => void }) {
   const d = useDraft((s) => s.draft);
@@ -84,7 +84,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
           )}
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-[13px] font-semibold">{w?.label ?? "—"}</span>
+          <span className="block truncate text-[13px] font-semibold">{w?.label ?? "N/D"}</span>
           <span className="num block text-[11px] text-faint">{short(w?.address)}</span>
         </span>
         {buys && (
@@ -95,7 +95,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
                   <input aria-label={`Espera antes de la compra de ${w?.label}`} inputMode="numeric" value={d.delaysMs?.[r.id] ?? ""} placeholder="0" onChange={(e) => set({ delaysMs: { ...d.delaysMs, [r.id]: e.target.value } })} aria-invalid={delayInvalid} className="field num h-8 w-[96px] pr-7 text-right text-[12px]" />
                   <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10.5px] text-faint">ms</span>
                 </span>
-                <span className="num text-[10.5px] text-faint">{delayInvalid ? `0–${MAX_DELAY_MS.toLocaleString("es-ES")} ms` : `entra T+${fmtMs(cum[r.i] ?? 0)}`}</span>
+                <span className="num text-[10.5px] text-faint">{delayInvalid ? `0 a ${MAX_DELAY_MS.toLocaleString("es-ES")} ms` : `entra T+${fmtMs(cum[r.i] ?? 0)}`}</span>
               </>
             ) : (
               <span className="num text-[12px] text-muted">{r.kind === "snipe" ? `≈ T+${fmtMs((r.i + 1) * QUICK_GAP_MS)}` : `T+0${r.kind === "bundle" ? " · atómico" : ""}`}</span>

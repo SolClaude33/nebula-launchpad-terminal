@@ -33,7 +33,7 @@ function CostPill() {
   const c = useLaunchCosts();
   const id = useId();
   const buys = buysAfterCreate(d);
-  const rows: [string, string][] = [["Dev buy", c.devBuy > 0n ? fmtLamports(c.devBuy, 3) : "—"], ...(buys ? ([[`Compras (${c.bundleCount + c.snipeCount})`, fmtLamports(c.buys, 3)]] as [string, string][]) : []), ["Fees, propinas y rent", `≈ ${fmtLamports(c.extra, 4)}`]];
+  const rows: [string, string][] = [["Dev buy", c.devBuy > 0n ? fmtLamports(c.devBuy, 3) : "N/D"], ...(buys ? ([[`Compras (${c.bundleCount + c.snipeCount})`, fmtLamports(c.buys, 3)]] as [string, string][]) : []), ["Fees, propinas y rent", `≈ ${fmtLamports(c.extra, 4)}`]];
   return (
     <span className="group relative inline-flex">
       <button type="button" aria-describedby={id} className="flex h-8 items-center gap-2 rounded-full bg-fill px-3 transition-colors hover:bg-[var(--fill-hi)]">

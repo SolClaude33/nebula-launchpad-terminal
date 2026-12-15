@@ -268,7 +268,7 @@ const urlOk = (v: string, hosts?: string[]) => {
 export function fieldErrors(d: Draft) {
   const e: Record<string, string | undefined> = {};
   if (d.name && d.name.trim().length > 32) e.name = "Máximo 32 caracteres.";
-  if (d.symbol && !/^[A-Z0-9]{1,10}$/.test(d.symbol)) e.symbol = "De 1 a 10 caracteres: letras A–Z y dígitos.";
+  if (d.symbol && !/^[A-Z0-9]{1,10}$/.test(d.symbol)) e.symbol = "De 1 a 10 caracteres: letras de la A a la Z y dígitos.";
   if (d.description.length > 500) e.description = "Máximo 500 caracteres.";
   if (!urlOk(d.links.x, ["x.com", "twitter.com"])) e.x = "URL completa de x.com, p. ej. https://x.com/tu_token";
   if (!urlOk(d.links.telegram, ["t.me", "telegram.me"])) e.telegram = "URL completa de t.me, p. ej. https://t.me/tu_grupo";

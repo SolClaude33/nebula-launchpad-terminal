@@ -19,15 +19,14 @@ function Edit({ onClick, what, label = "Editar" }: { onClick: () => void; what: 
   );
 }
 
-/** Una cifra del plan, con el color de su papel (apagada si no hay nada). */
-function Stat({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
+/** Una cifra del plan, con el importe en primer plano. */
+function Stat({ label, value, sub, active = true }: { label: string; value: string; sub?: string; active?: boolean }) {
   return (
-    <div className="rounded-[var(--radius-md)] bg-fill px-3.5 py-3" style={{ "--tc": color ?? "var(--c-gray)" } as React.CSSProperties}>
+    <div className="rounded-[var(--radius-md)] bg-fill px-3.5 py-3">
       <p className="flex items-center gap-2 text-[12px] font-semibold text-muted">
-        <span aria-hidden className={`size-2.5 rounded-[3px] ${color ? "" : "opacity-40"}`} style={{ background: "var(--tc)" }} />
         {label}
       </p>
-      <p className={`num mt-1.5 text-[22px] leading-none font-semibold tracking-[-0.02em] ${color ? "" : "text-faint"}`}>{value}</p>
+      <p className={`num mt-1.5 text-[22px] leading-none font-semibold tracking-[-0.02em] ${active ? "" : "text-faint"}`}>{value}</p>
       {sub && <p className="mt-1.5 line-clamp-2 text-[12px] leading-snug text-muted">{sub}</p>}
     </div>
   );
@@ -45,7 +44,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
   const sellTimes = sells.flatMap((s) => ("afterMs" in s && s.afterMs !== undefined ? [s.afterMs] : [])).sort((a, b) => a - b);
   const sellMcs = sells.flatMap((s) => ("mcUsd" in s && s.mcUsd !== undefined ? [s.mcUsd] : [])).sort((a, b) => a - b);
   const sellSub = [sellTimes.length ? (sellTimes.length === 1 ? `T+${fmtAfter(sellTimes[0])}` : `${sellTimes.length} de T+${fmtAfter(sellTimes[0])} a T+${fmtAfter(sellTimes.at(-1)!)}`) : "", sellMcs.length ? (sellMcs.length === 1 ? `a ${fmtMc(sellMcs[0])}` : `${sellMcs.length} de ${fmtMc(sellMcs[0])} a ${fmtMc(sellMcs.at(-1)!)}`) : ""].filter(Boolean).join(" · ");
-  const name = (id: string) => byId.get(id)?.label ?? "—";
+  const name = (id: string) => byId.get(id)?.label ?? "N/D";
   // la venta de la dev, si Nicol la programó: se dice junto a su compra para que no pase desapercibida
   const devSell = d.devWalletId ? sellOf(d, d.devWalletId) : null;
   const devSellText = sellOk(devSell) ? ` · vende el ${devSell.pct.toLocaleString("es-ES")} % ${devSell.kind === "time" ? `en T+${fmtAfter(devSell.afterMs)}` : `a ${fmtMc(devSell.mcUsd)}`}` : "";
@@ -58,10 +57,10 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
 
   return (
     <div>
-      <div className="grid grid-cols-1 items-start gap-5 px-6 py-5 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
+      <div className="grid grid-cols-1 items-start gap-5 px-6 py-4 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px]">
         {/* ── Izquierda: el token como se verá y las cuatro cifras del plan. Derecha: el prevuelo con el botón. Debajo, a todo el ancho, la línea de tiempo y los costes */}
         <div className="min-w-0 space-y-5">
-          <section aria-labelledby="review-token" className="isle isle-lit min-w-0 p-5">
+          <section aria-labelledby="review-token" className="isle min-w-0 p-5">
             <div className="flex items-start gap-5">
               <div className="relative grid size-[112px] shrink-0 place-items-center overflow-hidden rounded-[var(--radius-xl)] border border-line-strong bg-surface-2">
                 {d.image?.url ? (
@@ -85,7 +84,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
                     <h2 id="review-token" className="font-display mt-0.5 truncate text-[27px] leading-[1.1]">
                       {d.name || <span className="text-faint">Sin nombre</span>}
                     </h2>
-                    <p className="num mt-1 text-[15px] font-medium text-muted">${d.symbol || "—"}</p>
+                    <p className="num mt-1 text-[15px] font-medium text-muted">{d.symbol ? `${d.symbol}` : "Sin símbolo"}</p>
                   </div>
                   <Edit onClick={() => goto(2)} what="los metadatos" />
                 </div>
@@ -109,9 +108,9 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
         <section aria-labelledby="review-plan" className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <h2 id="review-plan" className="text-[15px] font-semibold">
-              El plan
+              Plan de compra
             </h2>
-            <span className="chip chip-violet h-6 text-[11px]">Modo {MODE[d.launchMode]}</span>
+            <span className="chip h-6 text-[11px]">Modo {MODE[d.launchMode]}</span>
             <span className="chip h-6 text-[11px]">{buys && d.guardEnabled ? `Launch Guard · ${d.guardSol} SOL en ${d.guardSec} s` : "Sin Launch Guard"}</span>
             <span className="chip h-6 text-[11px]">Slippage {d.slippage} %</span>
             <span className="ml-auto flex gap-1">
@@ -120,11 +119,11 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
               <Edit onClick={() => goto(5)} what="los parámetros" label="Parámetros" />
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-3 min-[106rem]:grid-cols-4">
-            <Stat label="Dev" value={fmtLamports(toLamports(d.devBuy), 3)} sub={d.devWalletId ? `${name(d.devWalletId)} · crea el token${devSellText}` : "Falta elegir la wallet dev"} color="var(--c-purple)" />
-            <Stat label="Bundle" value={bundle.length ? fmtLamports(bTotal, 3) : "—"} sub={bundle.length ? `${bundle.length} wallet${bundle.length === 1 ? "" : "s"} · mismo bloque que la creación` : "Sin wallets"} color={bundle.length ? "var(--c-mint)" : undefined} />
-            <Stat label="Snipe" value={plan.length ? fmtLamports(sTotal, 3) : "—"} sub={plan.length ? `${plan.length} wallet${plan.length === 1 ? "" : "s"}${d.launchMode === "pro" ? ` · última en T+${fmtMs(delayTimeline(d).at(-1) ?? 0)}` : " · una tras otra"}` : d.launchMode === "manual" ? "Manual: solo el dev" : "Sin wallets"} color={plan.length ? "var(--c-green)" : undefined} />
-            <Stat label="Ventas programadas" value={sells.length ? String(sells.length) : "—"} sub={sells.length ? `${sellSub}${devSellText ? " · incluye la dev" : ""}` : "Ninguna wallet vende sola"} color={sells.length ? "var(--sell)" : undefined} />
+          <div className="grid grid-cols-2 gap-2 min-[106rem]:grid-cols-4">
+            <Stat label="Dev" value={fmtLamports(toLamports(d.devBuy), 3)} sub={d.devWalletId ? `${name(d.devWalletId)} · crea el token${devSellText}` : "Falta elegir la wallet dev"} />
+            <Stat label="Bundle" value={bundle.length ? fmtLamports(bTotal, 3) : "0 SOL"} sub={bundle.length ? `${bundle.length} wallet${bundle.length === 1 ? "" : "s"} · mismo bloque que la creación` : "Sin wallets"} active={bundle.length > 0} />
+            <Stat label="Snipe" value={plan.length ? fmtLamports(sTotal, 3) : "0 SOL"} sub={plan.length ? `${plan.length} wallet${plan.length === 1 ? "" : "s"}${d.launchMode === "pro" ? ` · última en T+${fmtMs(delayTimeline(d).at(-1) ?? 0)}` : " · una tras otra"}` : d.launchMode === "manual" ? "Manual: solo el dev" : "Sin wallets"} active={plan.length > 0} />
+            <Stat label="Ventas programadas" value={String(sells.length)} sub={sells.length ? `${sellSub}${devSellText ? " · incluye la dev" : ""}` : "Ninguna wallet vende sola"} active={sells.length > 0} />
           </div>
         </section>
         </div>

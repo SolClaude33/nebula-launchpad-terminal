@@ -63,10 +63,10 @@ export function VanityMint({ draftId }: { draftId: string }) {
         <p>
           {st?.bound ? (
             <>
-              Mint personalizado: <span className="num break-all text-accent-b">{st.bound}</span>
+              Mint personalizado: <span className="num break-all text-fg">{st.bound}</span>
             </>
           ) : (
-            <span className="text-muted">Aleatoria: se genera al preparar el lanzamiento.</span>
+            <span className="text-muted">Si no eliges una, se generará al preparar el lanzamiento.</span>
           )}
         </p>
         {st?.bound && (
@@ -94,7 +94,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-[12.5px]">
               <span className="mb-1 block text-muted">Empieza por</span>
-              <input value={prefix} onChange={(e) => setPrefix(e.target.value.trim())} maxLength={5} disabled={running} className="field num h-9 w-28" placeholder="—" />
+              <input value={prefix} onChange={(e) => setPrefix(e.target.value.trim())} maxLength={5} disabled={running} className="field num h-9 w-28" placeholder="Opcional" />
             </label>
             <label className="text-[12.5px]">
               <span className="mb-1 block text-muted">Termina en</span>
@@ -121,7 +121,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
               {job.status === "RUNNING" ? (
                 <>
                   <div className="h-1.5 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-label="Probabilidad acumulada de haberla encontrado" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((1 - Math.exp(-job.attempts / job.expected)) * 100)}>
-                    <span className="block h-full bg-gradient-to-r from-accent-a to-accent-b transition-[width] duration-200" style={{ width: `${(1 - Math.exp(-job.attempts / job.expected)) * 100}%` }} />
+                    <span className="block h-full bg-accent transition-[width] duration-200" style={{ width: `${(1 - Math.exp(-job.attempts / job.expected)) * 100}%` }} />
                   </div>
                   <p className="num mt-1 flex items-center gap-1.5 text-muted">
                     <Loader2 className="size-3 animate-spin" aria-hidden /> {job.attempts.toLocaleString("es-ES")} intentos · {job.ratePerSec.toLocaleString("es-ES")}/s · {human(job.elapsedSec)}

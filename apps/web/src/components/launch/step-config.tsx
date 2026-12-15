@@ -18,7 +18,7 @@ export function GuardPanel() {
         <input type="checkbox" checked={d.guardEnabled} onChange={(e) => set({ guardEnabled: e.target.checked })} className="mt-1 accent-[var(--pick)]" />
         <span>
           <span className="flex items-center gap-2 text-[13px] font-medium">
-            <ShieldAlert className="size-4 text-accent-b" aria-hidden /> Launch Guard
+            <ShieldAlert className="size-4 text-muted" aria-hidden /> Launch Guard
           </span>
           <span className="mt-0.5 block text-[12px] text-muted">Si otros compran más de un umbral mientras compran tus wallets, se omiten las compras que quedan («Complete Early»). No vende nada.</span>
         </span>

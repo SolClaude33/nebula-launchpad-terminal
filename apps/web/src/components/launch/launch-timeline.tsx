@@ -135,7 +135,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
 
   /** Destello cuando el cabezal de «Reproducir» llega a un momento (`null`: sin hora, al final del recorrido). */
   const flash = (ms: number | null) => play > 0 && <span key={play} aria-hidden className="tl-flash" style={{ animationDelay: `${Math.round((ms === null ? 1 : x(ms)) * PLAY_MS)}ms` }} />;
-  const label = (id: string) => byId.get(id)?.label ?? "—";
+  const label = (id: string) => byId.get(id)?.label ?? "N/D";
   const minGap = sendPerSec > 0 ? Math.ceil(1000 / sendPerSec) : 0;
 
   const buyUnit = sc.buyEnd <= 4000 ? 500 : sc.buyEnd <= 12000 ? 1000 : 2000;
@@ -370,7 +370,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
       <Fragment key={key}>
         <div className={`${GRID} border-b border-line/60`}>
           <div className="flex min-w-0 items-center gap-2.5 py-1 pr-3 pl-4">
-            <span aria-hidden className="tile size-[28px] text-[11px] font-bold" style={{ "--tc": color } as React.CSSProperties}>
+            <span aria-hidden className="tile role-badge size-[28px] text-[11px] font-bold" style={{ "--tc": color } as React.CSSProperties}>
               {badge}
             </span>
             <div className="min-w-0">
@@ -407,12 +407,12 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
                   </span>
                 ) : (
                   <span aria-hidden className="text-[11px] text-faint">
-                    —
+                    N/D
                   </span>
                 )
               ) : !id ? (
                 <span aria-hidden className="text-[11px] text-faint">
-                  —
+                  N/D
                 </span>
               ) : mc ? (
                 <button type="button" onClick={toggle} aria-expanded={open} title="Editar la venta de esta wallet" className={`${mcPill} transition-colors hover:bg-[color-mix(in_oklab,var(--sell)_26%,transparent)]`}>
@@ -534,10 +534,10 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
       {buys && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-4 py-2.5 text-[12px] text-muted">
           <span>
-            Primera compra del snipe: <span className="num text-fg">{plan.length ? `T+${fmtMs(cum[0])}` : "—"}</span>
+            Primera compra del snipe: <span className="num text-fg">{plan.length ? `T+${fmtMs(cum[0])}` : "N/D"}</span>
           </span>
           <span>
-            Última: <span className="num text-fg">{plan.length ? `T+${fmtMs(cum.at(-1)!)}` : "—"}</span>
+            Última: <span className="num text-fg">{plan.length ? `T+${fmtMs(cum.at(-1)!)}` : "N/D"}</span>
           </span>
           {sellTimes.length > 0 && (
             <span>

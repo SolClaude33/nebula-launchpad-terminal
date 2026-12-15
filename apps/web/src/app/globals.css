@@ -49,7 +49,7 @@
   --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 1px 0 rgba(255, 255, 255, 0.07) inset, 0 28px 70px -18px rgba(0, 0, 0, 0.9);
   --grid-line: rgba(255, 255, 255, 0.06);
   --corona: #ff9f0a, #ff375f, #bf5af2, #0a84ff, #63e6e2, #ff9f0a;
-  /* Colores de identidad: cada sección, opción y papel tiene el suyo (los de sistema de Apple en oscuro) */
+  /* Tonos de sistema para datos con significado propio */
   --c-blue: #0a84ff;
   --c-green: #30d158;
   --c-mint: #40cfc4;
@@ -282,30 +282,31 @@
 .ruled {
   border-top: 1px solid var(--border);
 }
-/* Azulejo de icono (los de Ajustes de macOS): un cuadrado redondeado del color --tc con el icono en blanco. Es
-   la forma de meter color con criterio: cada sección, opción o papel lleva el suyo. El tamaño lo da la clase size-*. */
+/* Los iconos acompañan al texto. El foco y la selección comparten un solo acento. */
 .tile {
   display: inline-grid;
   flex-shrink: 0;
   place-items: center;
-  border-radius: 30%;
-  color: #fff;
-  background: linear-gradient(180deg, color-mix(in oklab, var(--tc, var(--c-blue)) 84%, #fff), var(--tc, var(--c-blue)) 62%, color-mix(in oklab, var(--tc, var(--c-blue)) 88%, #000));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: var(--fill);
 }
-/* apagado: el mismo azulejo en gris, con un toque de su color (opciones sin elegir) */
 .tile-off {
-  color: color-mix(in oklab, var(--tc, var(--c-blue)) 70%, var(--text));
-  background: color-mix(in oklab, var(--tc, var(--c-blue)) 16%, var(--surface-3));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tc, var(--c-blue)) 22%, transparent);
+  background: transparent;
+  color: var(--text-faint);
+}
+.pick[aria-checked="true"] .tile,
+.fcard:focus-within .tile {
+  color: var(--accent);
+  background: transparent;
+}
+.role-badge {
+  color: color-mix(in oklab, var(--tc) 64%, var(--text));
+  background: color-mix(in oklab, var(--tc) 16%, var(--surface-1));
+  border-radius: var(--radius-xs);
 }
 
-/* Tarjeta de campo (Metadatos, montos de Wallets): el lenguaje de .pick, pero para escribir en vez de elegir. Azulejo
-   del color del campo a la izquierda (apagado mientras está vacío) y, al escribir, anillo y velo de ese color. */
 .fcard {
-  --pc: var(--accent);
   display: flex;
   min-width: 0;
   align-items: center;
@@ -323,11 +324,9 @@
   border-color: color-mix(in oklab, var(--text) 32%, transparent);
 }
 .fcard:focus-within {
-  border-color: var(--pc);
-  box-shadow: 0 0 0 1px var(--pc) inset;
-  background:
-    radial-gradient(120% 150% at 0% 0%, color-mix(in oklab, var(--pc) 18%, transparent), transparent 62%),
-    color-mix(in oklab, var(--pc) 5%, var(--surface-1));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+  background: var(--surface-2);
 }
 .fcard[data-invalid="true"] {
   border-color: var(--sell);
@@ -355,16 +354,12 @@
 .fcard-input:focus-visible {
   outline: none;
 }
-/* Tarjeta de papel (Wallets): el grupo de un papel —dev, bundle, snipe— con el filo y el velo de su color --tc */
+/* Catálogo de wallets y selector del papel de cada fila. */
 .rcard {
-  --tc: var(--c-gray);
-  border: 1px solid color-mix(in oklab, var(--tc) 38%, var(--border));
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background:
-    radial-gradient(130% 110% at 0% 0%, color-mix(in oklab, var(--tc) 15%, transparent), transparent 58%),
-    color-mix(in oklab, var(--tc) 4%, var(--surface-1));
+  background: var(--surface-1);
 }
-/* Opción de papel dentro del selector de una fila: al elegirla se rellena con el color de ese papel */
 .ropt {
   height: 26px;
   flex: 1;
@@ -377,7 +372,7 @@
     background var(--dur-1) var(--ease),
     color var(--dur-1) var(--ease);
 }
-.ropt:hover:not(:disabled) {
+.ropt:hover:not(:disabled):not([aria-checked="true"]) {
   color: var(--text);
 }
 .ropt:disabled {
@@ -386,11 +381,10 @@
 }
 .ropt[aria-checked="true"] {
   font-weight: 600;
-  color: color-mix(in oklab, var(--tc) 62%, var(--text));
-  background: color-mix(in oklab, var(--tc) 24%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tc) 55%, transparent);
+  color: var(--accent-ink);
+  background: var(--primary);
 }
-/* Barra apilada de costes (Revisar): un tramo por concepto, del color de su papel */
+/* Costes en Revisar, un tramo por concepto */
 .costbar {
   display: flex;
   height: 14px;
@@ -405,10 +399,8 @@
   transition: flex-grow var(--dur-3) var(--ease);
 }
 
-/* Tarjeta elegible (cadena, launchpad, modo): cada una con su color --pc. Al elegirla: anillo, velo y una marca
-   redonda arriba a la derecha, todo en ese color. */
+/* Tarjetas de selección del asistente */
 .pick {
-  --pc: var(--accent);
   position: relative;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -428,13 +420,9 @@
 .pick[aria-pressed="true"],
 .pick[data-on="true"] {
   color: var(--text);
-  border-color: var(--pc);
-  box-shadow:
-    0 0 0 1px var(--pc) inset,
-    0 14px 34px -22px var(--pc);
-  background:
-    radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--pc) 26%, transparent), transparent 62%),
-    color-mix(in oklab, var(--pc) 9%, var(--surface-1));
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in oklab, var(--accent) 10%, var(--surface-1));
 }
 /* la marca de elegida */
 .pick[aria-checked="true"]::after,
@@ -449,7 +437,7 @@
   border-radius: 50%;
   background:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M5 9.4l2.7 2.7L13 6.6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 18px 18px no-repeat,
-    var(--pc);
+    var(--accent);
 }
 
 /* Línea de tiempo del lanzamiento: el bloque de una wallet, de su compra a su venta (como un evento de calendario):
@@ -884,7 +872,10 @@
     color var(--dur-1) var(--ease);
 }
 .mtab:hover { color: var(--text); background: color-mix(in oklab, var(--fill) 55%, transparent); }
-.mtab[aria-current="step"],
+.mtab[aria-current="step"] {
+  background: var(--primary);
+  color: var(--accent-ink);
+}
 .mtab[aria-selected="true"],
 .mtab[aria-pressed="true"],
 .mtab[aria-checked="true"] {

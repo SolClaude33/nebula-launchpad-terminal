@@ -22,15 +22,15 @@ export function profileFacts(data: Record<string, unknown>): { label: string; to
   const amounts = (data.amounts ?? {}) as Record<string, string>;
   const delays = (data.delaysMs ?? {}) as Record<string, string>;
   const sells = Object.values((data.sells ?? {}) as Record<string, { on?: boolean; by?: string }>).filter((s) => s?.on);
-  const amount = data.amountMode === "range" ? `${sol(data.rangeMin)}–${sol(data.rangeMax)} SOL` : data.amountMode === "custom" ? [...new Set([...(Array.isArray(data.bundle) ? (data.bundle as string[]) : []), ...plan].map((id) => sol(amounts[id] ?? data.fixedAmount)))].slice(0, 4).join(" · ") + " SOL" : `${sol(data.fixedAmount)} SOL c/u`;
+  const amount = data.amountMode === "range" ? `${sol(data.rangeMin)} a ${sol(data.rangeMax)} SOL` : data.amountMode === "custom" ? [...new Set([...(Array.isArray(data.bundle) ? (data.bundle as string[]) : []), ...plan].map((id) => sol(amounts[id] ?? data.fixedAmount)))].slice(0, 4).join(" · ") + " SOL" : `${sol(data.fixedAmount)} SOL c/u`;
   const waits = data.launchMode === "pro" ? [...new Set(plan.map((id) => Number(delays[id] ?? 0) || 0))].sort((a, b) => a - b) : [];
   const byMc = sells.filter((s) => s.by === "mc").length;
   const devSell = !!(data.devSell as { on?: boolean } | undefined)?.on && !!data.devWalletId;
   return [
-    { label: `Modo ${MODE[String(data.launchMode)] ?? "—"}`, tone: "chip-violet" },
+    { label: `Modo ${MODE[String(data.launchMode)] ?? "N/D"}` },
     { label: `Dev buy ${sol(data.devBuy)} SOL` },
-    ...(data.launchMode === "manual" ? [] : [{ label: `${n(data.bundle)} bundle`, tone: n(data.bundle) ? "chip-cyan" : undefined }, { label: `${plan.length} snipe`, tone: plan.length ? "chip-buy" : undefined }, { label: `Compra ${amount}` }]),
-    ...(waits.length ? [{ label: waits.length === 1 ? `Espera ${waits[0].toLocaleString("es-ES")} ms` : `Esperas ${waits[0].toLocaleString("es-ES")}–${waits.at(-1)!.toLocaleString("es-ES")} ms` }] : []),
+    ...(data.launchMode === "manual" ? [] : [{ label: `${n(data.bundle)} bundle` }, { label: `${plan.length} snipe` }, { label: `Compra ${amount}` }]),
+    ...(waits.length ? [{ label: waits.length === 1 ? `Espera ${waits[0].toLocaleString("es-ES")} ms` : `Esperas ${waits[0].toLocaleString("es-ES")} a ${waits.at(-1)!.toLocaleString("es-ES")} ms` }] : []),
     ...(sells.length ? [{ label: `${sells.length} venta${sells.length === 1 ? "" : "s"}${byMc ? ` · ${byMc} por mcap` : ""}`, tone: "chip-sell" }] : []),
     ...(devSell ? [{ label: "La dev vende", tone: "chip-sell" }] : []),
     ...(data.guardEnabled ? [{ label: "Launch Guard" }] : []),
@@ -42,7 +42,7 @@ export function profileSummary(data: Record<string, unknown>) {
   const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
   const sells = Object.values((data.sells as Record<string, { on?: boolean }> | undefined) ?? {}).filter((s) => s?.on).length;
   const devSell = !!(data.devSell as { on?: boolean } | undefined)?.on && !!data.devWalletId;
-  return [MODE[String(data.launchMode)] ?? "—", n(data.bundle) ? `${n(data.bundle)} bundle` : "", n(data.plan) ? `${n(data.plan)} snipe` : "", sells ? `${sells} venta${sells === 1 ? "" : "s"}` : "", devSell ? "la dev vende" : ""].filter(Boolean).join(" · ");
+  return [MODE[String(data.launchMode)] ?? "N/D", n(data.bundle) ? `${n(data.bundle)} bundle` : "", n(data.plan) ? `${n(data.plan)} snipe` : "", sells ? `${sells} venta${sells === 1 ? "" : "s"}` : "", devSell ? "la dev vende" : ""].filter(Boolean).join(" · ");
 }
 
 export function ProfileBar() {

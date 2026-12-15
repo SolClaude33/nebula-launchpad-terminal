@@ -49,7 +49,7 @@ export function LaunchSells({ view, max = "max-h-40" }: { view: Pick<LaunchView,
               <div className="flex items-center gap-2">
                 {st.icon}
                 <span className="min-w-0 flex-1 truncate">
-                  {s.label ?? "—"}
+                  {s.label ?? "N/D"}
                   {s.role === "dev" && <span className="chip chip-violet ml-1.5 h-[18px] px-1.5 align-middle text-[10px]">dev</span>}
                 </span>
                 {s.lamportsOut && <span className="num text-muted">+{fmtLamports(BigInt(s.lamportsOut), 4)}</span>}
