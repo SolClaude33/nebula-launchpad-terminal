@@ -178,7 +178,9 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
   const head = "sec-head";
   const planError = fe.delays ?? fe.amounts ?? fe.sells;
   return (
-    <div className="space-y-2">
+    // A toda la altura del asistente: Compra y Perfil arriba, el Plan crece hasta el Saldo (la línea de tiempo con
+    // pistas más altas cuando sobra espacio) y el Saldo queda al pie.
+    <div className="flex flex-col gap-2">
       {/* ── Compra (slippage y coste) y Perfil, lado a lado. Los montos están en el paso Wallets ── */}
       <div className="grid grid-cols-1 gap-2 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
         <section aria-label="Compra" className="isle">
@@ -218,7 +220,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
       </div>
 
       {/* ── El plan: como línea de tiempo o como tabla ── */}
-      <section aria-label="Plan" className="isle">
+      <section aria-label="Plan" className="isle flex flex-auto flex-col">
         <div className={`${head} justify-between`}>
           <span>
             Plan <span className="tracking-normal text-faint normal-case">· {block.length + snipes.length} wallets{sellCount ? ` · ${sellCount} venta${sellCount === 1 ? "" : "s"} programada${sellCount === 1 ? "" : "s"}` : ""}</span>
@@ -232,7 +234,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             </button>
           </div>
         </div>
-        <div className="px-4 pt-2 pb-3">
+        <div className="flex flex-auto flex-col px-4 pt-1 pb-2">
           {planError && (
             <p className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] px-3 py-1.5 text-[12px] text-sell">
               {planError}
@@ -244,7 +246,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             </p>
           )}
           {view === "timeline" ? (
-            <LaunchTimeline />
+            <LaunchTimeline fill />
           ) : (
             <section aria-label="Cada wallet">
           {(pro && plan.length > 0) || (buys && sellers.length > 0) ? (
@@ -353,7 +355,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
       </section>
 
       {/* ── Saldo ── */}
-      <section aria-label="Saldo" className="isle">
+      <section aria-label="Saldo" className="isle shrink-0">
         <div id="funding" className="flex flex-wrap items-center gap-x-7 gap-y-2 px-4 py-3">
           <div>
             <p className="telemetry flex items-center gap-1.5">

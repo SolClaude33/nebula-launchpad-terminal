@@ -71,7 +71,12 @@ const TONE: Record<Tone, { color: string; name: string }> = {
   snipe: { color: "var(--c-green)", name: "Snipe" },
 };
 
-export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
+/**
+ * `fill`: la línea de tiempo ocupa el alto que le da su contenedor (flex). Editable (Parámetros), las pistas crecen
+ * de 52 px hasta 96 px y lo que sobra queda debajo; de solo lectura (Revisar), las pistas hacen scroll propio con el
+ * eje fijo arriba, dentro del mismo contenedor para que ambos midan lo mismo con o sin barra de scroll.
+ */
+export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: boolean; fill?: boolean }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const { byId } = useLaunchData();
@@ -231,7 +236,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
     const byTime = s.kind === "time";
     const bad = Number.isNaN(s.pct) ? "el porcentaje va de 1 a 100" : byTime ? (Number.isNaN(s.afterMs) ? `de ${fmtMs(s.minMs)} a ${fmtMs(MAX_SELL_MS)}` : null) : Number.isNaN(s.mcUsd) ? "en miles de USD (50 = 50K)" : null;
     return (
-      <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 bg-[color-mix(in_oklab,var(--sell)_6%,var(--surface-1))] px-4 py-2.5 text-[12.5px] text-muted">
+      <div className="relative flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 bg-[color-mix(in_oklab,var(--sell)_6%,var(--surface-1))] px-4 py-2.5 text-[12.5px] text-muted">
         <span className="font-semibold text-sell">Venta de {name}</span>
         <span>vende el</span>
         <span className="relative">
@@ -368,7 +373,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
 
     return (
       <Fragment key={key}>
-        <div className={GRID}>
+        <div className={`${GRID} ${fill ? "tl-lane-fill" : ""}`}>
           <div className="flex min-w-0 items-center gap-2.5 py-1 pr-3 pl-4">
             <span aria-hidden className="tile role-badge size-[28px] text-[11px] font-bold" style={{ "--tc": color } as React.CSSProperties}>
               {badge}
@@ -378,7 +383,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
               <p className="truncate text-[11.5px] leading-tight text-muted">{sub}</p>
             </div>
           </div>
-          <div className="relative h-[60px]">
+          <div className="tl-track relative">
             <div
               className={`tl-block ${drag === id || drag === `sell:${id}` ? "z-[4] shadow-[0_0_0_2px_color-mix(in_oklab,var(--tc)_45%,transparent)]" : "z-[2]"}`}
               data-end={sell ? "sell" : mc ? "mc" : "open"}
@@ -391,7 +396,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
             </div>
             {/* bloque estrecho: la venta va justo a su derecha */}
             {sell && !sellInside && (
-              <div className="absolute top-2 z-[3] flex h-[44px] items-center" style={{ left: leftPx + widthPx + 4 }}>
+              <div className="absolute inset-y-2 z-[3] flex items-center" style={{ left: leftPx + widthPx + 4 }}>
                 {sellEl}
               </div>
             )}
@@ -455,7 +460,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
   const legend = [...(["dev", "bundle", "snipe"] as const).map((t) => ({ name: TONE[t].name, color: TONE[t].color })), { name: "Venta", color: "var(--sell)" }];
 
   return (
-    <section aria-labelledby={titleId} className="isle">
+    <section aria-labelledby={titleId} className={`isle ${fill ? "tl-compact flex min-h-0 flex-auto flex-col" : ""}`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
         <h3 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em]">
           Línea de tiempo
@@ -477,9 +482,9 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
         </span>
       </div>
 
-      <div>
+      <div className={fill ? (readOnly ? "scroll-thin relative flex h-0 min-h-[200px] flex-auto flex-col overflow-y-auto" : "flex flex-auto flex-col") : ""}>
         {/* Eje: tramo de compras y, si hay ventas más allá, tramo de ventas con otra escala */}
-        <div className={GRID}>
+        <div className={`${GRID} ${fill && readOnly ? "sticky top-0 z-[6] shrink-0 bg-[var(--surface-1)]" : ""}`}>
           <p className="flex items-end px-4 pb-1.5 text-[11px] font-semibold text-faint">Wallet</p>
           <div ref={track} className="relative h-10 border-b border-line-strong">
             {play > 0 && <span key={play} aria-hidden className="tl-head" />}
@@ -509,7 +514,7 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
           {hasCol && <p className="flex items-end justify-center pb-1.5 text-[11px] font-semibold text-faint">{readOnly ? "Por market cap" : "Venta de cada wallet"}</p>}
         </div>
 
-        <div className="relative">
+        <div className={`relative ${fill ? "flex flex-auto flex-col" : ""}`}>
           {/* Cabezal y cambio de escala entre compras y ventas */}
           <div aria-hidden className={`${GRID} pointer-events-none absolute inset-0`}>
             <span />
@@ -523,9 +528,11 @@ export function LaunchTimeline({ readOnly = false }: { readOnly?: boolean }) {
               )}
             </span>
           </div>
-          <div className="relative">{lanes}</div>
+          <div className={`relative ${fill ? "flex flex-auto flex-col" : ""}`}>
+            {lanes}
+            {buys && plan.length === 0 && bundle.length === 0 && <p className="shrink-0 px-4 py-3 text-center text-[13px] text-muted">Aún no hay wallets en el bundle ni en el snipe. Asígnalas en el paso Wallets.</p>}
+          </div>
         </div>
-        {buys && plan.length === 0 && bundle.length === 0 && <p className="px-4 py-3 text-center text-[13px] text-muted">Aún no hay wallets en el bundle ni en el snipe. Asígnalas en el paso Wallets.</p>}
       </div>
 
       {buys && (
