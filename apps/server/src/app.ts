@@ -143,8 +143,9 @@ function readCookie(header: string | undefined, name: string) {
 
 export async function buildApp(opts: BuildOpts) {
   await sodiumReady();
-  const pub = publicOrigin(opts.publicOrigin ?? undefined);
-  if (opts.publicOrigin && !pub) throw new Error("NOX_PUBLIC_ORIGIN no es un origen válido (p. ej. https://nox.ejemplo.com, sin ruta).");
+  const rawOrigin = opts.publicOrigin ?? process.env.NOX_PUBLIC_ORIGIN;
+  const pub = publicOrigin(rawOrigin, opts.profile);
+  if (rawOrigin !== undefined && !pub) throw new Error("NOX_PUBLIC_ORIGIN debe ser un origen HTTPS sin ruta (HTTP solo en test).");
   const hosts = allowedHosts(pub);
   const origins = allowedOrigins(pub);
   let db: DB | null = openDb(opts.dataDir);

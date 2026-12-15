@@ -1,19 +1,17 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import { isIP } from "node:net";
 import { z } from "zod";
-import { ChangeOwnPasswordBody, LoginBody, SESSION_COOKIE, type SessionStatus } from "@nebula/shared";
+import { ChangeOwnPasswordBody, LoginBody, publicOrigin, SESSION_COOKIE, type SessionStatus } from "@nebula/shared";
 import type { Ctx } from "../app";
 import { SESSION_TTL_MS } from "../auth";
 import { clearPaused, pausedList } from "../tasks";
 
-/** IP del cliente: detrás del proxy (Next en el mismo contenedor y el borde de Railway) es la última de X-Forwarded-For. */
+/** Solo Next en loopback, tras el borde HTTPS de Railway, entrega una IP única y validada. */
 export function clientIp(req: FastifyRequest) {
   const direct = req.socket.remoteAddress ?? "";
   const loopback = direct === "127.0.0.1" || direct === "::1" || direct === "::ffff:127.0.0.1";
   const xff = req.headers["x-forwarded-for"];
-  if (loopback && typeof xff === "string" && xff.trim()) {
-    const parts = xff.split(",").map((p) => p.trim()).filter(Boolean);
-    return (parts[parts.length - 1] ?? direct).slice(0, 64);
-  }
+  if (loopback && publicOrigin()?.protocol === "https:" && typeof xff === "string" && isIP(xff)) return xff;
   return direct.slice(0, 64) || "desconocida";
 }
 

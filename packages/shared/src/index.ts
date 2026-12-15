@@ -5,23 +5,29 @@ export type Profile = (typeof PROFILES)[number];
 
 export const API_PORT = 4318;
 export const WEB_PORT = 4317;
-/** Hosts y orígenes locales. En el servidor se añade el de `NOX_PUBLIC_ORIGIN` (p. ej. https://nox.ejemplo.com). */
+/** Solo en local. Con NOX_PUBLIC_ORIGIN el navegador debe usar ese origen exacto. */
 export const ALLOWED_HOSTS = [`127.0.0.1:${WEB_PORT}`, `localhost:${WEB_PORT}`, `127.0.0.1:${API_PORT}`, `localhost:${API_PORT}`];
 export const ALLOWED_ORIGINS = [`http://127.0.0.1:${WEB_PORT}`, `http://localhost:${WEB_PORT}`];
 
 /** Origen público del despliegue (Railway), o null en local. Solo esquema + host + puerto, sin ruta. */
-export function publicOrigin(raw = typeof process !== "undefined" ? process.env.NOX_PUBLIC_ORIGIN : undefined): URL | null {
+export function publicOrigin(raw = process.env.NOX_PUBLIC_ORIGIN, profile = process.env.NEBULA_PROFILE): URL | null {
   if (!raw) return null;
   try {
     const u = new URL(raw.trim());
-    if ((u.protocol !== "https:" && u.protocol !== "http:") || u.pathname.replace(/\/$/, "") !== "" || u.search || u.hash) return null;
+    if (u.protocol !== "https:" && !(profile === "test" && u.protocol === "http:")) return null;
+    if (u.username || u.password || u.pathname !== "/" || u.search || u.hash || u.hostname === "healthcheck.railway.app") return null;
     return u;
   } catch {
     return null;
   }
 }
-export const allowedHosts = (pub = publicOrigin()) => (pub ? [...ALLOWED_HOSTS, pub.host] : ALLOWED_HOSTS);
-export const allowedOrigins = (pub = publicOrigin()) => (pub ? [...ALLOWED_ORIGINS, pub.origin] : ALLOWED_ORIGINS);
+export function allowedHosts(pub = publicOrigin()) {
+  // Next sustituye Host por el destino de la reescritura, también en el healthcheck.
+  const internal = `127.0.0.1:${process.env.NEBULA_API_PORT ?? API_PORT}`;
+  if (pub) return [internal, pub.host];
+  return ALLOWED_HOSTS.includes(internal) ? ALLOWED_HOSTS : [...ALLOWED_HOSTS, internal];
+}
+export const allowedOrigins = (pub = publicOrigin()) => (pub ? [pub.origin] : ALLOWED_ORIGINS);
 
 /** Cookie de sesión (HttpOnly). Sustituye al token en `<meta>` de la versión local. */
 export const SESSION_COOKIE = "nox_session";

@@ -1,16 +1,10 @@
 import type { NextConfig } from "next";
 
-const API = `http://127.0.0.1:${process.env.NEBULA_API_PORT ?? 4318}`;
-
-// Herramienta local de un solo operador: sin Cache Components ni prerender parcial,
-// todo se renderiza en 127.0.0.1 bajo demanda.
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   transpilePackages: ["@nebula/shared"],
-  // La API local vive en otro puerto; el navegador solo habla con el mismo origen.
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${API}/api/:path*` }];
-  },
+  // El proxy valida el Host antes de redirigir y resuelve el puerto de la API al arrancar.
+  skipTrailingSlashRedirect: true,
   async headers() {
     return [
       {

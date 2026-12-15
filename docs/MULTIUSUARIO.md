@@ -67,11 +67,10 @@ Clasificación de las 30 tablas de `db.ts`:
 - Wallets: «Ver private key» directo.
 
 ### Despliegue en Railway
-- Un solo servicio (`nox`, US East, volumen `/data` ya creado; ver `docs/HOSTING.md`). Next escucha en `0.0.0.0:$PORT`; la API en `127.0.0.1:4318` dentro del contenedor; `/api` se reescribe como hoy.
-- Variables: `NEBULA_PROFILE=mainnet`, `NEBULA_DATA_DIR=/data` (ya puestas), `NOX_MASTER_KEY`, `NOX_PUBLIC_ORIGIN`, `NOX_ADMIN_USERNAME`, `NOX_ADMIN_PASSWORD`.
-- Build: Railpack o un Dockerfile si `better-sqlite3`/`sodium-native` lo piden. Arranque con un script que lance API y web y pare las dos si una cae. Healthcheck.
-- SQLite en el volumen con WAL. Copias: las programadas del volumen de Railway.
-- Desplegar con `railway up` solo cuando Nicol lo pida.
+- Bloque 5 preparado en local. Un servicio `nox` en US East, una réplica y SQLite con WAL en el volumen `/data`. Configuración, variables, copias y verificaciones en [HOSTING.md](HOSTING.md).
+- `railway.json` usa Railpack, comprueba SQLite y libsodium y compila Next. `node scripts/start-prod.mjs` espera a la API en loopback antes de abrir Next en `0.0.0.0:$PORT`. Si cae cualquiera, detiene al otro y termina con error.
+- Next reescribe `/api/*` al puerto interno en tiempo de ejecución. Solo admite el Host público y, para `GET /api/health`, el de Railway. El login exige el Origin público exacto. Next sustituye X-Forwarded-For por la IP del cliente que comunica Railway en X-Real-IP.
+- Pendiente de autorización de Nicol para desplegar. No habilitar otras cuentas antes de verificar el aislamiento de los bloques 1 a 3.
 
 ### Local y pruebas
 - Un solo modo (multiusuario) también en local: `pnpm dev` crea un admin de desarrollo si no hay usuarios. Se mantiene el perfil `test` (Surfpool, mock) y sus reglas.
