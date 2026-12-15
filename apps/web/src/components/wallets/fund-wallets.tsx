@@ -23,6 +23,7 @@ type Group = { id: string; name: string; wallets: WalletDto[] };
 
 export function FundWalletsDialog({ funder, wallets, folders, preselected, onClose, onDone }: { funder: WalletDto; wallets: WalletDto[]; folders: FolderDto[]; preselected: string[]; onClose: () => void; onDone: () => void }) {
   const balances = useChain((s) => s.balances);
+  const balancesError = useChain((s) => s.balancesError);
   const refreshBalances = useChain((s) => s.refreshBalances);
   const [step, setStep] = useState<Step>("pick");
   const [sel, setSel] = useState<Set<string>>(() => new Set(preselected));
@@ -49,6 +50,8 @@ export function FundWalletsDialog({ funder, wallets, folders, preselected, onClo
   const chosen = wallets.filter((w) => sel.has(w.id));
   const receiving = chosen.filter((w) => gets(w) > 0n);
   const total = receiving.reduce((a, w) => a + gets(w), 0n);
+  // «Hasta un saldo» resta el saldo actual: sin saldos leídos, cada wallet parecería vacía y recibiría de más
+  const unknown = mode === "upto" && (!!balancesError || chosen.some((w) => balances[w.address] === undefined));
   const funderBal = balances[funder.address];
 
   const toggle = (ids: string[], on: boolean) =>
@@ -195,7 +198,7 @@ export function FundWalletsDialog({ funder, wallets, folders, preselected, onClo
                           <input type="checkbox" aria-label={w.label} checked={sel.has(w.id)} onChange={(e) => toggle([w.id], e.target.checked)} className="size-4 shrink-0 accent-[var(--pick)]" />
                           <span className="min-w-0 flex-1 truncate">{w.label}</span>
                           <span className="num text-faint">{short(w.address)}</span>
-                          <span className="num w-[92px] text-right text-muted">{fmtLamports(bal(w), 3)}</span>
+                          <span className="num w-[92px] text-right text-muted">{balances[w.address] === undefined ? "N/D" : fmtLamports(bal(w), 3)}</span>
                           <span className={`num w-[96px] text-right ${sel.has(w.id) && gets(w) > 0n ? "text-fg" : "text-faint"}`}>{sel.has(w.id) ? (gets(w) > 0n ? `+${fmtLamports(gets(w), 4)}` : "ya llega") : ""}</span>
                         </li>
                       ))}
@@ -217,12 +220,13 @@ export function FundWalletsDialog({ funder, wallets, folders, preselected, onClo
               Total <span className="num text-[15px] font-semibold text-fg">{fmtLamports(total, 4)}</span> <span className="text-faint">+ fees</span>
             </span>
           </div>
+          {unknown && <p className="mt-2 text-[12.5px] text-warn">No se pudieron leer los saldos de todas las wallets elegidas. «Hasta un saldo» los necesita; usa un monto fijo o espera a que carguen.</p>}
           {error && <p className="mt-2 text-[12.5px] text-sell">{error}</p>}
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" onClick={onClose} className="btn h-9">
               Cancelar
             </button>
-            <button type="submit" disabled={!receiving.length || busy} className="btn btn-primary h-9 px-5 text-[13px] font-semibold">
+            <button type="submit" disabled={!receiving.length || busy || unknown} className="btn btn-primary h-9 px-5 text-[13px] font-semibold">
               {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden />} Continuar
             </button>
           </div>
@@ -251,7 +255,10 @@ export function FundWalletsDialog({ funder, wallets, folders, preselected, onClo
 
 function Summary({ op, funder, error, busy, onBack, onConfirm }: { op: OperationView; funder: WalletDto; error: string; busy: boolean; onBack: () => void; onConfirm: () => void }) {
   const items = op.items.filter((i) => i.status !== "SKIPPED");
-  const after = op.sources.find((s) => s.label === funder.label) ?? op.sources[0];
+  const after = op.sources.find((s) => s.address === funder.address);
+  const amounts = items.map((i) => BigInt(i.lamports));
+  const lo = amounts.reduce((a, b) => (b < a ? b : a), amounts[0] ?? 0n);
+  const hi = amounts.reduce((a, b) => (b > a ? b : a), 0n);
   const row = (k: string, v: React.ReactNode, strong = false) => (
     <div className="flex items-baseline justify-between gap-4 py-1.5">
       <dt className="text-muted">{k}</dt>
@@ -262,7 +269,7 @@ function Summary({ op, funder, error, busy, onBack, onConfirm }: { op: Operation
     <div className="mt-4">
       <dl className="rounded-[var(--radius-md)] bg-fill px-4 py-2 text-[13px]">
         {row("Envías", L(op.totalLamports), true)}
-        {row(`${items.length} ${items.length === 1 ? "wallet recibe" : "wallets reciben"}`, items.length ? `${L(items[0].lamports)}${items.some((i) => i.lamports !== items[0].lamports) ? " o más (según cada una)" : " cada una"}` : "N/D")}
+        {row(`${items.length} ${items.length === 1 ? "wallet recibe" : "wallets reciben"}`, !items.length ? "N/D" : lo === hi ? `${L(lo)} cada una` : `entre ${L(lo)} y ${L(hi)}`)}
         {row(
           "Desde",
           <span className="flex items-center gap-1.5">
