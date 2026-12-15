@@ -76,7 +76,7 @@ export class TokenOps {
         continue;
       }
       const tx = kind === "send" ? await chain.adapter.buildTokenTransferTx({ mint: input.mint, from: w.address, to: to!, tokens: amount }) : await chain.adapter.buildBurnTx({ mint: input.mint, owner: w.address, tokens: amount });
-      const fee = chain.transfers.feeOf(tx);
+      const fee = chain.transfers.feeOf(tx, userId);
       const rent = "rentLamports" in tx ? (tx as { rentLamports: bigint }).rentLamports : 0n;
       const need = fee + rent;
       const have = sol.get(w.address) ?? 0n;

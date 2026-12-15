@@ -119,7 +119,8 @@ export const FolderMembersBody = z.object({ walletIds: z.array(z.string()).min(1
 // ── Ajustes (REQ-SET-001/002) ─────────────────────
 /** Tope de la propina del bundle de lanzamiento (SOL). */
 export const JITO_MAX_BUNDLE_TIP_SOL = 0.1;
-export const SettingsDto = z.object({
+/** Todos los ajustes (los globales del admin y las preferencias de cada cuenta). */
+export const SettingsFields = z.object({
   rpcPrimaryHttp: z.string(),
   rpcPrimaryWs: z.string(),
   rpcBackupHttp: z.string(),
@@ -157,6 +158,15 @@ export const SettingsDto = z.object({
   rpcKeySet: z.boolean(),
   rpcBackupKeySet: z.boolean(),
 });
+export type SettingsFields = z.infer<typeof SettingsFields>;
+/**
+ * Lo que devuelve GET /settings. Multiusuario: el admin recibe todo; una cuenta normal, sus preferencias más
+ * `jitoEnabled` y `snipeEarly`, nunca las URL del RPC, los límites, la pasarela ni si hay claves guardadas.
+ */
+export const SettingsDto = SettingsFields.partial({
+  rpcPrimaryHttp: true, rpcPrimaryWs: true, rpcBackupHttp: true, rpcBackupWs: true, jitoEndpoint: true, ipfsGateway: true,
+  rpcMaxRps: true, rpcSendPerSec: true, ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true,
+});
 export type SettingsDto = z.infer<typeof SettingsDto>;
 const rpcUrl = (ws: boolean) =>
   z
@@ -164,7 +174,7 @@ const rpcUrl = (ws: boolean) =>
     .trim()
     .max(500)
     .refine((v) => v === "" || (ws ? /^wss?:\/\/\S+$/ : /^https?:\/\/\S+$/).test(v), ws ? "URL ws:// o wss:// completa" : "URL http:// o https:// completa");
-export const PutSettingsBody = SettingsDto.omit({ ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true })
+export const PutSettingsBody = SettingsFields.omit({ ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true })
   .partial()
   .extend({
     rpcPrimaryHttp: rpcUrl(false).optional(),

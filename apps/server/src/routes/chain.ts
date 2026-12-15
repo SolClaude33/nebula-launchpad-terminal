@@ -15,10 +15,12 @@ export const chainRoutes =
     // sendPerSec: límite de envíos por segundo de Ajustes (p. ej. 1 en Helius Free); 0 = sin límite
     // jito: propina por compra, venta y creación (0 si está apagado) para las vistas previas de la web; `simulated` en
     // el perfil de pruebas (la propina va en la tx, pero no se envía nada al Block Engine)
-    app.get("/chain/status", async () => {
-      const j = ctx.chain.jito();
+    app.get("/chain/status", async (req) => {
+      // la propina es de cada cuenta; Jito activado y el RPC, de todos
+      const me = req.user?.id ?? null;
+      const j = ctx.chain.jito(me);
       const mode = ctx.chain.state().mode;
-      return { profile: ctx.profile, ...ctx.chain.state(), sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip().toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
+      return { profile: ctx.profile, ...ctx.chain.state(), sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
     });
 
     // Saldos de todas las wallets activas (lecturas en lotes de 100)

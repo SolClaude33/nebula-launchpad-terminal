@@ -130,7 +130,7 @@ export class Operations {
     for (const [src, list] of bySource) {
       const before = bal.get(src) ?? 0n;
       // MAX: el origen acaba exactamente en 0 tras la fee (REQ-COST-002)
-      const oneFee = chain.transfers.feeOf((await chain.transfers.build(src, [{ to: list[0].to, lamports: 1n }]))[0]);
+      const oneFee = chain.transfers.feeOf((await chain.transfers.build(src, [{ to: list[0].to, lamports: 1n }]))[0], userId);
       const resolved = list.map((r) => ({ ...r, amount: r.lamports === "MAX" ? before - oneFee : r.lamports }));
       const valid: typeof resolved = [];
       for (const r of resolved) {
@@ -154,7 +154,7 @@ export class Operations {
         let k = 0;
         for (const tx of txs) {
           const n = (tx.payload as { items?: unknown[]; instructions?: unknown[] }).items?.length ?? (tx.payload as { instructions: unknown[] }).instructions.length;
-          const fee = chain.transfers.feeOf(tx);
+          const fee = chain.transfers.feeOf(tx, userId);
           fees += fee;
           chunks.push({ chunk: chunkNo, from: src, fee: fee.toString() });
           for (let j = 0; j < n; j++) {

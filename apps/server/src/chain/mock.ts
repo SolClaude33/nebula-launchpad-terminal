@@ -297,8 +297,8 @@ function quoteOf(c: Curve, pool: Pool | undefined, side: "buy" | "sell", amount:
 
 const migratingError = () => Object.assign(new Error("La curva está completa y la migración a PumpSwap aún no ha ocurrido. Espera a que exista el pool."), { code: "MIGRATING" });
 
-export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), priority: () => number = () => 0, db?: () => DB, jito: () => JitoConfig = () => JITO_OFF): ChainEnv & { ledger: MockLedger } {
-  const feeOf = (tx: PreparedTx) => txFee(tx.signers.length, tx.cuLimit ?? 400_000, priority());
+export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), priority: (owner?: string) => number = () => 0, db?: () => DB, jito: (owner?: string) => JitoConfig = () => JITO_OFF): ChainEnv & { ledger: MockLedger } {
+  const feeOf = (tx: PreparedTx, owner?: string) => txFee(tx.signers.length, tx.cuLimit ?? 400_000, priority(owner));
   const fresh = (): Curve => ({ vSol: INIT.vSol, vTok: INIT.vTok, realSol: 0n, realTok: INIT.realTok, complete: false, creator: "", creatorVault: 0n, name: "", symbol: "", mayhem: false });
   const curve = (mint: string) => {
     const c = ledger.curves.get(mint);
@@ -446,11 +446,11 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       if (f === "RPC_DOWN") return { status: "pending", message: "Fallo inyectado: RPC caído (no se envió nada)" };
       if (f) return { status: "failed", code: f, message: `Fallo inyectado: ${f}` };
       // Jito (F2 · bloque 5): la propina va en la misma «tx» que la operación: o entran las dos o ninguna
-      const tip = tipOverride ?? tipFor(tx.kind, jito());
+      const tip = tipOverride ?? tipFor(tx.kind, jito(owner));
       const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned });
       const applyWithTip = (): ReturnType<MockLedger["apply"]> => {
         const before = tip > 0n ? snap() : null;
-        const r = ledger.apply(tx.payload as Op, feeOf(tx));
+        const r = ledger.apply(tx.payload as Op, feeOf(tx, owner));
         if (!r.ok || tip === 0n) return r;
         if (ledger.balance(tx.payer) < tip) {
           Object.assign(ledger, before);
@@ -491,7 +491,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       const prev = ledger.bundles.get(bundleKey);
       if (prev?.status === "confirmed") return { ...prev, reused: true };
       if (items.length < 1 || items.length > 5) return { status: "failed", code: "SIMULATION_FAILED", message: "Un bundle admite de 1 a 5 transacciones." };
-      const cfg = jito();
+      const cfg = jito(owner);
       if (!cfg.enabled || cfg.tipLamports < 1000n) return { status: "failed", code: "SIMULATION_FAILED", message: "Sin Jito activo no se simula el bundle. No se ha aplicado nada." };
       for (const it of items) {
         const msg = new TextEncoder().encode(`${it.idempotencyKey}:${json(it.tx.payload)}`);
@@ -515,7 +515,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         const last = i === items.length - 1;
         const payer = items[i].tx.payer;
         const pre = new Map(ledger.sol);
-        const r = ledger.apply(items[i].tx.payload as Op, feeOf(items[i].tx));
+        const r = ledger.apply(items[i].tx.payload as Op, feeOf(items[i].tx, owner));
         if (!r.ok) {
           restore();
           return { status: "failed", code: r.code, message: r.message };

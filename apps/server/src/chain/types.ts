@@ -247,7 +247,8 @@ export type TransferBuilder = {
   /** transferencias de SOL desde `from`, troceadas en tx que caben en 1.232 bytes */
   build(from: string, items: { to: string; lamports: bigint }[]): Promise<PreparedTx[]>;
   /** fee exacta de una tx preparada (misma fórmula en vista previa y envío) */
-  feeOf(tx: PreparedTx): bigint;
+  /** `owner`: con la priority fee de esa cuenta (sus Ajustes). */
+  feeOf(tx: PreparedTx, owner?: string): bigint;
   rentExemptMin(): Promise<bigint>;
 };
 

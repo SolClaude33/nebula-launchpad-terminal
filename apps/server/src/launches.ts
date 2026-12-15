@@ -13,7 +13,7 @@ import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
 import { assertUriForProfile, type MetadataStore } from "./ipfs";
 import { txFee } from "./chain/fees";
-import { storedSettings } from "./settings";
+import { settingsFor, storedSettings } from "./settings";
 import { MAX_BUNDLE_BUYS, bundleTransport } from "./chain/jito";
 import type { PreparedTx, Presigned, SendResult } from "./chain/types";
 
@@ -171,7 +171,7 @@ export class Launches {
     private vault: Vault,
     readonly store: MetadataStore,
     private profile: Profile,
-    private priority: () => number,
+    private priority: (owner?: string) => number,
     private log: (m: string) => void,
     private clock: () => number = Date.now,
   ) {}
@@ -291,7 +291,7 @@ export class Launches {
           if (!upd.run("SENT", orderId, null, now, r.launch_id, r.wallet_id).changes) continue;
           const symbol = (JSON.parse(r.config) as Stored).symbol;
           void this.seller
-            .create({ userId: r.user_id, id: orderId, mint: r.mint, side: "sell", walletIds: [r.wallet_id], pct: r.pct, slippagePct: storedSettings(db).slippageSellPct, mode: "parallel", source: "launch", label: `$${symbol}` })
+            .create({ userId: r.user_id, id: orderId, mint: r.mint, side: "sell", walletIds: [r.wallet_id], pct: r.pct, slippagePct: settingsFor(db, r.user_id).slippageSellPct, mode: "parallel", source: "launch", label: `$${symbol}` })
             .catch((e) => {
               db.prepare("UPDATE launch_sell SET status = 'FAILED', reason = ?, updated_at = ? WHERE launch_id = ? AND wallet_id = ?").run((e as Error).message, Date.now(), r.launch_id, r.wallet_id);
             });
@@ -756,10 +756,10 @@ export class Launches {
       );
     }
     const tx = await timed("armar", chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: meta.uri, creator: dev.address, mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" }));
-    const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
+    const transport = bundleTransport(this.chain.jito(userId), chain.kind === "mock" ? "mock" : "rpc");
     // Con compras en el bundle la propina única va en la última de esas compras, no en la creación.
     const sim = alt.ready ? await timed("simular", chain.sender.send(tx, { idempotencyKey: `launch:${cfg.draftId}:preflight:${Date.now()}`, owner: userId, simulateOnly: true, watch: dev.address, ...(bundle.length ? { tipLamports: 0n } : {}) })) : { status: "failed" as const, code: "SIMULATION_FAILED" as const, message: "Se simulará cuando exista la tabla de direcciones." };
-    const wantTip = this.chain.tipFor("create");
+    const wantTip = this.chain.tipFor("create", userId);
     const tipNote = bundle.length
       ? undefined
       : wantTip === 0n || sim.status !== "simulated"
@@ -779,21 +779,21 @@ export class Launches {
         kind: "checked",
         ok: !blocked,
         ...(blocked
-          ? { reason: this.chain.jito().enabled ? "Este perfil no llama al Block Engine. Un envío por el RPC no sería un bundle atómico, así que no se envía nada." : "El bundle necesita Jito activado en Ajustes, con propina de al menos 1.000 lamports. Sin Block Engine no hay envío atómico y no se lanza por el RPC como si lo fuera." }
-          : { note: `${transport === "mock" ? "Se aplica atómico en el simulador local. No se llama a sendBundle y no hay bundle_id." : "sendBundle al Block Engine. El bundle_id solo significa que lo recibió; el aterrizaje se comprueba en la cadena."} Propina del bundle: ${(Number(this.chain.bundleTip()) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (la paga la última compra del bundle, solo si aterriza).` }),
+          ? { reason: this.chain.jito(userId).enabled ? "Este perfil no llama al Block Engine. Un envío por el RPC no sería un bundle atómico, así que no se envía nada." : "El bundle necesita Jito activado en Ajustes, con propina de al menos 1.000 lamports. Sin Block Engine no hay envío atómico y no se lanza por el RPC como si lo fuera." }
+          : { note: `${transport === "mock" ? "Se aplica atómico en el simulador local. No se llama a sendBundle y no hay bundle_id." : "sendBundle al Block Engine. El bundle_id solo significa que lo recibió; el aterrizaje se comprueba en la cadena."} Propina del bundle: ${(Number(this.chain.bundleTip(userId)) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (la paga la última compra del bundle, solo si aterriza).` }),
       });
     }
     if (spenders.length && bal) {
-      const fee = txFee(1, 400_000, this.priority());
-      const tip = this.chain.tipFor("buy");
-      const bTip = this.chain.bundleTip();
+      const fee = txFee(1, 400_000, this.priority(userId));
+      const tip = this.chain.tipFor("buy", userId);
+      const bTip = this.chain.bundleTip(userId);
       for (const h of spenders) {
         // la última del bundle paga la propina del bundle; cada snipe, la general
         const hisTip = h.role === "bundle" ? bTip : tip;
         const paysTip = h.tip && hisTip > 0n;
         // una venta programada es otra transacción de esa wallet: su fee y su propina tienen que quedar en saldo
         const sellsToo = (cfg.sells ?? []).some((x) => x.walletId === h.walletId);
-        const need = BigInt(h.lamports) + fee + (paysTip ? hisTip : 0n) + ATA_BUFFER + (sellsToo ? fee + this.chain.tipFor("sell") : 0n);
+        const need = BigInt(h.lamports) + fee + (paysTip ? hisTip : 0n) + ATA_BUFFER + (sellsToo ? fee + this.chain.tipFor("sell", userId) : 0n);
         const have = bal.get(h.w.address) ?? 0n;
         const name = h.role === "bundle" ? "Bundle" : "Snipe";
         checks.push(have >= need ? { label: `${name} · ${h.w.label}`, kind: "checked", ok: true } : { label: `${name} · ${h.w.label}`, kind: "checked", ok: false, reason: `Saldo insuficiente: tiene ${(Number(have) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (compra + fees${paysTip ? " + propina Jito" : ""} + cuenta de token)` });
@@ -801,8 +801,8 @@ export class Launches {
     }
     // La venta programada de la dev es otra transacción suya: tras la creación tiene que quedarle su fee (y propina)
     if ((cfg.sells ?? []).some((x) => x.walletId === cfg.devWalletId) && sim.status === "simulated" && sim.postLamports !== undefined && sim.postLamports > 0n) {
-      const need = txFee(1, 400_000, this.priority()) + this.chain.tipFor("sell");
-      checks.push(sim.postLamports >= need ? { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: true } : { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: false, reason: `Saldo insuficiente: tras crear el token le quedarían ${(Number(sim.postLamports) / 1e9).toFixed(6)} SOL y la venta programada necesita ${(Number(need) / 1e9).toFixed(6)} (fee${this.chain.tipFor("sell") > 0n ? " + propina Jito" : ""}).` });
+      const need = txFee(1, 400_000, this.priority(userId)) + this.chain.tipFor("sell", userId);
+      checks.push(sim.postLamports >= need ? { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: true } : { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: false, reason: `Saldo insuficiente: tras crear el token le quedarían ${(Number(sim.postLamports) / 1e9).toFixed(6)} SOL y la venta programada necesita ${(Number(need) / 1e9).toFixed(6)} (fee${this.chain.tipFor("sell", userId) > 0n ? " + propina Jito" : ""}).` });
     }
     if (cfg.sells?.length) {
       const times = cfg.sells.flatMap((x) => (x.afterMs !== undefined ? [x.afterMs] : []));
@@ -828,7 +828,7 @@ export class Launches {
            schedule_state = CASE WHEN launch.preflight_fp IS excluded.preflight_fp THEN launch.schedule_state ELSE NULL END
          WHERE launch.status IN ('PREPARED', 'FAILED') AND launch.user_id = excluded.user_id`,
       )
-      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create"), this.chain.bundleTip()) : null, mint, now, now, userId);
+      .run(cfg.draftId, JSON.stringify(stored), ok ? fp(cfg, mint, this.chain.tipFor("create", userId), this.chain.bundleTip(userId)) : null, mint, now, now, userId);
     return this.show(cfg.draftId);
   }
 
@@ -838,7 +838,7 @@ export class Launches {
     const r = this.mine(userId, id);
     if (r.status !== "PREPARED") return this.show(id);
     const cfg = JSON.parse(r.config) as Stored;
-    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
+    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create", r.user_id), this.chain.bundleTip(r.user_id))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     assertUriForProfile(this.profile, cfg.uri);
     const db = this.db();
     const bundle = cfg.bundle ?? [];
@@ -913,7 +913,7 @@ export class Launches {
     const r = this.mine(userId, id);
     if (r.status !== "PREPARED") throw Object.assign(new Error("Este lanzamiento ya no se puede programar."), { statusCode: 409 });
     const cfg = JSON.parse(r.config) as Stored;
-    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create"), this.chain.bundleTip())) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
+    if (!cfg.preflight?.ok || r.preflight_fp !== fp(LaunchConfig.parse(cfg), r.mint, this.chain.tipFor("create", r.user_id), this.chain.bundleTip(r.user_id))) throw Object.assign(new Error("El dry-run no está en verde para esta configuración (o cambió la propina de Jito). Vuelve a simular."), { statusCode: 409 });
     const now = this.clock();
     if (at < now + SCHEDULE_MIN_LEAD_MS) throw Object.assign(new Error("Programa con al menos 20 s de margen (se puede cancelar hasta 10 s antes)."), { statusCode: 400 });
     if (at > now + SCHEDULE_MAX_LEAD_MS) throw Object.assign(new Error("Como mucho, 30 días vista."), { statusCode: 400 });
@@ -1047,9 +1047,9 @@ export class Launches {
   /** Bundle atómico (creación + compras marcadas). El snipe no corre si esto no aterriza entero. */
   private async submitBundle(id: string, cfg: Stored, devAddress: string): Promise<boolean> {
     const chain = this.chain.get();
-    const transport = bundleTransport(this.chain.jito(), chain.kind === "mock" ? "mock" : "rpc");
     const r = this.row(id)!;
     const owner = r.user_id;
+    const transport = bundleTransport(this.chain.jito(owner), chain.kind === "mock" ? "mock" : "rpc");
     const remember = (status: string, bundleId: string | null, message?: string) => kvSet(this.db(), `launch-bundle:${id}`, JSON.stringify({ transport: transport === "mock" ? "simulated" : "block-engine", bundleId, status, message }));
     if (transport === "unavailable") {
       const message = "No se puede enviar el bundle con la configuración actual de Jito. No se ha lanzado nada.";

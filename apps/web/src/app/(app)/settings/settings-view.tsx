@@ -1,6 +1,8 @@
 "use client";
 
 // /settings (REQ-SET-001/002, §8.2): conexión, IPFS, trading, apariencia, cuenta y (solo admin) diagnóstico.
+// Multiusuario: RPC, IPFS, la tabla de direcciones, Jito (activado y endpoint), el snipe anticipado y el diagnóstico
+// son globales y solo los ve el admin. Cada cuenta ajusta sus slippages, priority fee, propinas, tema y teclado.
 // Los secretos (claves de RPC y de Pinata) se escriben aquí y se guardan cifrados en el servidor, que
 // nunca los devuelve, solo dice si están configurados. Una URL de RPC pegada con su clave se parte sola.
 import { useCallback, useEffect, useState } from "react";
@@ -52,8 +54,14 @@ export function SettingsView() {
       <p className="telemetry">Sistema</p>
       <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Ajustes</h1>
       <p className="mt-1 max-w-[640px] text-[13px] text-muted">
-        Las claves de RPC y de Pinata se guardan cifradas en el servidor (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse.
-        {profile === "test" && " Perfil de pruebas: el RPC tiene que ser local y los metadatos se guardan en el almacén local."}
+        {isAdmin ? (
+          <>
+            Las claves de RPC y de Pinata se guardan cifradas en el servidor (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse. Slippage, priority fee, propinas, tema y teclado son de cada cuenta; lo demás vale para todas.
+            {profile === "test" && " Perfil de pruebas: el RPC tiene que ser local y los metadatos se guardan en el almacén local."}
+          </>
+        ) : (
+          "Tus preferencias de trading y de la interfaz. Solo cambian tus operaciones; la conexión y los servicios los configura el administrador."
+        )}
       </p>
 
       {error && <p className="mt-4 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px] text-sell">{error}</p>}
@@ -64,12 +72,12 @@ export function SettingsView() {
         </div>
       ) : (
         <div className="mt-6 space-y-5">
-          <RpcSection s={s} save={save} />
-          <IpfsSection s={s} save={save} profile={profile} />
-          <TradingSection s={s} save={save} />
-          <JitoSection s={s} save={save} profile={profile} />
+          {isAdmin && <RpcSection s={s} save={save} />}
+          {isAdmin && <IpfsSection s={s} save={save} profile={profile} />}
+          <TradingSection s={s} save={save} admin={isAdmin} />
+          <JitoSection s={s} save={save} profile={profile} admin={isAdmin} />
           <SecuritySection s={s} save={save} />
-          <AltPanel />
+          {isAdmin && <AltPanel />}
           <AccountSection />
           {isAdmin && <DiagnosticsSection />}
         </div>
@@ -148,7 +156,7 @@ const wsOk = (v: string) => v === "" || /^wss?:\/\/\S+$/.test(v);
 
 function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean> }) {
   const st = useChain((c) => c.status);
-  const [f, setF] = useState({ ph: s.rpcPrimaryHttp, pw: s.rpcPrimaryWs, bh: s.rpcBackupHttp, bw: s.rpcBackupWs, key: "", bkey: "", rps: String(s.rpcMaxRps), send: String(s.rpcSendPerSec).replace(".", ",") });
+  const [f, setF] = useState({ ph: s.rpcPrimaryHttp ?? "", pw: s.rpcPrimaryWs ?? "", bh: s.rpcBackupHttp ?? "", bw: s.rpcBackupWs ?? "", key: "", bkey: "", rps: String(s.rpcMaxRps ?? 0), send: String(s.rpcSendPerSec ?? 0).replace(".", ",") });
   const [busy, setBusy] = useState(false);
   const rps = Number(f.rps);
   const sendPs = Number(f.send.replace(",", "."));
@@ -171,7 +179,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
   // tras guardar, el servidor puede haber partido la URL ({key}): se reflejan los valores guardados
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sincroniza el formulario con lo guardado
-    setF((x) => ({ ...x, ph: s.rpcPrimaryHttp, pw: s.rpcPrimaryWs, bh: s.rpcBackupHttp, bw: s.rpcBackupWs }));
+    setF((x) => ({ ...x, ph: s.rpcPrimaryHttp ?? "", pw: s.rpcPrimaryWs ?? "", bh: s.rpcBackupHttp ?? "", bw: s.rpcBackupWs ?? "" }));
   }, [s.rpcPrimaryHttp, s.rpcPrimaryWs, s.rpcBackupHttp, s.rpcBackupWs]);
   const needsKey = (u: string) => u.includes(RPC_KEY_PLACEHOLDER);
   // REVIEW-F1 P2-8: una URL remota guardada sin {key} puede llevar la clave en un sitio que no se detecta
@@ -217,13 +225,13 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
         <SecretInput
           id="rpc-key"
           label="Clave del RPC principal"
-          set={s.rpcKeySet}
+          set={!!s.rpcKeySet}
           value={f.key}
           onChange={(v) => setF({ ...f, key: v })}
           onClear={() => save({ rpcKey: "" }, "Clave del RPC")}
           hint={needsKey(f.ph) ? <>La URL usa <span className="num">{RPC_KEY_PLACEHOLDER}</span>: aquí va la clave.</> : <>Puedes pegar la URL completa del proveedor: la clave se separa sola y la URL queda con <span className="num">{RPC_KEY_PLACEHOLDER}</span>.</>}
         />
-        <SecretInput id="rpc-bkey" label="Clave del RPC de respaldo" set={s.rpcBackupKeySet} value={f.bkey} onChange={(v) => setF({ ...f, bkey: v })} onClear={() => save({ rpcBackupKey: "" }, "Clave del RPC de respaldo")} />
+        <SecretInput id="rpc-bkey" label="Clave del RPC de respaldo" set={!!s.rpcBackupKeySet} value={f.bkey} onChange={(v) => setF({ ...f, bkey: v })} onClear={() => save({ rpcBackupKey: "" }, "Clave del RPC de respaldo")} />
         <Field id="rpc-rps" label="Límite de peticiones por segundo" error={errs.rps} hint="0 = sin límite. Evita los 429 de los planes gratuitos.">
           <input id="rpc-rps" inputMode="numeric" value={f.rps} onChange={(e) => setF({ ...f, rps: e.target.value.trim() })} className="field num h-9 text-[12.5px]" aria-invalid={!!errs.rps} />
         </Field>
@@ -263,7 +271,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
 
 function IpfsSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean>; profile?: string }) {
   const [key, setKey] = useState("");
-  const [gw, setGw] = useState(s.ipfsGateway);
+  const [gw, setGw] = useState(s.ipfsGateway ?? "");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
   const gwErr = /^https:\/\/\S+\/$/.test(gw) ? null : "URL https:// que acabe en /";
@@ -283,7 +291,7 @@ function IpfsSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
         {profile === "test" && " En el perfil de pruebas no se usa: los metadatos van al almacén local."}
       </p>
       <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
-        <SecretInput id="ipfs-key" label="JWT de Pinata" set={s.ipfsKeySet} value={key} onChange={(v) => (setKey(v), setTest(null))} onClear={() => save({ ipfsKey: "" }, "Clave de Pinata")} />
+        <SecretInput id="ipfs-key" label="JWT de Pinata" set={!!s.ipfsKeySet} value={key} onChange={(v) => (setKey(v), setTest(null))} onClear={() => save({ ipfsKey: "" }, "Clave de Pinata")} />
         <Field id="ipfs-gw" label="Pasarela pública" error={gwErr} hint="La URI que va en cadena: pasarela + CID (≤ 200 caracteres).">
           <input id="ipfs-gw" value={gw} onChange={(e) => setGw(e.target.value.trim())} spellCheck={false} className="field num h-9 text-[12.5px]" aria-invalid={!!gwErr} />
         </Field>
@@ -312,7 +320,7 @@ function IpfsSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
   );
 }
 
-function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean> }) {
+function TradingSection({ s, save, admin }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean>; admin: boolean }) {
   const [f, setF] = useState({ buy: String(s.slippageBuyPct).replace(".", ","), sell: String(s.slippageSellPct).replace(".", ","), prio: String(s.priorityFeeSol).replace(".", ","), early: s.snipeEarly ?? true });
   const [busy, setBusy] = useState(false);
   const v = { buy: numOf(f.buy), sell: numOf(f.sell), prio: numOf(f.prio) };
@@ -321,9 +329,9 @@ function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: st
     sell: !(v.sell >= 0.1 && v.sell <= 50) ? "Entre 0,1 % y 50 %" : null,
     prio: !(v.prio >= 0 && v.prio <= 0.1) ? "Entre 0 y 0,1 SOL" : null,
   };
-  const dirty = v.buy !== s.slippageBuyPct || v.sell !== s.slippageSellPct || v.prio !== s.priorityFeeSol || f.early !== (s.snipeEarly ?? true);
+  const dirty = v.buy !== s.slippageBuyPct || v.sell !== s.slippageSellPct || v.prio !== s.priorityFeeSol || (admin && f.early !== (s.snipeEarly ?? true));
   return (
-    <Section id="trading" kicker="Órdenes" title="Slippage, priority fee y snipe">
+    <Section id="trading" kicker="Órdenes" title={admin ? "Slippage, priority fee y snipe" : "Slippage y priority fee"}>
       <div className="grid grid-cols-3 gap-4">
         <Field id="slip-buy" label="Slippage de compra (%)" error={errs.buy} hint="El valor que se envía; nunca un 100 % en silencio.">
           <input id="slip-buy" inputMode="decimal" value={f.buy} onChange={(e) => setF({ ...f, buy: e.target.value })} className="field num h-9" aria-invalid={!!errs.buy} />
@@ -335,22 +343,24 @@ function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: st
           <input id="prio" inputMode="decimal" value={f.prio} onChange={(e) => setF({ ...f, prio: e.target.value })} className="field num h-9" aria-invalid={!!errs.prio} />
         </Field>
       </div>
+      {admin && (
       <div className="mt-4 border-t border-line pt-3.5">
         <label htmlFor="snipe-early" className="flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
           <input id="snipe-early" type="checkbox" checked={f.early} onChange={(e) => setF({ ...f, early: e.target.checked })} className="size-4 accent-[var(--accent-a)]" aria-describedby="snipe-early-hint" />
           Snipe anticipado: salir sin esperar la confirmación de la creación
         </label>
         <p id="snipe-early-hint" className="mt-1.5 max-w-[680px] text-[12px] text-muted">
-          En modo Pro, las compras del snipe salen a su hora contada desde que la creación entra en un bloque, unos 0,3–0,5 s antes de que esté confirmada. Si ese bloque se descarta (raro), la compra falla en la cadena y se paga su fee (la propina de Jito no). Con Launch Guard activo no se usa. Apagado: nada sale antes de la confirmación.
+          En modo Pro, las compras del snipe salen a su hora contada desde que la creación entra en un bloque, unos 0,3–0,5 s antes de que esté confirmada. Si ese bloque se descarta (raro), la compra falla en la cadena y se paga su fee (la propina de Jito no). Con Launch Guard activo no se usa. Apagado: nada sale antes de la confirmación. Vale para todas las cuentas.
         </p>
       </div>
+      )}
       <div className="mt-4 flex justify-end">
         <SaveBtn
           busy={busy}
           disabled={!dirty || Object.values(errs).some(Boolean)}
           onClick={async () => {
             setBusy(true);
-            await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio, snipeEarly: f.early }, "Trading");
+            await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio, ...(admin ? { snipeEarly: f.early } : {}) }, "Trading");
             setBusy(false);
           }}
         />
@@ -363,7 +373,7 @@ function TradingSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: st
  * REQ-SET-001 · F2 bloque 5: Jito como vía de envío opcional. Cada compra, venta y creación lleva una propina dentro de
  * la MISMA transacción y los mismos bytes salen por el RPC y por el Block Engine. Sin bundles (§2.3).
  */
-function JitoSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean>; profile?: string }) {
+function JitoSection({ s, save, profile, admin }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean>; profile?: string; admin: boolean }) {
   const [f, setF] = useState({ on: s.jitoEnabled, ep: s.jitoEndpoint || JITO_DEFAULT_ENDPOINT, tip: String(s.jitoTipSol).replace(".", ","), btip: String(s.jitoBundleTipSol ?? 0).replace(".", ",") });
   const [busy, setBusy] = useState(false);
   const tip = numOf(f.tip);
@@ -373,7 +383,7 @@ function JitoSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
     tip: !(tip >= (f.on ? JITO_MIN_TIP_SOL : 0) && tip <= 1) ? `Entre ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (mínimo de Jito) y 1 SOL` : null,
     btip: !(btip === 0 || (btip >= JITO_MIN_TIP_SOL && btip <= JITO_MAX_BUNDLE_TIP_SOL)) ? `0 (la misma que la general) o entre ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} y ${JITO_MAX_BUNDLE_TIP_SOL.toLocaleString("es-ES")} SOL` : null,
   };
-  const dirty = f.on !== s.jitoEnabled || f.ep !== (s.jitoEndpoint || JITO_DEFAULT_ENDPOINT) || tip !== s.jitoTipSol || btip !== (s.jitoBundleTipSol ?? 0);
+  const dirty = (admin && (f.on !== s.jitoEnabled || f.ep !== (s.jitoEndpoint || JITO_DEFAULT_ENDPOINT))) || tip !== s.jitoTipSol || btip !== (s.jitoBundleTipSol ?? 0);
   const high = f.on && tip > 0.01;
   return (
     <Section
@@ -385,14 +395,22 @@ function JitoSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
       <p className="mb-3.5 max-w-[680px] text-[12.5px] text-muted">
         Con Jito, cada compra, venta y creación lleva una propina dentro de la misma transacción (si la operación falla, no se paga) y la transacción sale a la vez por el RPC y por el Block Engine de Jito. Ayuda a que entre antes en los slots de validadores con Jito. Como también sale por el RPC, la protección frente a sándwiches es parcial. El bundle de lanzamiento (si lo usas en el asistente) sale solo por el Block Engine, todo o nada.
       </p>
-      <label htmlFor="jito-on" className="mb-3.5 flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
-        <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent-a)]" />
-        Enviar por Jito
-      </label>
+      {admin ? (
+        <label htmlFor="jito-on" className="mb-3.5 flex w-fit cursor-pointer items-center gap-2.5 text-[12.5px] font-medium">
+          <input id="jito-on" type="checkbox" checked={f.on} onChange={(e) => setF({ ...f, on: e.target.checked })} className="size-4 accent-[var(--accent-a)]" />
+          Enviar por Jito (para todas las cuentas)
+        </label>
+      ) : (
+        <p className="mb-3.5 text-[12.5px] text-muted">{s.jitoEnabled ? "El administrador tiene Jito activado. La propina la eliges tú." : "El administrador no tiene Jito activado: tus envíos salen solo por el RPC."}</p>
+      )}
       <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">
-        <Field id="jito-ep" label="Block Engine" error={errs.ep} hint="El global reparte por región. También sirven los regionales (amsterdam., frankfurt., ny., tokyo.…).">
-          <input id="jito-ep" value={f.ep} onChange={(e) => setF({ ...f, ep: e.target.value.trim() })} spellCheck={false} disabled={!f.on} className="field num h-9 text-[12.5px] disabled:opacity-60" aria-invalid={!!errs.ep} />
-        </Field>
+        {admin ? (
+          <Field id="jito-ep" label="Block Engine" error={errs.ep} hint="El global reparte por región. También sirven los regionales (amsterdam., frankfurt., ny., tokyo.…).">
+            <input id="jito-ep" value={f.ep} onChange={(e) => setF({ ...f, ep: e.target.value.trim() })} spellCheck={false} disabled={!f.on} className="field num h-9 text-[12.5px] disabled:opacity-60" aria-invalid={!!errs.ep} />
+          </Field>
+        ) : (
+          <div />
+        )}
         <Field id="jito-tip" label="Propina (SOL por transacción)" error={errs.tip} hint={high ? "Más de 0,01 SOL por transacción: revisa que sea lo que quieres." : "Se suma en cada vista previa, en el dry-run y en el P&L."}>
           <input id="jito-tip" inputMode="decimal" value={f.tip} onChange={(e) => setF({ ...f, tip: e.target.value })} disabled={!f.on} className="field num h-9 disabled:opacity-60" aria-invalid={!!errs.tip} />
         </Field>
@@ -417,7 +435,7 @@ function JitoSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
           disabled={!dirty || Object.values(errs).some(Boolean)}
           onClick={async () => {
             setBusy(true);
-            await save({ jitoEnabled: f.on, jitoEndpoint: f.ep, jitoTipSol: tip, jitoBundleTipSol: btip }, "Jito");
+            await save({ ...(admin ? { jitoEnabled: f.on, jitoEndpoint: f.ep } : {}), jitoTipSol: tip, jitoBundleTipSol: btip }, "Jito");
             await useChain.getState().refreshStatus();
             setBusy(false);
           }}

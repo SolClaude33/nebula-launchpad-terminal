@@ -1,7 +1,7 @@
 // Crea (y recrea al cambiar los ajustes) la conexión a la cadena según el perfil y el RPC configurado.
 import { JITO_DEFAULT_ENDPOINT, RPC_KEY_PLACEHOLDER, type Profile } from "@nebula/shared";
-import { kvGet, type DB } from "./db";
-import { readSecret, resolveRpcUrl, scrub, storedSettings } from "./settings";
+import type { DB } from "./db";
+import { readSecret, resolveRpcUrl, scrub, settingsFor, storedSettings } from "./settings";
 import type { Vault } from "./signer";
 import { ChainConfigError, createChain, type Chain } from "./chain";
 import type { Endpoint } from "./chain/rpc";
@@ -41,10 +41,9 @@ export class ChainManager {
     return [s.rpcPrimaryHttp, s.rpcPrimaryWs, s.rpcBackupHttp, s.rpcBackupWs].some((u) => u.includes(RPC_KEY_PLACEHOLDER));
   }
 
-  private priority() {
-    const s = JSON.parse(kvGet(this.opts.db(), "settings") ?? "{}") as { priorityFeeSol?: number };
-    // priority fee (SOL por tx) → microlamports por CU con un límite de 400k CU
-    const sol = s.priorityFeeSol ?? 0.0001;
+  /** Priority fee de la cuenta `owner` (sus Ajustes) en microlamports por CU, con un límite de 400k CU. */
+  priority(owner?: string | null) {
+    const sol = settingsFor(this.opts.db(), owner).priorityFeeSol ?? 0.0001;
     return Math.max(1, Math.round((sol * 1e9 * 1e6) / 400_000));
   }
 
@@ -53,8 +52,9 @@ export class ChainManager {
    * En el perfil `test` y con el mock, el envío al Block Engine se simula: la propina va en la tx, pero nunca se
    * llama a Jito (no existe en Surfpool y una tx del fork jamás debe salir hacia mainnet).
    */
-  jito(): JitoConfig {
-    const s = storedSettings(this.opts.db());
+  jito(owner?: string | null): JitoConfig {
+    // Jito activado y su endpoint son globales (admin); la propina es de cada cuenta
+    const s = settingsFor(this.opts.db(), owner);
     const tipLamports = solToLamports(s.jitoTipSol ?? 0);
     return {
       enabled: !!s.jitoEnabled && tipLamports >= JITO_MIN_TIP_LAMPORTS,
@@ -66,13 +66,13 @@ export class ChainManager {
   }
 
   /** Propina de Jito de una operación (0 si no lleva): la misma que pone el sender. */
-  tipFor(kind: PreparedTx["kind"]) {
-    return tipFor(kind, this.jito());
+  tipFor(kind: PreparedTx["kind"], owner?: string | null) {
+    return tipFor(kind, this.jito(owner));
   }
 
   /** Propina del bundle de lanzamiento (0 si Jito está apagado): la misma que pone `sender.sendBundle`. */
-  bundleTip() {
-    return bundleTipFor(this.jito());
+  bundleTip(owner?: string | null) {
+    return bundleTipFor(this.jito(owner));
   }
 
   /** (Re)conecta. Si la configuración no es válida para el perfil, la cadena queda desactivada con el motivo. */
@@ -87,9 +87,9 @@ export class ChainManager {
         endpoints: this.endpoints(),
         db: this.opts.db,
         sign: (o, a, m) => this.opts.vault.signMessage(o, a, m),
-        priorityMicroLamports: () => this.priority(),
+        priorityMicroLamports: (owner) => this.priority(owner),
         limits: { rps: storedSettings(this.opts.db()).rpcMaxRps, sendRps: storedSettings(this.opts.db()).rpcSendPerSec },
-        jito: () => this.jito(),
+        jito: (owner) => this.jito(owner),
         fetch: this.opts.fetch,
       });
       // NFR-TX-005: conciliar lo que quedó en SENT de una ejecución anterior

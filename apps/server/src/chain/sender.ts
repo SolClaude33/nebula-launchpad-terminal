@@ -19,9 +19,10 @@ import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTipFor, 
  */
 export type SenderOpts = {
   computeUnitLimit: number;
-  priorityMicroLamports: () => number;
+  /** Por cuenta: cada envío usa la priority fee y la propina de su dueño (sus Ajustes). */
+  priorityMicroLamports: (owner?: string) => number;
   rebroadcastMs?: number;
-  jito?: () => JitoConfig;
+  jito?: (owner?: string) => JitoConfig;
   fetch?: typeof fetch;
   /** pruebas: el límite documentado es 1/s; no lo subas en producción */ jitoRps?: number;
   /** Bundle: cada cuánto se mira la cadena (y Jito) hasta un resultado, y cuánto como mucho (0 = una sola mirada). */
@@ -85,23 +86,22 @@ export class SolanaSender implements TxSender {
     return this.db().prepare("SELECT * FROM tx WHERE idempotency_key = ?").get(key) as Row | undefined; // owner: por clave, la fila que este envío creó
   }
 
-  private price = 0;
   private jitoClient: JitoClient | null = null;
   /** Envíos al Block Engine simulados (perfil `test`): la propina va en la tx, pero no sale nada hacia Jito. */
   readonly jitoSimulated = { count: 0 };
 
   /** Fee exacta de una tx: la misma que se muestra en la vista previa. */
-  feeOf(tx: PreparedTx) {
-    return txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, this.opts.priorityMicroLamports());
+  feeOf(tx: PreparedTx, owner?: string) {
+    return txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, this.opts.priorityMicroLamports(owner));
   }
 
-  jitoConfig(): JitoConfig {
-    return this.opts.jito?.() ?? JITO_OFF;
+  jitoConfig(owner?: string): JitoConfig {
+    return this.opts.jito?.(owner) ?? JITO_OFF;
   }
 
   /** Cliente del Block Engine; null si Jito está apagado o simulado (en `test` nunca se llama a Jito). */
-  jito(): JitoClient | null {
-    const cfg = this.jitoConfig();
+  jito(owner?: string): JitoClient | null {
+    const cfg = this.jitoConfig(owner);
     if (!cfg.enabled || cfg.simulated || !cfg.endpoint) return null;
     if (this.jitoClient?.endpoint !== cfg.endpoint) this.jitoClient = new JitoClient(cfg.endpoint, this.opts.fetch ?? fetch, this.opts.jitoRps ?? 1);
     return this.jitoClient;
@@ -192,7 +192,8 @@ export class SolanaSender implements TxSender {
   }
 
   private async build(tx: PreparedTx, key: string, owner: string, opts?: { tipLamports?: bigint; blockhash?: { blockhash: string; lastValidBlockHeight: number }; requireTip?: boolean }) {
-    this.price = this.opts.priorityMicroLamports();
+    // fijada al construir: un cambio de Ajustes a mitad no cambia una tx ya armada
+    const price = this.opts.priorityMicroLamports(owner);
     const { instructions } = tx.payload as PumpPayload;
     const { blockhash, lastValidBlockHeight } = opts?.blockhash ?? (await this.pool.run((c) => c.getLatestBlockhash("confirmed")));
     const compile = (tip: bigint) =>
@@ -201,13 +202,13 @@ export class SolanaSender implements TxSender {
         recentBlockhash: blockhash,
         instructions: [
           ComputeBudgetProgram.setComputeUnitLimit({ units: tx.cuLimit ?? this.opts.computeUnitLimit }),
-          ComputeBudgetProgram.setComputeUnitPrice({ microLamports: this.price }),
+          ComputeBudgetProgram.setComputeUnitPrice({ microLamports: price }),
           ...instructions,
           // Propina al final de la MISMA tx: si la operación falla, no se paga (lo que recomienda Jito)
           ...(tip > 0n ? [tipInstruction(tx.payer, tip, key)] : []),
         ],
       }).compileToV0Message(tx.lookupTables);
-    let tipLamports = opts?.tipLamports ?? tipFor(tx.kind, this.jitoConfig());
+    let tipLamports = opts?.tipLamports ?? tipFor(tx.kind, this.jitoConfig(owner));
     let vtx = new VersionedTransaction(compile(tipLamports));
     // La creación con dev buy va justa: si la propina no cabe en 1.232 bytes, esa tx sale sin propina y solo por el
     // RPC normal. Nunca se parte la creación del dev buy ni se paga una propina en una tx aparte. Es determinista:
@@ -229,7 +230,7 @@ export class SolanaSender implements TxSender {
     const bytes = vtx.message.serialize();
     for (const s of tx.signers) vtx.addSignature(new PublicKey(s), this.sign(owner, s, bytes));
     const signature = firstSignature(vtx);
-    return { vtx, blockhash, lastValidBlockHeight, signature, tipLamports };
+    return { vtx, blockhash, lastValidBlockHeight, signature, tipLamports, price };
   }
 
   /**
@@ -305,7 +306,7 @@ export class SolanaSender implements TxSender {
 
       // Jito: los MISMOS bytes firmados (misma firma) salen también por el Block Engine, sin esperar ni tocar el resultado
       const live = { done: false };
-      const jito = built.tipLamports > 0n ? this.jito() : null;
+      const jito = built.tipLamports > 0n ? this.jito(owner) : null;
       if (jito) {
         const raw = built.vtx.serialize();
         // Primero las regiones con cupo libre (salen ya); la configurada espera su turno si hace falta
@@ -330,7 +331,7 @@ export class SolanaSender implements TxSender {
           const c = classify(null, conf.value.err);
           return this.markFailed(idempotencyKey, c.code, c.message, built.signature);
         }
-        const done = this.markConfirmed(idempotencyKey, built.signature, txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, this.price), sim.value.unitsConsumed ?? undefined, built.tipLamports);
+        const done = this.markConfirmed(idempotencyKey, built.signature, txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, built.price), sim.value.unitsConsumed ?? undefined, built.tipLamports);
         const landedAt = seen?.landedAt();
         return done.status === "confirmed" && landedAt ? { ...done, landedAt } : done;
       } catch (e) {
@@ -457,10 +458,10 @@ export class SolanaSender implements TxSender {
       if (again.status !== "failed") return again;
     }
 
-    const client = this.jito();
+    const client = this.jito(owner);
     if (!client) return { status: "failed", code: "SIMULATION_FAILED", message: "No hay cliente del Block Engine. No se ha enviado el bundle." };
     // La propina del bundle de lanzamiento (Ajustes) va solo en su última tx; compras y ventas sueltas usan la general
-    const tip = bundleTipFor(this.jitoConfig());
+    const tip = bundleTipFor(this.jitoConfig(owner));
     let block: { blockhash: string; lastValidBlockHeight: number };
     try {
       block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));

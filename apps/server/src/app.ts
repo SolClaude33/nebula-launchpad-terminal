@@ -274,10 +274,8 @@ export async function buildApp(opts: BuildOpts) {
   // Una operación que estaba en marcha cuando se cerró el proceso queda en pausa (REQ-AUTO-008)
   operations.pauseAllRunning();
   vault.onLock(() => operations?.pauseAllRunning());
-  const priority = () => {
-    const s = JSON.parse((getDb().prepare("SELECT value FROM kv WHERE key = 'settings'").get() as { value: string } | undefined)?.value ?? "{}") as { priorityFeeSol?: number };
-    return Math.max(1, Math.round(((s.priorityFeeSol ?? 0.0001) * 1e9 * 1e6) / 400_000));
-  };
+  // priority fee de cada cuenta (sus Ajustes), la misma que pone el tx-sender
+  const priority = (owner?: string) => chainManager!.priority(owner);
   launches = new Launches(getDb, chainManager, vault, metadataStoreFor(opts.profile, getDb, vault, opts.ipfs), opts.profile, priority, (m) => logger.info(m), opts.clock ?? Date.now);
   launches.pauseAllRunning();
   launches.recoverInterrupted();

@@ -247,7 +247,7 @@ function rpcReader(pool: RpcPool, profile: Profile): ChainReader {
   };
 }
 
-export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endpoints: Endpoint[]; db: () => DB; sign: MessageSigner; priorityMicroLamports: () => number; limits?: import("./rpc").RpcLimits; jito?: () => JitoConfig; fetch?: typeof fetch }): Chain {
+export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endpoints: Endpoint[]; db: () => DB; sign: MessageSigner; priorityMicroLamports: (owner?: string) => number; limits?: import("./rpc").RpcLimits; jito?: (owner?: string) => JitoConfig; fetch?: typeof fetch }): Chain {
   if (opts.mode === "mock") {
     const env = createMockEnv(opts.sign, undefined, opts.priorityMicroLamports, opts.db, opts.jito);
     return { ...env, kind: "mock", status: () => ({ healthy: true, host: "mock", latencyMs: 0, usingBackup: false, endpoints: 1 }), stop: () => {}, reconcile: async () => 0 };
@@ -371,7 +371,7 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
   const transfers: TransferBuilder = {
     build: async (from, items) =>
       chunkTransfers(from, items).map((chunk) => ({ kind: "transfer", payer: from, signers: [from], cuLimit: transferCuLimit(chunk.length), payload: { instructions: transferInstructions(from, chunk) } })),
-    feeOf: (tx) => sender.feeOf(tx),
+    feeOf: (tx, owner) => sender.feeOf(tx, owner),
     rentExemptMin: async () => (rentMin ??= BigInt(await pool.run((c) => c.getMinimumBalanceForRentExemption(0)))),
   };
   return {

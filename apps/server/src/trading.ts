@@ -61,7 +61,7 @@ export class Trading {
     private chain: ChainManager,
     private vault: Vault,
     private live: Live,
-    private priority: () => number,
+    private priority: (owner?: string) => number,
     private log: (m: string) => void,
   ) {}
 
@@ -77,8 +77,8 @@ export class Trading {
     return out;
   }
 
-  private fee() {
-    return txFee(1, CU_LIMIT, this.priority());
+  private fee(owner: string) {
+    return txFee(1, CU_LIMIT, this.priority(owner));
   }
 
   /** REQ-COST-001/002: vista previa por wallet con el desglose de costes y el MAX que reserva fees y rent. */
@@ -92,10 +92,10 @@ export class Trading {
     // rent de las cuentas que creará cada compra (token, volumen y, en PumpSwap, la WSOL temporal)
     const extra = new Map<string, bigint>();
     if (tradable) for (const w of wallets) extra.set(w.address, await chain.adapter.tradeAccountsRent({ mint: input.mint, user: w.address, side: input.side }));
-    const fee = this.fee();
+    const fee = this.fee(userId);
     const network = 5_000n;
     // F2 · bloque 5: propina de Jito por tx (0 sin Jito); el sender pone exactamente esta
-    const tip = this.chain.tipFor(input.side);
+    const tip = this.chain.tipFor(input.side, userId);
     // En PumpSwap el coste fijo de la primera compra (cuentas nuevas, ampliación del pool tras migrar…)
     // depende del estado del programa: se mide simulando una compra mínima y leyendo el saldo posterior.
     // La WSOL temporal se cierra en la misma tx, así que su rent no aparece en la diferencia y se suma aparte.
@@ -300,7 +300,7 @@ export class Trading {
         // Comprobación previa solo si aún no se envió nada con esta key (tras un pending, el saldo ya bajó)
         if (!sent) {
           const venue = (await chain.adapter.tokenInfo(mint)).venue;
-          const need = heldForBuy(amount, venue, cfg.slippagePct) + this.fee() + this.chain.tipFor("buy") + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "buy" }));
+          const need = heldForBuy(amount, venue, cfg.slippagePct) + this.fee(owner) + this.chain.tipFor("buy", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "buy" }));
           if (s < need) return void upd.run("SKIPPED", null, null, null, `Saldo insuficiente: tiene ${(Number(s) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (monto + fees + rent).`, id, it.ord), null;
         }
       } else {
@@ -309,7 +309,7 @@ export class Trading {
         amount = it.amount ? BigInt(it.amount) : cfg.tokensEach ? (BigInt(cfg.tokensEach) < tok ? BigInt(cfg.tokensEach) : tok) : (tok * BigInt(Math.round((cfg.pct ?? 100) * 100))) / 10_000n;
         if (!it.amount) {
           if (amount <= 0n) return void upd.run("SKIPPED", null, null, null, "Sin tokens de este token.", id, it.ord), null;
-          if (s < this.fee() + this.chain.tipFor("sell") + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "sell" }))) return void upd.run("SKIPPED", null, null, null, this.chain.tipFor("sell") ? "Sin SOL para la fee de red, la propina de Jito y el rent de la operación." : "Sin SOL para la fee de red y el rent de la operación.", id, it.ord), null;
+          if (s < this.fee(owner) + this.chain.tipFor("sell", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "sell" }))) return void upd.run("SKIPPED", null, null, null, this.chain.tipFor("sell", owner) ? "Sin SOL para la fee de red, la propina de Jito y el rent de la operación." : "Sin SOL para la fee de red y el rent de la operación.", id, it.ord), null;
           this.db().prepare("UPDATE trade_order_item SET amount = ? WHERE order_id = ? AND ord = ?").run(amount.toString(), id, it.ord);
         }
       }

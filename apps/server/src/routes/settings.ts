@@ -2,14 +2,15 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { JITO_MIN_TIP_SOL, PutSettingsBody, type ActivityDto, type SettingsDto } from "@nebula/shared";
 import type { Ctx } from "../app";
-import { kvSet, logActivity } from "../db";
+import { audit, kvSet, logActivity } from "../db";
 import { VaultError } from "../signer";
-import { hasSecret, remember, splitRpcKey, storedSettings, type SecretName } from "../settings";
+import { hasSecret, isUserSetting, remember, saveUserSettings, settingsFor, splitRpcKey, storedSettings, USER_SETTING_KEYS, type SecretName } from "../settings";
 import { JITO_MIN_TIP_LAMPORTS } from "../chain/jito";
 import { solToLamports } from "../chain/types";
 import { testIpfsKey } from "../ipfs";
 import { diagnostics } from "../diagnostics";
 import { requireAdmin } from "../auth";
+import type { SessionUser } from "@nebula/shared";
 
 export const settingsRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
@@ -18,19 +19,28 @@ export const settingsRoutes =
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     });
 
-    const read = (): SettingsDto => {
+    // Multiusuario: el admin ve todo (con lo global); una cuenta normal, sus preferencias y lo que la interfaz
+    // necesita saber de lo global (Jito activado, snipe anticipado permitido). Nunca URLs del RPC ni si hay claves.
+    const read = (user: SessionUser): SettingsDto => {
       const db = ctx.db();
-      return { ...storedSettings(db), ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey") };
+      const s = settingsFor(db, user.id);
+      if (user.role === "admin") return { ...s, ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey") };
+      return { ...Object.fromEntries(USER_SETTING_KEYS.map((k) => [k, s[k]])), jitoEnabled: s.jitoEnabled, snipeEarly: s.snipeEarly } as SettingsDto;
     };
 
-    app.get("/settings", async () => read());
+    app.get("/settings", async (req) => read(req.user!));
 
     // REQ-SET-002: los secretos van cifrados dentro de la bóveda, nunca a .env ni a texto plano.
     // Una URL de RPC con la credencial dentro se parte: la URL queda con {key} y la credencial va a la bóveda.
     app.put("/settings", async (req) => {
       const body = PutSettingsBody.parse(req.body);
       const db = ctx.db();
-      const { ipfsKey, rpcKey, rpcBackupKey, ...plain } = body;
+      const me = req.user!;
+      // Preferencias de la cuenta (cualquiera) aparte de lo global (solo el admin): una cuenta normal que toca algo
+      // global recibe 403 y no se guarda nada
+      const prefs = Object.fromEntries(Object.entries(body).filter(([k]) => isUserSetting(k)));
+      const { ipfsKey, rpcKey, rpcBackupKey, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
+      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined) requireAdmin(me);
       const secrets: [SecretName, string | undefined][] = [
         ["ipfsKey", ipfsKey?.trim()],
         ["rpcKey", rpcKey?.trim()],
@@ -53,12 +63,12 @@ export const settingsRoutes =
           setSecret(secret, s.key);
         }
       }
-      const stored = storedSettings(db);
       // F2 · bloque 5: con Jito activo, la propina tiene que llegar al mínimo que acepta Jito (1.000 lamports)
-      const next = { ...stored, ...plain };
+      const next = { ...settingsFor(db, me.id), ...plain, ...prefs };
       if (next.jitoEnabled && !(solToLamports(next.jitoTipSol) >= JITO_MIN_TIP_LAMPORTS)) throw Object.assign(new Error(`La propina de Jito tiene que ser al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (1.000 lamports).`), { statusCode: 400 });
       if (next.jitoBundleTipSol > 0 && solToLamports(next.jitoBundleTipSol) < JITO_MIN_TIP_LAMPORTS) throw Object.assign(new Error(`La propina del bundle de lanzamiento tiene que ser 0 (la misma que el resto) o al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL.`), { statusCode: 400 });
-      kvSet(db, "settings", JSON.stringify(next));
+      if (Object.keys(plain).length) kvSet(db, "settings", JSON.stringify({ ...storedSettings(db), ...plain }));
+      if (Object.keys(prefs).length) saveUserSettings(db, me.id, prefs);
       const changedSecrets: string[] = [];
       for (const [name, value] of secrets) {
         if (value === undefined) continue;
@@ -69,14 +79,17 @@ export const settingsRoutes =
           db.prepare("INSERT INTO setting_secret(name, ciphertext) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext").run(name, ctx.vault.sealSecret(name, value));
         }
       }
-      if (Object.keys(plain).some((k) => k.startsWith("rpc") || k === "priorityFeeSol") || changedSecrets.some((n) => n.startsWith("rpc"))) {
+      // la priority fee y la propina se leen en cada envío (por cuenta): no hace falta reconectar
+      if (Object.keys(plain).some((k) => k.startsWith("rpc")) || changedSecrets.some((n) => n.startsWith("rpc"))) {
         ctx.live.stopAll();
         ctx.chain.reload();
       }
       // REQ-LOG-001: se registran los nombres de lo que cambió, nunca los valores de los secretos
       const names = [...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
-      logActivity(db, req.user!.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
-      return read();
+      logActivity(db, me.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
+      const globalNames = names.filter((n) => !isUserSetting(n));
+      if (globalNames.length) audit(db, me.id, "settings.global", `Ajustes globales cambiados: ${globalNames.join(", ")}`);
+      return read(me);
     });
 
     // Comprueba la clave de Pinata guardada (o una nueva sin guardarla) contra su endpoint de autenticación

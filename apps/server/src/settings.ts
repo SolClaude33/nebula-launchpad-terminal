@@ -1,7 +1,7 @@
 // REQ-SET-001/002: ajustes en claro (kv `settings`) y secretos cifrados en la bóveda (tabla setting_secret).
 // Las URL del RPC se guardan con el marcador {key}; la clave real solo existe descifrada en memoria
 // mientras la bóveda está abierta, y cualquier texto que salga del proceso (logs, errores) pasa por `scrub`.
-import { RPC_KEY_PLACEHOLDER, type SettingsDto } from "@nebula/shared";
+import { RPC_KEY_PLACEHOLDER, type SettingsFields } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet } from "./db";
 import type { Vault } from "./signer";
@@ -9,7 +9,7 @@ import type { Vault } from "./signer";
 export const SECRET_NAMES = ["ipfsKey", "rpcKey", "rpcBackupKey"] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 
-export const SETTINGS_DEFAULTS: Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "autoLockMin"> = {
+export const SETTINGS_DEFAULTS: Omit<SettingsFields, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "autoLockMin"> = {
   rpcPrimaryHttp: "http://127.0.0.1:8899",
   rpcPrimaryWs: "ws://127.0.0.1:8900",
   rpcBackupHttp: "",
@@ -40,6 +40,36 @@ export function storedSettings(db: DB): StoredSettings {
     raw = JSON.parse(kvGet(db, "settings") ?? "{}");
   } catch {}
   return { ...SETTINGS_DEFAULTS, ...raw };
+}
+
+/**
+ * Multiusuario (bloque 2, tramo 4): estas son preferencias de cada cuenta (tabla `user_setting`). Todo lo demás
+ * (RPC, límites, Pinata, pasarela, Jito activado y su endpoint, snipe anticipado permitido) es global y solo lo
+ * cambia el admin. Los valores globales de estas claves (kv `settings`, de antes de las cuentas) hacen de valor
+ * por defecto para quien aún no ha elegido.
+ */
+export const USER_SETTING_KEYS = ["slippageBuyPct", "slippageSellPct", "priorityFeeSol", "jitoTipSol", "jitoBundleTipSol", "keyboardLayout", "theme"] as const;
+export type UserSettingKey = (typeof USER_SETTING_KEYS)[number];
+export const isUserSetting = (k: string): k is UserSettingKey => (USER_SETTING_KEYS as readonly string[]).includes(k);
+
+function ownPrefs(db: DB, userId: string): Partial<StoredSettings> {
+  try {
+    const raw = JSON.parse((db.prepare("SELECT value FROM user_setting WHERE user_id = ?").get(userId) as { value: string } | undefined)?.value ?? "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(raw).filter(([k]) => isUserSetting(k))) as Partial<StoredSettings>;
+  } catch {
+    return {};
+  }
+}
+
+/** Ajustes efectivos de una cuenta: los globales con sus preferencias encima. Sin `userId`, solo los globales. */
+export function settingsFor(db: DB, userId?: string | null): StoredSettings {
+  const base = storedSettings(db);
+  return userId ? { ...base, ...ownPrefs(db, userId) } : base;
+}
+
+export function saveUserSettings(db: DB, userId: string, patch: Partial<Pick<StoredSettings, UserSettingKey>>) {
+  const next = { ...ownPrefs(db, userId), ...Object.fromEntries(Object.entries(patch).filter(([k, v]) => isUserSetting(k) && v !== undefined)) };
+  db.prepare("INSERT INTO user_setting(user_id, value) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET value = excluded.value").run(userId, JSON.stringify(next));
 }
 
 export function readSecret(db: DB, vault: Vault, name: SecretName): string | null {
