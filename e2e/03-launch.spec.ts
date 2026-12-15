@@ -96,6 +96,32 @@ test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el 
   await page.evaluate(() => navigator.clipboard.writeText(""));
 });
 
+test("REQ-LAUNCH-005 · solo pide permiso una vez por pestaña y solo lee en Cadena y Metadatos", async ({ page }) => {
+  await loginUi(page);
+  await page.addInitScript(() => {
+    let reads = 0;
+    Object.defineProperty(navigator, "permissions", { value: { query: async () => ({ state: "prompt" }) } });
+    Object.defineProperty(navigator, "clipboard", { value: { readText: async () => {
+      document.documentElement.dataset.reads = String(++reads);
+      return "A".repeat(88);
+    } } });
+  });
+  await page.goto("/launch/new?new=1&step=3");
+  await expect(page.getByRole("navigation", { name: "Pasos del lanzamiento" })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator("html")).not.toHaveAttribute("data-reads");
+  await step(page, "Metadatos");
+  await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
+  await expect(page.locator("#clone-mint")).toHaveValue("");
+  await step(page, "Cadena");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
+  await page.reload();
+  await step(page, "Metadatos");
+  await expect(page.locator("#clone-mint")).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-reads");
+});
+
 test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y enfocado", async ({ page, context }) => {
   await context.grantPermissions([], { origin: "http://127.0.0.1:4317" });
   let requests = 0;
