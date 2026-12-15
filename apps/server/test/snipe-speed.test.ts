@@ -5,8 +5,8 @@
 // - una compra preparada que falla por precio se rehace una vez con la curva real;
 // - snipe anticipado (decisión de Nicol, Ajustes): sale sin esperar a que la creación esté confirmada.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import type { Presigned, PreparedTx, SendResult, TxSender } from "../src/chain/types";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -15,15 +15,15 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("Snipe rápido · mock", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let dev: { id: string; address: string };
   let holders: { id: string; address: string }[] = [];
   let imageCid = "";
   let sender: TxSender;
   let original: { send: TxSender["send"]; sendBundle: TxSender["sendBundle"]; presign: TxSender["presign"] };
   const call = async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const cfg = (over: Record<string, unknown> = {}) => ({
@@ -54,8 +54,7 @@ describe("Snipe rápido · mock", () => {
   const restore = () => Object.assign(sender, original);
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: { role: string }) => w.role === "dev");
     holders = (await call("POST", "/api/wallets", { count: 2, role: "holder" })).json.wallets.filter((w: { role: string }) => w.role === "holder");
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id, ...holders.map((h) => h.id)], sol: 2 });

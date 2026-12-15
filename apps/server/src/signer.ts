@@ -1,21 +1,18 @@
-// signer: ÚNICO módulo con acceso a la bóveda desbloqueada (§5.3, NFR-SEC-002).
-// - KEK = Argon2id(contraseña, salt) con libsodium (≥ 64 MiB, ≥ 3 iteraciones; NFR-SEC-001).
-// - La KEK envuelve una DEK aleatoria de 32 bytes con AES-256-GCM. La DEK cifra cada clave privada.
-// - Cambiar la contraseña solo re-envuelve la DEK: una escritura atómica (REQ-VAULT-006).
-// - La contraseña nunca se guarda; una contraseña errónea es un fallo de autenticación GCM.
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+// signer: ÚNICO módulo con acceso a la bóveda abierta (§5.3, NFR-SEC-002).
+// - Multiusuario: la clave maestra del servidor (NOX_MASTER_KEY) envuelve una DEK aleatoria de 32 bytes con
+//   AES-256-GCM. La DEK cifra cada clave privada (AAD por fila). La clave maestra nunca toca la base.
+// - Bóvedas locales antiguas: KEK = Argon2id(contraseña, salt); `unwrapDek` sirve para migrarlas.
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import sodium from "libsodium-wrappers-sumo";
 import type { DB } from "./db";
-import { kvGet, kvSet } from "./db";
 import { b58decode, b58encode } from "./base58";
 
 export const KDF = { alg: "argon2id13", opslimit: 3, memlimit: 64 * 1024 * 1024 } as const;
-const VAULT_VERSION = 1;
-const BACKOFF_SEC = [0, 2, 4, 8, 16, 30, 60];
+const VAULT_VERSION = 2;
 
 export class VaultError extends Error {
   constructor(
-    public code: "NOT_INITIALIZED" | "ALREADY_INITIALIZED" | "LOCKED" | "BAD_PASSWORD" | "RETRY_LATER" | "BAD_STEP_UP" | "NO_KEY",
+    public code: "NOT_INITIALIZED" | "LOCKED" | "NO_KEY" | "BAD_MASTER_KEY" | "LEGACY_VAULT",
     message: string,
     public retryInSec = 0,
   ) {
@@ -66,12 +63,30 @@ export async function unwrapDek(meta: Meta, password: string): Promise<Buffer | 
 
 export type LockListener = (reason: "manual" | "auto" | "restore" | "shutdown") => void;
 
+/** AAD de la DEK envuelta con la clave maestra del servidor (versión 1 de esa envoltura). */
+const MASTER_AAD = "vault:dek:master:v1";
+
+/**
+ * Clave maestra del servidor (`NOX_MASTER_KEY`): 32 bytes en base64 o en hex. Devuelve null si no es válida.
+ * Nunca se guarda en la base ni en el volumen; solo vive en la variable de entorno y en memoria.
+ */
+export function parseMasterKey(raw: string | undefined | null): Buffer | null {
+  const v = (raw ?? "").trim();
+  if (!v) return null;
+  const b = /^[0-9a-fA-F]{64}$/.test(v) ? Buffer.from(v, "hex") : Buffer.from(v, "base64");
+  return b.length === 32 ? b : null;
+}
+
+/**
+ * Multiusuario (docs/MULTIUSUARIO.md): la DEK la envuelve la clave maestra del servidor, no una contraseña.
+ * Se abre al arrancar y queda abierta; `lock` solo se usa al apagar (o como parada de emergencia), y `reopen`
+ * vuelve a abrirla con la misma clave maestra. Si la clave no descifra la DEK, el servidor no arranca: nunca se
+ * genera una DEK nueva sobre una base que ya tiene claves.
+ */
 export class Vault {
   private dek: Buffer | null = null;
-  private lastActivity = Date.now();
-  private stepUps = new Map<string, { action: string; exp: number }>();
+  private master: Buffer | null = null;
   private listeners: LockListener[] = [];
-  private timer: NodeJS.Timeout | null = null;
 
   constructor(private getDb: () => DB) {}
 
@@ -84,7 +99,7 @@ export class Vault {
   }
 
   private unlockListeners: (() => void)[] = [];
-  /** Al abrir la bóveda (setup o desbloqueo): p. ej. reconectar el RPC con su clave cifrada. */
+  /** Al abrir la bóveda: p. ej. reconectar el RPC con su clave cifrada. */
   onUnlock(fn: () => void) {
     this.unlockListeners.push(fn);
   }
@@ -104,129 +119,60 @@ export class Vault {
     return this.dek !== null;
   }
 
-  /** Minutos de inactividad hasta el bloqueo automático; 0 (por defecto, a petición de Nicol) = nunca. */
-  autoLockMin() {
-    return Number(kvGet(this.db, "autoLockMin") ?? 0);
-  }
-
-  lockInSec() {
-    if (!this.dek || this.autoLockMin() === 0) return null;
-    return Math.max(0, Math.round((this.lastActivity + this.autoLockMin() * 60_000 - Date.now()) / 1000));
-  }
-
-  retryInSec() {
-    const next = Number(kvGet(this.db, "unlock.nextAt") ?? 0);
-    return Math.max(0, Math.ceil((next - Date.now()) / 1000));
-  }
-
-  touch() {
-    if (this.dek) this.lastActivity = Date.now();
-  }
-
-  startAutoLock() {
-    this.timer ??= setInterval(() => {
-      if (this.dek && this.lockInSec() === 0) this.lock("auto");
-    }, 1000);
-    this.timer.unref?.();
-  }
-
-  stop() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.lock("shutdown");
-  }
-
-  async setup(password: string) {
-    await sodiumReady();
-    if (this.isInitialized()) throw new VaultError("ALREADY_INITIALIZED", "La bóveda ya existe.");
-    const salt = Buffer.from(sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES));
-    const kek = deriveKek(password, salt, KDF);
-    const dek = randomBytes(32);
-    const wrapped = seal(kek, "vault:dek", dek);
-    kek.fill(0);
-    const now = Date.now();
-    this.db
-      .prepare("INSERT INTO vault_meta(id, version, kdf, salt, wrapped_dek, created_at, updated_at) VALUES(1, ?, ?, ?, ?, ?, ?)")
-      .run(VAULT_VERSION, JSON.stringify(KDF), salt, wrapped, now, now);
-    this.dek = dek;
-    this.lastActivity = now;
-    this.emitUnlock();
-  }
-
-  private meta(): Meta {
-    const m = this.db.prepare("SELECT kdf, salt, wrapped_dek FROM vault_meta WHERE id = 1").get() as Meta | undefined;
-    if (!m) throw new VaultError("NOT_INITIALIZED", "No hay bóveda. Créala en /setup.");
-    return m;
-  }
-
   /**
-   * REQ-VAULT-002: toda comprobación de la contraseña actual (desbloquear, reconfirmar, restaurar)
-   * comparte el mismo contador; una contraseña errónea no descifra nada y el retardo crece y persiste.
+   * Abre la bóveda con la clave maestra. Base nueva: crea la DEK y la envuelve. Base con bóveda local antigua
+   * (envuelta con contraseña): error, hay que migrarla antes. Clave que no descifra: error, sin tocar nada.
    */
-  async checkPassword(password: string): Promise<Buffer> {
-    const retry = this.retryInSec();
-    if (retry > 0) throw new VaultError("RETRY_LATER", `Espera ${retry} s antes de volver a intentarlo.`, retry);
-    const dek = await unwrapDek(this.meta(), password);
-    if (!dek) {
-      const fails = Number(kvGet(this.db, "unlock.fails") ?? 0) + 1;
-      const wait = BACKOFF_SEC[Math.min(fails, BACKOFF_SEC.length - 1)];
-      kvSet(this.db, "unlock.fails", String(fails));
-      kvSet(this.db, "unlock.nextAt", String(Date.now() + wait * 1000));
-      throw new VaultError("BAD_PASSWORD", "Contraseña incorrecta.", wait);
+  async openWithMasterKey(master: Buffer) {
+    await sodiumReady();
+    if (master.length !== 32) throw new VaultError("BAD_MASTER_KEY", "NOX_MASTER_KEY debe tener 32 bytes (base64 o hex).");
+    const meta = this.db.prepare("SELECT wrap, wrapped_dek FROM vault_meta WHERE id = 1").get() as { wrap: string; wrapped_dek: Buffer } | undefined;
+    let dek: Buffer;
+    if (!meta) {
+      dek = randomBytes(32);
+      const now = Date.now();
+      this.db
+        .prepare("INSERT INTO vault_meta(id, version, kdf, salt, wrapped_dek, created_at, updated_at, wrap) VALUES(1, ?, ?, ?, ?, ?, ?, 'master')")
+        .run(VAULT_VERSION, JSON.stringify({ alg: "master", aad: MASTER_AAD }), Buffer.alloc(0), seal(master, MASTER_AAD, dek), now, now);
+    } else if (meta.wrap !== "master") {
+      throw new VaultError("LEGACY_VAULT", "Esta base tiene una bóveda local protegida con contraseña. Migrala con scripts/migrate-multiuser.mjs antes de arrancar el servidor.");
+    } else {
+      try {
+        dek = open(master, MASTER_AAD, meta.wrapped_dek);
+      } catch {
+        throw new VaultError("BAD_MASTER_KEY", "NOX_MASTER_KEY no abre la bóveda de esta base. Revisa la variable; no se ha cambiado nada.");
+      }
     }
-    kvSet(this.db, "unlock.fails", "0");
-    kvSet(this.db, "unlock.nextAt", "0");
-    return dek;
-  }
-
-  async unlock(password: string) {
-    const dek = await this.checkPassword(password);
+    // copia antes de borrar la anterior: en `reopen`, `master` ES la anterior
+    const copy = Buffer.from(master);
+    if (this.master !== master) this.master?.fill(0);
+    this.master = copy;
     this.dek?.fill(0);
     this.dek = dek;
-    this.lastActivity = Date.now();
     this.emitUnlock();
   }
 
+  /** Vuelve a abrir con la clave maestra ya cargada (tras una parada de emergencia o en pruebas). */
+  async reopen() {
+    if (!this.master) throw new VaultError("LOCKED", "La bóveda no se abrió nunca con la clave maestra.");
+    await this.openWithMasterKey(this.master);
+  }
+
+  /** Cierra la bóveda (al apagar el proceso o en una parada de emergencia): los motores pausan lo que corre. */
   lock(reason: "manual" | "auto" | "restore" | "shutdown" = "manual") {
     const was = this.dek !== null;
     this.dek?.fill(0);
     this.dek = null;
-    this.stepUps.clear();
     if (was) for (const l of this.listeners) l(reason);
   }
 
+  stop() {
+    this.lock("shutdown");
+  }
+
   private requireDek(): Buffer {
-    if (!this.dek) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
+    if (!this.dek) throw new VaultError("LOCKED", "El servidor está parado: la bóveda no está abierta.");
     return this.dek;
-  }
-
-  // ── Reconfirmación (REQ-VAULT-004), aplicada en el servidor y con el mismo retardo ─────
-  async issueStepUp(password: string, action: string) {
-    this.requireDek();
-    (await this.checkPassword(password)).fill(0);
-    this.touch();
-    const token = randomUUID();
-    this.stepUps.set(token, { action, exp: Date.now() + 60_000 });
-    return { token, expiresInSec: 60 };
-  }
-
-  consumeStepUp(token: string | undefined, action: string) {
-    this.requireDek();
-    const e = token ? this.stepUps.get(token) : undefined;
-    if (token) this.stepUps.delete(token);
-    if (!e || e.exp < Date.now() || e.action.length !== action.length || !timingSafeEqual(Buffer.from(e.action), Buffer.from(action)))
-      throw new VaultError("BAD_STEP_UP", "Reconfirma la contraseña para esta acción.");
-  }
-
-  /** REQ-VAULT-006: re-envuelve la DEK en una sola escritura; si se interrumpe, la meta anterior sigue intacta. */
-  async changePassword(newPassword: string) {
-    const dek = this.requireDek();
-    await sodiumReady();
-    const salt = Buffer.from(sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES));
-    const kek = deriveKek(newPassword, salt, KDF);
-    const wrapped = seal(kek, "vault:dek", dek);
-    kek.fill(0);
-    this.db.prepare("UPDATE vault_meta SET kdf = ?, salt = ?, wrapped_dek = ?, updated_at = ? WHERE id = 1").run(JSON.stringify(KDF), salt, wrapped, Date.now());
   }
 
   // ── Claves ─────────────────────────────────────────

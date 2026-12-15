@@ -91,6 +91,8 @@ Clasificación de las 30 tablas de `db.ts`:
 5. Railway: arranque, variables, Host/Origin, healthcheck; prueba completa en local con build de producción.
 6. Docs: `AGENTS.md` (la premisa cambia: ya no es local ni de un operador), `REQUERIMIENTOS.md`, `docs/SMOKE-MAINNET.md` para el servidor.
 
+Estado: bloque 1 hecho el 2026-12-14 en la rama `multiusuario`. Sin bóveda con contraseña (setup, unlock, bloqueo, step-up y copias en la web fuera); `/login` y `/account/password`; el proxy de Next manda al login sin cookie; exportar, borrar y retirar ya no piden la contraseña. Ojo: hasta el bloque 2 todas las cuentas ven los mismos datos, así que **no se crean cuentas para otros todavía**.
+
 Cada bloque con `launchpad-verify`. Codex revisa este plan antes del bloque 1 y el código de los bloques 1 a 3 antes de desplegar.
 
 ## Cambios tras la revisión de Codex (2026-12-14, ronda 1)

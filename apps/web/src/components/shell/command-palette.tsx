@@ -5,11 +5,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useRouter } from "next/navigation";
-import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, Lock, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, Wallet } from "lucide-react";
+import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, LogOut, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, Wallet } from "lucide-react";
 import type { WalletDto } from "@nebula/shared";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import { useVault } from "@/lib/vault";
+import { useSession } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
 import { trackToken, useTracked } from "@/lib/tracker";
 import { BRAND } from "@/lib/brand";
@@ -31,7 +31,7 @@ export function CommandPalette() {
 function PaletteBody() {
   const setOpen = useCommandPalette((s) => s.setOpen);
   const router = useRouter();
-  const lock = useVault((s) => s.lock);
+  const logout = useSession((s) => s.logout);
   const theme = useTheme((s) => s.theme);
   const setTheme = useTheme((s) => s.set);
   const tracked = useTracked((s) => s.items);
@@ -71,15 +71,14 @@ function PaletteBody() {
       { id: "p-tracker", group: "Ir a", label: "Tracker", keywords: "seguimiento watchlist", icon: Radar, run: go("/tracker") },
       { id: "p-settings", group: "Ir a", label: "Ajustes", keywords: "rpc helius pinata slippage", icon: Settings, run: go("/settings") },
       {
-        id: "a-lock",
+        id: "a-logout",
         group: "Ir a",
-        label: "Bloquear la bóveda",
-        hint: "Ctrl+Shift+L",
-        icon: Lock,
-        run: async () => {
+        label: "Cerrar sesión",
+        keywords: "salir logout cuenta",
+        icon: LogOut,
+        run: () => {
           close();
-          await lock().catch(() => {});
-          router.push("/unlock");
+          void logout();
         },
       },
       { id: "a-theme", group: "Ir a", label: theme === "dark" ? "Tema claro" : "Tema oscuro", keywords: "tema apariencia", icon: Moon, run: () => (close(), setTheme(theme === "dark" ? "light" : "dark")) },

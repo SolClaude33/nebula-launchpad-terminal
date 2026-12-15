@@ -1,19 +1,18 @@
 // REQ-LIVE-006: tracker de tokens (con el mock de la cadena).
 import { describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe("REQ-LIVE-006 · tracker", () => {
   it("añade un token de Pump.fun, lo lista con su market cap y graduación, rechaza los que no existen y lo quita", async () => {
-    const { app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" });
+    const { app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" });
     const call = async (method: "GET" | "POST" | "DELETE", url: string, body?: unknown) => {
-      const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+      const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
       return { status: r.statusCode, json: r.json() };
     };
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const dev = (await call("POST", "/api/wallets", { count: 1, role: "dev" })).json.wallets[0];
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 2 });
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;

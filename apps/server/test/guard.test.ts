@@ -2,9 +2,9 @@
 // umbral durante las compras Quick → las compras planificadas que quedan se omiten y no se vende nada.
 // El comprador externo es una keypair que NO está en la bóveda (en Surfpool firma y envía por su cuenta).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { ComputeBudgetProgram, Connection, Keypair, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -13,8 +13,8 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe.each(backends)("Launch Guard · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string };
   let dev: W;
   let holders: W[] = [];
@@ -22,7 +22,7 @@ describe.each(backends)("Launch Guard · %s", (backend) => {
   let n = 0;
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
 
@@ -63,8 +63,7 @@ describe.each(backends)("Launch Guard · %s", (backend) => {
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: W) => w.label.startsWith("Dev"));
     holders = (await call("POST", "/api/wallets", { count: 3, role: "holder", labelPrefix: "Holder" })).json.wallets.filter((w: W) => w.label.startsWith("Holder"));
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 5 });

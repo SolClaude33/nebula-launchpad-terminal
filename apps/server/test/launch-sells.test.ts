@@ -2,8 +2,8 @@
 // fija contada desde que la creación entra en un bloque (el mismo T+0 que las compras). Reglas que se fijan aquí:
 // la dev solo si se programa (2026-11-12); siempre después de su compra; pausar o bloquear nunca vende; se pueden cancelar.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import type { PreparedTx, SendResult, TxSender } from "../src/chain/types";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -13,13 +13,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type Sell = { walletId: string; role?: "dev" | "bundle" | "snipe"; afterMs: number | null; mcUsd: number | null; pct: number; status: string; dueAt: number | null; reason: string | null; signature: string | null; lamportsOut: string | null };
 
 describe("Ventas programadas del lanzamiento · mock", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let dev: { id: string; address: string };
   let holders: { id: string; address: string }[] = [];
   let imageCid = "";
   const call = async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const cfg = (over: Record<string, unknown> = {}) => ({
@@ -62,8 +62,7 @@ describe("Ventas programadas del lanzamiento · mock", () => {
   const tokens = (mint: string, owner: string) => ctx.chain.get().reader.tokenBalance(mint, owner);
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: { role: string }) => w.role === "dev");
     holders = (await call("POST", "/api/wallets", { count: 3, role: "holder" })).json.wallets.filter((w: { role: string }) => w.role === "holder");
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id, ...holders.map((h) => h.id)], sol: 5 });
@@ -213,8 +212,8 @@ describe("Ventas programadas del lanzamiento · mock", () => {
     expect((await call("POST", "/api/launches/launch", c)).status).toBe(200);
     const v = await done(c.draftId);
     const had = await tokens(v.mint, holders[0].address);
-    expect((await call("POST", "/api/vault/lock", {})).status).toBe(200);
-    expect((await call("POST", "/api/vault/unlock", { password: PW })).status).toBe(200);
+    ctx.vault.lock("manual");
+    await ctx.vault.reopen();
     await sleep(Math.max(0, v.landedAt + 1500 - Date.now()));
     const end = (await call("GET", `/api/launches/${c.draftId}`)).json;
     expect(end.sells[0]).toMatchObject({ status: "SKIPPED" });
@@ -275,8 +274,8 @@ describe("Ventas programadas del lanzamiento · mock", () => {
     expect((v.sells as Sell[]).map((s) => s.status)).toEqual(["PENDING", "PENDING"]);
     const after = (await call("POST", `/api/launches/${c.draftId}/sells/cancel`, { walletId: holders[0].id })).json;
     expect((after.sells as Sell[]).map((s) => s.status)).toEqual(["CANCELLED", "PENDING"]);
-    expect((await call("POST", "/api/vault/lock", {})).status).toBe(200);
-    expect((await call("POST", "/api/vault/unlock", { password: PW })).status).toBe(200);
+    ctx.vault.lock("manual");
+    await ctx.vault.reopen();
     const end = (await call("GET", `/api/launches/${c.draftId}`)).json;
     expect((end.sells as Sell[]).map((s) => s.status)).toEqual(["CANCELLED", "SKIPPED"]);
   });

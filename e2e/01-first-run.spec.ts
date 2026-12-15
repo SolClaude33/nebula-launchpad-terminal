@@ -1,87 +1,112 @@
-// E2E-01 primer arranque · E2E-02 bloqueo y desbloqueo en la interfaz · E2E-21 protección del backend local
+// E2E-01 primer arranque (cuenta inicial con contraseña temporal) · E2E-02 cerrar sesión y entrar con espera tras un
+// fallo · E2E-21 protección del backend
 import { expect, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./harness";
-import { api, json, PW } from "./helpers";
+import { api, json, PW, TEMP_PW, USER } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
-test("E2E-01 · primer arranque: /setup crea la bóveda con el RPC local y en disco no hay nada legible", async ({ page }) => {
+test("E2E-01 · primer arranque: login con la contraseña temporal, cambio obligatorio, RPC local y en disco no hay nada legible", async ({ page }) => {
   await page.goto("/");
-  await page.waitForURL(/\/setup/);
+  await page.waitForURL(/\/login/);
+  await page.locator("#username").fill(USER);
+  await page.locator("#password").fill(TEMP_PW);
+  await page.keyboard.press("Enter");
+  // con la contraseña temporal solo se puede cambiarla
+  await page.waitForURL(/\/account\/password/, { timeout: 30_000 });
+  await page.locator("#current").fill(TEMP_PW);
   await page.locator("#pw").fill(PW);
+  await page.locator("#pw2").fill("no coincide con la otra");
+  await expect(page.getByRole("button", { name: "Guardar y entrar" })).toBeDisabled();
   await page.locator("#pw2").fill(PW);
-  // sin «Entiendo» no se puede crear
-  await expect(page.getByRole("button", { name: "Crear bóveda" })).toBeDisabled();
-  await page.getByText("RPC y clave de IPFS").click(); // desplegable opcional
-  await page.locator("#rpc").fill("http://127.0.0.1:8899");
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: "Crear bóveda" }).click();
+  await page.getByRole("button", { name: "Guardar y entrar" }).click();
   await page.waitForURL((u) => u.pathname === "/", { timeout: 60_000 });
   await expect(page.getByText("Tu terminal está lista.")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Cuenta: operador/ })).toBeVisible();
 
-  const a = await api();
-  const s = await json(a, "GET", "/settings");
-  // en un validador local el WebSocket va en el puerto siguiente
-  expect(s).toMatchObject({ rpcPrimaryHttp: "http://127.0.0.1:8899", rpcPrimaryWs: "ws://127.0.0.1:8900" });
+  const a = await api(); // entra con la contraseña nueva
+  // la temporal ya no vale
+  const old = await (await import("@playwright/test")).request.newContext({ baseURL: "http://127.0.0.1:4318", extraHTTPHeaders: { origin: "http://127.0.0.1:4317" } });
+  expect((await old.post("/api/auth/login", { data: { username: USER, password: TEMP_PW } })).status()).toBe(401);
+  // el RPC local se pone en Ajustes; en un validador local el WebSocket va en el puerto siguiente
+  await json(a, "PUT", "/settings", { rpcPrimaryHttp: "http://127.0.0.1:8899", rpcPrimaryWs: "ws://127.0.0.1:8900" });
+  expect(await json(a, "GET", "/settings")).toMatchObject({ rpcPrimaryHttp: "http://127.0.0.1:8899", rpcPrimaryWs: "ws://127.0.0.1:8900" });
   // una wallet y su clave: ni la contraseña ni la clave aparecen en los archivos de la base
   const w = (await json(a, "POST", "/wallets", { count: 1, labelPrefix: "Disco" })).wallets[0];
-  const tok = (await json(a, "POST", "/vault/confirm", { password: PW, action: "export-keys" })).token;
-  const r = await a.post("/api/wallets/export", { data: { ids: [w.id] }, headers: { "x-nebula-stepup": tok } });
-  const key = (await r.json()).keys[0].secretKey as string;
+  const key = (await json(a, "POST", "/wallets/export", { ids: [w.id] })).keys[0].secretKey as string;
   for (const f of readdirSync(DATA_DIR).filter((f) => f.startsWith("nebula.sqlite"))) {
     const bytes = readFileSync(join(DATA_DIR, f));
     expect(bytes.includes(Buffer.from(PW)), f).toBe(false);
     expect(bytes.includes(Buffer.from(key)), f).toBe(false);
   }
+  // el intento con la temporal cuenta como fallo: la cuenta espera 1 s antes del siguiente login
+  await page.waitForTimeout(1_500);
 });
 
-test("E2E-02 · bloquear desde la barra, contraseña errónea con espera y desbloquear", async ({ page }) => {
+test("E2E-02 · cerrar sesión desde la barra, contraseña errónea con espera y volver a entrar", async ({ page }) => {
+  await page.goto("/login");
+  await page.locator("#username").fill(USER);
+  await page.locator("#password").fill(PW);
+  await page.keyboard.press("Enter");
+  await page.waitForURL((u) => u.pathname === "/", { timeout: 30_000 });
   await page.goto("/settings");
-  await page.getByRole("button", { name: /Bloquear ahora/ }).click();
-  await page.waitForURL(/\/unlock/);
-  // la API rechaza acciones con la bóveda bloqueada
-  const a = await api();
-  expect((await a.get("/api/wallets")).status()).toBe(423);
-  const field = page.getByPlaceholder("••••••••••••");
+  await page.getByRole("button", { name: "Cerrar sesión" }).first().click();
+  await page.waitForURL(/\/login/);
+  // sin sesión, la API rechaza y las páginas llevan al login
+  const anon = await (await import("@playwright/test")).request.newContext({ baseURL: "http://127.0.0.1:4318" });
+  expect((await anon.get("/api/wallets")).status()).toBe(401);
+  await page.goto("/wallets");
+  await page.waitForURL(/\/login\?next=%2Fwallets/);
+  await page.locator("#username").fill(USER);
+  const field = page.locator("#password");
   await field.fill("contraseña-equivocada-123");
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Contraseña incorrecta.")).toBeVisible();
+  await expect(page.getByText("Usuario o contraseña incorrectos.")).toBeVisible();
   await expect(field).toBeDisabled(); // retardo creciente
   await expect(field).toBeEnabled({ timeout: 15_000 });
   await field.fill(PW);
   await page.keyboard.press("Enter");
-  await page.waitForURL((u) => !u.pathname.startsWith("/unlock")); // tras un bloqueo manual se entra al Dashboard
+  await page.waitForURL((u) => u.pathname === "/wallets", { timeout: 30_000 }); // vuelve a donde iba
 });
 
-test("E2E-21 · otra web abierta en el navegador no puede usar la API local", async ({ page }) => {
-  // Página de otro origen (127.0.0.1:4399) que intenta bloquear la bóveda y leer wallets
+test("E2E-21 · otra web abierta en el navegador no puede usar la API", async ({ page, context }) => {
+  // con sesión abierta en el navegador
+  await page.goto("/login");
+  await page.locator("#username").fill(USER);
+  await page.locator("#password").fill(PW);
+  await page.keyboard.press("Enter");
+  await page.waitForURL((u) => u.pathname === "/", { timeout: 30_000 });
+  // Página de otro origen (127.0.0.1:4399) que intenta cerrar la sesión y leer wallets
   const evil = createServer((_req, res) => {
     res.writeHead(200, { "content-type": "text/html" });
     res.end(`<!doctype html><script>
       window.results = {};
-      fetch("http://127.0.0.1:4318/api/vault/lock", { method: "POST" }).then(r => window.results.lock = r.status, e => window.results.lock = "error");
-      fetch("http://127.0.0.1:4317/api/wallets").then(r => window.results.wallets = r.status, e => window.results.wallets = "error");
+      fetch("http://127.0.0.1:4318/api/auth/logout", { method: "POST", credentials: "include" }).then(r => window.results.logout = r.status, e => window.results.logout = "error");
+      fetch("http://127.0.0.1:4317/api/wallets", { credentials: "include" }).then(r => window.results.wallets = r.status, e => window.results.wallets = "error");
     </script>`);
   });
   await new Promise<void>((r) => evil.listen(4399, "127.0.0.1", r));
   try {
     await page.goto("http://127.0.0.1:4399/");
-    await expect.poll(() => page.evaluate(() => (window as unknown as { results: Record<string, unknown> }).results)).toMatchObject({ lock: expect.anything(), wallets: expect.anything() });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { results: Record<string, unknown> }).results)).toMatchObject({ logout: expect.anything(), wallets: expect.anything() });
     const res = await page.evaluate(() => (window as unknown as { results: Record<string, unknown> }).results);
     // la petición «simple» sí llega al servidor, pero se rechaza (Origin ajeno) o el navegador no deja leerla
-    expect(res.lock === 403 || res.lock === "error").toBe(true);
+    expect(res.logout === 403 || res.logout === "error").toBe(true);
     expect(res.wallets === 401 || res.wallets === 403 || res.wallets === "error").toBe(true);
   } finally {
     evil.close();
   }
+  // la sesión del navegador sigue viva
+  const me = await context.request.get("http://127.0.0.1:4317/api/auth/me");
+  expect(me.status()).toBe(200);
+  // sin sesión, con Host ajeno o con Origin ajeno
   const a = await api();
-  expect((await json(a, "GET", "/vault/status")).unlocked).toBe(true); // nada se bloqueó
-  // sin token o con Host ajeno
   const anon = await (await import("@playwright/test")).request.newContext({ baseURL: "http://127.0.0.1:4318" });
   expect((await anon.get("/api/wallets")).status()).toBe(401);
   expect((await anon.get("/api/wallets", { headers: { host: "evil.example:4318" } })).status()).toBe(403);
-  expect((await a.post("/api/vault/lock", { headers: { origin: "http://evil.example" } })).status()).toBe(403);
+  expect((await a.post("/api/auth/logout", { headers: { origin: "http://evil.example" } })).status()).toBe(403);
+  expect((await json(a, "GET", "/auth/me")).user.username).toBe(USER);
 });

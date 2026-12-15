@@ -10,9 +10,8 @@ const Id = z.object({ id: z.string().min(1).max(80) });
 export const automationRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
     const a = () => ctx.automations;
 

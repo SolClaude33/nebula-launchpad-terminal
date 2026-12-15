@@ -344,7 +344,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
           </div>
           {sellCount > 0 && (
             <p className="mt-3 text-[11.5px] leading-relaxed text-muted">
-              Cada venta sale sola con el slippage de venta de Ajustes: por tiempo, a su milisegundo desde la creación (máx. 5 min); por market cap, cuando el token llega a ese valor (armada hasta 24 h). Si el lanzamiento se pausa o la bóveda se bloquea, se omite. Se cancelan desde el Live.
+              Cada venta sale sola con el slippage de venta de Ajustes: por tiempo, a su milisegundo desde la creación (máx. 5 min); por market cap, cuando el token llega a ese valor (armada hasta 24 h). Si el lanzamiento se pausa o el servidor se reinicia, se omite. Se cancelan desde el Live.
             </p>
           )}
             </section>

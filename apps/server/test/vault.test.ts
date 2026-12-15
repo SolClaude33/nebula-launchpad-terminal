@@ -1,61 +1,64 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { makeApp, PW, tmpDir } from "./helpers";
-import { open, seal } from "../src/signer";
+import { buildTestApp, HOST, loginCookie, makeApp, ORIGIN, PW, TEST_MASTER_KEY, tmpDir } from "./helpers";
+import { open, parseMasterKey, seal } from "../src/signer";
+import { buildApp } from "../src/app";
 
 type Closable = { app: { close: () => Promise<unknown> } };
 const apps: Closable[] = [];
 const track = <T extends Closable>(a: T) => (apps.push(a), a);
 afterEach(async () => {
-  vi.useRealTimers();
   while (apps.length) await apps.pop()!.app.close();
 });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const login = (app: Closable["app"] & { inject: Awaited<ReturnType<typeof makeApp>>["app"]["inject"] }, body: unknown, origin = ORIGIN) =>
+  app.inject({ method: "POST", url: "/api/auth/login", headers: { host: HOST, origin, "content-type": "application/json" }, payload: JSON.stringify(body) });
 
-describe("REQ-VAULT-001 · primer arranque", () => {
-  it("exige ≥ 12 caracteres y la casilla «Entiendo»; sin bóveda no hay wallets", async () => {
-    const { call } = track(await makeApp());
-    expect((await call("GET", "/api/vault/status")).json).toMatchObject({ initialized: false, unlocked: false, profile: "test" });
-    expect((await call("POST", "/api/wallets", { count: 1 })).status).toBe(423);
-    expect((await call("POST", "/api/vault/setup", { password: "corta", ack: true })).status).toBe(400);
-    expect((await call("POST", "/api/vault/setup", { password: PW })).status).toBe(400);
-    const ok = await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    expect(ok.json).toMatchObject({ initialized: true, unlocked: true });
-    expect((await call("POST", "/api/vault/setup", { password: PW, ack: true })).status).toBe(409);
-  });
-
-  it("E2E-01 · la base en disco no contiene la contraseña ni claves legibles", async () => {
-    const { call, ctx, dataDir, stepUp } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+describe("Clave maestra del servidor (multiusuario, bloque 1)", () => {
+  it("la base nueva queda abierta con la clave maestra; la base en disco no contiene ni la contraseña ni claves legibles", async () => {
+    const { call, ctx, dataDir } = track(await makeApp());
+    expect(ctx.vault.isUnlocked()).toBe(true);
     const w = await call("POST", "/api/wallets", { count: 3 });
     expect(w.json.wallets).toHaveLength(3);
-    const keys = (await call("POST", "/api/wallets/export", { ids: w.json.created }, { "x-nebula-stepup": await stepUp("export-keys") })).json.keys;
+    const keys = (await call("POST", "/api/wallets/export", { ids: w.json.created })).json.keys;
     ctx.db().pragma("wal_checkpoint(TRUNCATE)");
     const disk = readFileSync(join(dataDir, "nebula.sqlite")).toString("latin1");
     expect(disk).not.toContain(PW);
+    expect(disk).not.toContain(TEST_MASTER_KEY.toString("base64"));
     for (const k of keys) expect(disk).not.toContain(k.secretKey);
     expect(disk).toContain(keys[0].address); // las direcciones son públicas
   });
-});
 
-describe("REQ-VAULT-002 · desbloqueo con retardo creciente", () => {
-  it("contraseña errónea no abre nada, el retardo crece y persiste tras reiniciar", async () => {
+  it("al reiniciar con la misma clave las claves siguen siendo las mismas; con otra clave el servidor no arranca y no toca nada", async () => {
     const dir = tmpDir();
     const a = await makeApp(dir);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
-    await a.call("POST", "/api/vault/lock");
-    expect((await a.call("GET", "/api/wallets")).status).toBe(423);
-    const bad = await a.call("POST", "/api/vault/unlock", { password: "no-es-esta-clave" });
-    expect(bad.status).toBe(400);
-    expect(bad.json.retryInSec).toBe(2);
-    expect((await a.call("POST", "/api/vault/unlock", { password: PW })).status).toBe(429);
+    const ids = (await a.call("POST", "/api/wallets", { count: 2 })).json.created;
+    const before = (await a.call("POST", "/api/wallets/export", { ids })).json.keys;
     await a.app.close();
+    await expect(buildApp({ profile: "test", dataDir: dir, masterKey: randomBytes(32), logToStdout: false, chainMode: "mock" })).rejects.toMatchObject({ code: "BAD_MASTER_KEY" });
+    await expect(buildApp({ profile: "test", dataDir: dir, masterKey: Buffer.alloc(16), logToStdout: false, chainMode: "mock" })).rejects.toMatchObject({ code: "BAD_MASTER_KEY" });
     const b = track(await makeApp(dir));
-    expect((await b.call("GET", "/api/vault/status")).json.retryInSec).toBeGreaterThan(0);
-    await sleep(2100);
-    expect((await b.call("POST", "/api/vault/unlock", { password: PW })).json.unlocked).toBe(true);
+    const after = (await b.call("POST", "/api/wallets/export", { ids })).json.keys;
+    expect(after.map((k: { secretKey: string }) => k.secretKey)).toEqual(before.map((k: { secretKey: string }) => k.secretKey));
+  });
+
+  it("una base con bóveda local antigua (protegida con contraseña) no arranca sin migrarla", async () => {
+    const dir = tmpDir();
+    const a = await makeApp(dir);
+    a.ctx.db().prepare("UPDATE vault_meta SET wrap = 'password'").run();
+    await a.app.close();
+    await expect(buildApp({ profile: "test", dataDir: dir, masterKey: TEST_MASTER_KEY, logToStdout: false, chainMode: "mock" })).rejects.toMatchObject({ code: "LEGACY_VAULT" });
+  });
+
+  it("parseMasterKey acepta 32 bytes en base64 o hex y nada más", () => {
+    const k = randomBytes(32);
+    expect(parseMasterKey(k.toString("base64"))?.equals(k)).toBe(true);
+    expect(parseMasterKey(k.toString("hex"))?.equals(k)).toBe(true);
+    expect(parseMasterKey(randomBytes(16).toString("base64"))).toBeNull();
+    expect(parseMasterKey("")).toBeNull();
+    expect(parseMasterKey(undefined)).toBeNull();
   });
 });
 
@@ -71,157 +74,112 @@ describe("Cifrado · AES-256-GCM con AAD", () => {
   });
 });
 
-describe("REQ-VAULT-004 · reconfirmación en el servidor", () => {
-  it("exportar sin reconfirmar se rechaza; el token es de un solo uso y va ligado a la acción", async () => {
-    const { call, stepUp } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    const ids = (await call("POST", "/api/wallets", { count: 1 })).json.created;
-    expect((await call("POST", "/api/wallets/export", { ids })).status).toBe(403);
-    const bad = await call("POST", "/api/vault/confirm", { password: "mala-contraseña", action: "export-keys" });
-    expect(bad.status).toBe(400);
-    // la reconfirmación comparte el retardo creciente del desbloqueo
-    expect((await call("POST", "/api/vault/confirm", { password: PW, action: "export-keys" })).status).toBe(429);
-    await sleep(2100);
-    const wrongAction = await stepUp("delete-wallet");
-    expect((await call("POST", "/api/wallets/export", { ids }, { "x-nebula-stepup": wrongAction })).status).toBe(403);
-    const t = await stepUp("export-keys");
-    expect((await call("POST", "/api/wallets/export", { ids }, { "x-nebula-stepup": t })).status).toBe(200);
-    expect((await call("POST", "/api/wallets/export", { ids }, { "x-nebula-stepup": t })).status).toBe(403);
-  });
-});
-
-describe("REQ-VAULT-006 · cambio de contraseña", () => {
-  it("la antigua deja de servir y la nueva abre las mismas claves", async () => {
-    const { call, stepUp } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    const ids = (await call("POST", "/api/wallets", { count: 2 })).json.created;
-    const before = (await call("POST", "/api/wallets/export", { ids }, { "x-nebula-stepup": await stepUp("export-keys") })).json.keys;
-    const NEW = "otra contraseña bastante larga";
-    expect((await call("POST", "/api/vault/change-password", { newPassword: NEW })).status).toBe(403);
-    expect((await call("POST", "/api/vault/change-password", { newPassword: NEW }, { "x-nebula-stepup": await stepUp("change-password") })).status).toBe(200);
-    await call("POST", "/api/vault/lock");
-    expect((await call("POST", "/api/vault/unlock", { password: PW })).status).toBe(400);
-    await sleep(2100);
-    expect((await call("POST", "/api/vault/unlock", { password: NEW })).status).toBe(200);
-    const after = (await call("POST", "/api/wallets/export", { ids }, { "x-nebula-stepup": await stepUp("export-keys", NEW) })).json.keys;
-    expect(after.map((k: { secretKey: string }) => k.secretKey)).toEqual(before.map((k: { secretKey: string }) => k.secretKey));
+describe("Login y sesiones", () => {
+  it("sin sesión no hay API; con una cookie inventada tampoco; tras cerrar sesión la cookie deja de valer", async () => {
+    const { request, ctx } = track(await makeApp());
+    expect((await request(null, "GET", "/api/wallets")).status).toBe(401);
+    expect((await request("nox_session=inventada", "GET", "/api/wallets")).status).toBe(401);
+    expect((await request(ctx.cookie, "GET", "/api/wallets")).status).toBe(200);
+    expect((await request(ctx.cookie, "GET", "/api/auth/me")).json).toMatchObject({ profile: "test", user: { username: "admin", role: "admin", mustChangePassword: false }, paused: [] });
+    expect((await request(ctx.cookie, "POST", "/api/auth/logout", {})).status).toBe(200);
+    expect((await request(ctx.cookie, "GET", "/api/wallets")).status).toBe(401);
+    expect((await request(null, "GET", "/api/health")).json).toEqual({ ok: true, profile: "test" });
   });
 
-  it("si la escritura falla a mitad, la bóveda anterior sigue intacta", async () => {
-    const { call, ctx, stepUp } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    ctx.db().exec("CREATE TRIGGER boom BEFORE UPDATE ON vault_meta BEGIN SELECT RAISE(ABORT, 'interrumpido'); END;");
-    const r = await call("POST", "/api/vault/change-password", { newPassword: "nueva contraseña de prueba" }, { "x-nebula-stepup": await stepUp("change-password") });
-    expect(r.status).toBe(500);
-    ctx.db().exec("DROP TRIGGER boom");
-    await call("POST", "/api/vault/lock");
-    expect((await call("POST", "/api/vault/unlock", { password: PW })).status).toBe(200);
-  });
-});
-
-describe("REQ-VAULT-005 · E2E-22 copia y restauración", () => {
-  it("restaura en otra carpeta de datos con la misma contraseña; una errónea no abre la copia", async () => {
+  it("la cookie es HttpOnly y SameSite; Secure solo con un origen público https", async () => {
     const a = track(await makeApp());
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
-    const created = (await a.call("POST", "/api/wallets", { count: 4, role: "holder" })).json.wallets;
-    const backup = await a.call("GET", "/api/vault/backup");
-    expect(backup.status).toBe(200);
-    const fileB64 = Buffer.from(backup.raw).toString("base64");
-
-    const b = track(await makeApp());
-    expect((await b.call("POST", "/api/vault/restore", { fileB64, password: "contraseña equivocada" })).status).toBe(400);
-    expect((await b.call("POST", "/api/vault/restore", { fileB64: Buffer.from("basura cualquiera").toString("base64"), password: PW })).status).toBe(400);
-    const ok = await b.call("POST", "/api/vault/restore", { fileB64, password: PW });
-    expect(ok.json).toMatchObject({ initialized: true, unlocked: true });
-    const restored = (await b.call("GET", "/api/wallets")).json.wallets;
-    const addrs = (l: { address: string }[]) => l.map((w) => w.address).sort();
-    expect(addrs(restored)).toEqual(addrs(created));
-  });
-});
-
-describe("REQ-VAULT-005 · restaurar sobre una bóveda existente", () => {
-  it("con la bóveda bloqueada exige la contraseña actual y guarda la anterior en backups/", async () => {
-    const other = track(await makeApp());
-    await other.call("POST", "/api/vault/setup", { password: "bóveda de otra persona 99", ack: true });
-    const foreign = Buffer.from((await other.call("GET", "/api/vault/backup")).raw).toString("base64");
-
-    const mine = track(await makeApp());
-    await mine.call("POST", "/api/vault/setup", { password: PW, ack: true });
-    const myWallets = (await mine.call("POST", "/api/wallets", { count: 2 })).json.wallets;
-    await mine.call("POST", "/api/vault/lock");
-    const noCurrent = await mine.call("POST", "/api/vault/restore", { fileB64: foreign, password: "bóveda de otra persona 99" });
-    expect(noCurrent.status).toBe(403);
-    const wrongCurrent = await mine.call("POST", "/api/vault/restore", { fileB64: foreign, password: "bóveda de otra persona 99", currentPassword: "no es la mía" });
-    expect(wrongCurrent.status).toBe(400);
-    // la bóveda propia sigue intacta
-    await sleep(2100);
-    expect((await mine.call("POST", "/api/vault/unlock", { password: PW })).status).toBe(200);
-    expect((await mine.call("GET", "/api/wallets")).json.wallets).toHaveLength(myWallets.length);
-    await mine.call("POST", "/api/vault/lock");
-    const ok = await mine.call("POST", "/api/vault/restore", { fileB64: foreign, password: "bóveda de otra persona 99", currentPassword: PW });
-    expect(ok.status).toBe(200);
-    const { readdirSync } = await import("node:fs");
-    expect(readdirSync(join(mine.dataDir, "backups")).some((f) => f.startsWith("pre-restore-"))).toBe(true);
-  });
-});
-
-describe("REQ-VAULT-003 · REQ-AUTO-008 · E2E-02/14 bloqueo y pausa", () => {
-  it("el bloqueo automático borra la DEK, rechaza la API y pasa las tareas RUNNING a PAUSED", async () => {
-    const { call, ctx } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    await call("PUT", "/api/settings", { autoLockMin: 1 });
-    ctx.db().prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at) VALUES('t1','dca','DCA venta KEPLER','RUNNING','{}',0,0)").run();
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    ctx.vault.touch();
-    ctx.vault.startAutoLock();
-    expect((await call("GET", "/api/vault/status")).json.lockInSec).toBeLessThanOrEqual(60);
-    vi.advanceTimersByTime(61_000);
-    expect((await call("GET", "/api/vault/status")).json.unlocked).toBe(false);
-    expect((await call("GET", "/api/wallets")).status).toBe(423);
-    const status = () => (ctx.db().prepare("SELECT status FROM task WHERE id='t1'").get() as { status: string }).status;
-    expect(status()).toBe("PAUSED");
-    vi.useRealTimers();
-    const st = await call("POST", "/api/vault/unlock", { password: PW });
-    expect(st.json.paused).toEqual([{ id: "t1", kind: "automatización", label: "DCA venta KEPLER" }]);
-    expect(status()).toBe("PAUSED"); // nunca se reanuda sola
+    const r = await login(a.app, { username: "admin", password: PW });
+    expect(String(r.headers["set-cookie"])).toMatch(/^nox_session=[\w-]{20,}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/);
+    const pub = track(await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock", publicOrigin: "https://nox.example.com" }));
+    const r2 = await pub.app.inject({ method: "POST", url: "/api/auth/login", headers: { host: "nox.example.com", origin: "https://nox.example.com", "content-type": "application/json" }, payload: JSON.stringify({ username: "admin", password: PW }) });
+    expect(r2.statusCode).toBe(200);
+    expect(String(r2.headers["set-cookie"])).toMatch(/; Secure$/);
+    // otro origen u otro host, rechazados también en el login
+    expect((await login(pub.app, { username: "admin", password: PW }, "https://evil.example.com")).statusCode).toBe(403);
   });
 
-  it("por defecto no hay bloqueo automático: sin cuenta atrás y abierta tras horas sin actividad", async () => {
-    const { call, ctx } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    ctx.vault.touch();
-    ctx.vault.startAutoLock();
-    expect((await call("GET", "/api/vault/status")).json).toMatchObject({ unlocked: true, lockInSec: null, autoLockMin: 0 });
-    vi.advanceTimersByTime(6 * 60 * 60_000);
-    expect((await call("GET", "/api/vault/status")).json.unlocked).toBe(true);
-    vi.useRealTimers();
-  });
-
-  it("los sondeos de la interfaz (GET cada 15 s) no impiden el bloqueo automático", async () => {
-    const { call, ctx } = track(await makeApp());
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
-    await call("PUT", "/api/settings", { autoLockMin: 1 });
-    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    ctx.vault.touch();
-    ctx.vault.startAutoLock();
-    for (let t = 0; t < 4; t++) {
-      vi.advanceTimersByTime(15_000);
-      await call("GET", "/api/wallets");
-      await call("GET", "/api/settings");
-      await call("GET", "/api/vault/status");
-    }
-    vi.advanceTimersByTime(2_000);
-    expect((await call("GET", "/api/vault/status")).json.unlocked).toBe(false);
-  });
-
-  it("al reiniciar, lo que estaba RUNNING aparece PAUSED", async () => {
+  it("error genérico, retardo creciente por usuario antes de calcular Argon2, y persiste tras reiniciar", async () => {
     const dir = tmpDir();
     const a = await makeApp(dir);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
+    const bad = await login(a.app, { username: "admin", password: "no-es-esta-clave" });
+    expect(bad.statusCode).toBe(401);
+    expect(bad.json()).toMatchObject({ code: "BAD_CREDENTIALS", message: "Usuario o contraseña incorrectos." });
+    const unknown = await login(a.app, { username: "nadie", password: "x" });
+    expect(unknown.json().message).toBe("Usuario o contraseña incorrectos.");
+    expect((await login(a.app, { username: "admin", password: PW })).statusCode).toBe(429);
+    await a.app.close();
+    // tras reiniciar el retardo sigue (está en la base); pasado, entra
+    const { app } = await buildApp({ profile: "test", dataDir: dir, masterKey: TEST_MASTER_KEY, logToStdout: false, chainMode: "mock" });
+    track({ app });
+    expect((await login(app, { username: "admin", password: PW })).statusCode).toBe(429);
+    await sleep(2100);
+    expect((await login(app, { username: "admin", password: PW })).statusCode).toBe(200);
+  });
+
+  it("cuenta desactivada: sus sesiones dejan de valer y no puede entrar", async () => {
+    const a = track(await makeApp());
+    const u = await a.asNewUser("ana");
+    expect((await u.call("GET", "/api/auth/me")).json.user).toMatchObject({ username: "ana", role: "user" });
+    a.ctx.db().prepare("UPDATE app_user SET disabled = 1 WHERE username = 'ana'").run();
+    expect((await u.call("GET", "/api/wallets")).status).toBe(401);
+    expect((await login(a.app, { username: "ana", password: PW })).statusCode).toBe(401);
+  });
+
+  it("contraseña temporal: solo se puede ver la sesión, cambiarla o salir; al cambiarla se rota la sesión", async () => {
+    const a = track(await makeApp());
+    await a.ctx.auth.createUser({ username: "beto", password: "temporal-1234567", role: "user", mustChangePassword: true }, null);
+    const cookie = await loginCookie(a.app, "beto", "temporal-1234567");
+    expect((await a.request(cookie, "GET", "/api/wallets")).json.code).toBe("MUST_CHANGE_PASSWORD");
+    expect((await a.request(cookie, "GET", "/api/auth/me")).json.user.mustChangePassword).toBe(true);
+    expect((await a.request(cookie, "POST", "/api/auth/password", { currentPassword: "temporal-1234567", newPassword: "corta" })).status).toBe(400);
+    expect((await a.request(cookie, "POST", "/api/auth/password", { currentPassword: "mala", newPassword: "nueva contraseña larga" })).json.code).toBe("BAD_PASSWORD");
+    await sleep(1100);
+    const ok = await a.request(cookie, "POST", "/api/auth/password", { currentPassword: "temporal-1234567", newPassword: "nueva contraseña larga" });
+    expect(ok.status).toBe(200);
+    expect(ok.json.user.mustChangePassword).toBe(false);
+    const rotated = String(ok.headers["set-cookie"]).split(";")[0];
+    expect(rotated).not.toBe(cookie);
+    expect((await a.request(cookie, "GET", "/api/auth/me")).status).toBe(401); // la sesión vieja ya no vale
+    expect((await a.request(rotated, "GET", "/api/wallets")).status).toBe(200);
+    expect((await login(a.app, { username: "beto", password: "temporal-1234567" })).statusCode).toBe(401);
+  });
+
+  it("el alta inicial del admin solo ocurre con la base sin cuentas", async () => {
+    const a = track(await makeApp());
+    expect(await a.ctx.auth.bootstrapAdmin("otro", "otra contraseña larga", true)).toBe(false);
+    expect((a.ctx.db().prepare("SELECT COUNT(*) AS n FROM app_user").get() as { n: number }).n).toBe(1);
+  });
+
+  it("ver la private key no pide la contraseña otra vez (decisión de Nicol)", async () => {
+    const { call } = track(await makeApp());
+    const ids = (await call("POST", "/api/wallets", { count: 1 })).json.created;
+    const r = await call("POST", "/api/wallets/export", { ids });
+    expect(r.status).toBe(200);
+    expect(r.headers["cache-control"]).toBe("no-store");
+  });
+});
+
+describe("REQ-AUTO-008 · reinicio y parada", () => {
+  it("al reiniciar, lo que estaba RUNNING aparece PAUSED y se lista en la sesión; nunca se reanuda solo", async () => {
+    const dir = tmpDir();
+    const a = await makeApp(dir);
     a.ctx.db().prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at) VALUES('t2','limit','Límite','RUNNING','{}',0,0)").run();
     await a.app.close();
     const b = track(await makeApp(dir));
     expect((b.ctx.db().prepare("SELECT status FROM task WHERE id='t2'").get() as { status: string }).status).toBe("PAUSED");
+    expect((await b.call("GET", "/api/auth/me")).json.paused).toEqual([{ id: "t2", kind: "automatización", label: "Límite" }]);
+    expect((await b.call("POST", "/api/auth/paused/ack", {})).json.paused).toEqual([]);
+  });
+
+  it("una parada de emergencia cierra la bóveda (423) y pausa lo RUNNING; reabrir no reanuda nada", async () => {
+    const { call, ctx } = track(await makeApp());
+    ctx.db().prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at) VALUES('t1','dca','DCA venta KEPLER','RUNNING','{}',0,0)").run();
+    ctx.vault.lock("manual");
+    expect((await call("GET", "/api/wallets")).status).toBe(423);
+    const status = () => (ctx.db().prepare("SELECT status FROM task WHERE id='t1'").get() as { status: string }).status;
+    expect(status()).toBe("PAUSED");
+    await ctx.vault.reopen();
+    expect((await call("GET", "/api/wallets")).status).toBe(200);
+    expect(status()).toBe("PAUSED");
   });
 });

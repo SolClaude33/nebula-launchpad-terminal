@@ -1,8 +1,8 @@
 // E2E-23 (REQ-DASH-001/002) contra mock y (NEBULA_CHAIN_TESTS=1) Surfpool: después de un lanzamiento Quick
 // y de operar hasta cerrar la posición, el P&L cuadra con las transacciones, fees incluidas.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -11,8 +11,8 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe.each(backends)("Dashboard y P&L · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string };
   let dev: W;
   let holders: W[] = [];
@@ -20,7 +20,7 @@ describe.each(backends)("Dashboard y P&L · %s", (backend) => {
   let initial = 0n;
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const order = async (body: Record<string, unknown>) => {
@@ -38,8 +38,7 @@ describe.each(backends)("Dashboard y P&L · %s", (backend) => {
   const total = async () => [...(await ctx.chain.get().reader.balances(all())).values()].reduce((a, b) => a + b, 0n);
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     // REQ-DASH-005: sin lanzamientos ni trades, el dashboard está vacío y lo dice
     const empty = (await call("GET", "/api/dashboard?period=all")).json;
     expect(empty).toMatchObject({ counts: { wallets: 0, launches: 0 }, totals: { trades: 0, pnlLamports: 0 } });

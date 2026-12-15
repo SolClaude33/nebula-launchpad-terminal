@@ -46,7 +46,8 @@ async function startApi() {
   const stamp = Date.now();
   api = spawn(process.execPath, [join(ROOT, "apps", "server", "node_modules", "tsx", "dist", "cli.mjs"), "src/main.ts"], {
     cwd: join(ROOT, "apps", "server"),
-    env: { ...process.env, NEBULA_PROFILE: "test", NEBULA_DATA_DIR: dataRoot },
+    // Admin inicial con contraseña temporal: E2E-01 entra con ella y la cambia (la clave maestra de `test` sale sola).
+    env: { ...process.env, NEBULA_PROFILE: "test", NEBULA_DATA_DIR: dataRoot, NOX_ADMIN_USERNAME: "operador", NOX_ADMIN_PASSWORD: "temporal-de-la-suite-e2e" },
     stdio: ["ignore", openSync(join(dataRoot, `api-${stamp}.log`), "a"), openSync(join(dataRoot, `api-${stamp}.err.log`), "a")],
     windowsHide: true,
   });

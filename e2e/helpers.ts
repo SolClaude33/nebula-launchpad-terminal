@@ -1,14 +1,17 @@
 import { expect, request, type APIRequestContext, type Page } from "@playwright/test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_ROOT, PW, sessionToken } from "./harness";
+import { DATA_ROOT, PW, TEMP_PW, USER } from "./harness";
 
-export { PW };
+export { PW, TEMP_PW, USER };
 export const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-/** Cliente de la API local como lo usaría la web (Origin y token de sesión del arranque actual). */
+/** Cliente de la API como lo usaría la web: Origin propio y la cookie de sesión de un login con la cuenta de la suite. */
 export async function api(): Promise<APIRequestContext> {
-  return request.newContext({ baseURL: "http://127.0.0.1:4318", extraHTTPHeaders: { origin: "http://127.0.0.1:4317", "x-nebula-session": sessionToken() } });
+  const ctx = await request.newContext({ baseURL: "http://127.0.0.1:4318", extraHTTPHeaders: { origin: "http://127.0.0.1:4317" } });
+  const r = await ctx.post("/api/auth/login", { data: { username: USER, password: PW } });
+  if (!r.ok()) throw new Error(`Login de la suite → ${r.status()}: ${await r.text()}`);
+  return ctx;
 }
 
 export async function json<T = any>(ctx: APIRequestContext, method: "GET" | "POST" | "PUT" | "DELETE", url: string, data?: unknown): Promise<T> {
@@ -18,31 +21,20 @@ export async function json<T = any>(ctx: APIRequestContext, method: "GET" | "POS
   return body as T;
 }
 
-/** Desbloquea desde la pantalla /unlock (si hace falta) y espera a salir de ella. */
-export async function unlockUi(page: Page, path = "/") {
-  // El estado real lo dice la API (la web redirige a /unlock en el cliente, tras leerlo)
-  const locked = !(await json(await api(), "GET", "/vault/status")).unlocked;
-  // Con la bóveda bloqueada, la redirección a /unlock puede llegar antes del «load» y abortar el goto: es lo esperado
-  await page.goto(path).catch((e: Error) => {
-    if (!locked || !/ERR_ABORTED|interrupted by another navigation/.test(e.message)) throw e;
-  });
-  if (locked) {
-    await page.waitForURL(/\/unlock/, { timeout: 30_000 });
-    await page.getByPlaceholder("••••••••••••").fill(PW);
-    await page.keyboard.press("Enter");
-    await page.waitForURL((u) => !u.pathname.startsWith("/unlock"), { timeout: 30_000 });
-    // Al desbloquear, la app vuelve a donde estaba la pestaña cuando se bloqueó (puede no ser `path`)
-    const u = new URL(page.url());
-    if (`${u.pathname}${u.search}` !== path) await page.goto(path);
-  }
+/** Abre `path` con sesión: si la página acaba en /login, entra con la cuenta de la suite y vuelve a `path`. */
+export async function loginUi(page: Page, path = "/") {
+  await page.goto(path);
+  if (!new URL(page.url()).pathname.startsWith("/login")) return;
+  await page.locator("#username").fill(USER);
+  await page.locator("#password").fill(PW);
+  await page.keyboard.press("Enter");
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30_000 });
+  const u = new URL(page.url());
+  if (`${u.pathname}${u.search}` !== path) await page.goto(path);
 }
 
-export async function unlockApi() {
-  const a = await api();
-  const st = await json(a, "GET", "/vault/status");
-  if (!st.unlocked) await json(a, "POST", "/vault/unlock", { password: PW });
-  return a;
-}
+/** Cliente de la API con sesión (alias de `api`, para los escenarios que antes desbloqueaban). */
+export const loginApi = api;
 
 /** Estado compartido entre escenarios (mint de prueba, ids) en la carpeta de datos de la suite. */
 const SHARED = join(DATA_ROOT, "e2e-shared.json");

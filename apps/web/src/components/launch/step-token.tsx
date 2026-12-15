@@ -7,13 +7,11 @@ import { useRef, useState } from "react";
 import { AtSign, BookOpen, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import { SESSION_HEADER } from "@nebula/shared";
 import { fieldErrors, useDraft } from "@/lib/draft";
 import { FieldCard, GroupLabel } from "./ui";
 
 const IMG_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const VID_TYPES = ["video/mp4", "video/webm"];
-const token = () => document.querySelector('meta[name="nebula-session"]')?.getAttribute("content") ?? "";
 /** Último archivo elegido por borrador: «Volver a subir» funciona aunque se haya cambiado de paso (el componente se desmonta). */
 const lastPicked = new Map<string, File>();
 
@@ -27,7 +25,6 @@ function uploadFile(file: File, onProgress: (p: number) => void): Promise<string
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/launches/media");
       xhr.setRequestHeader("content-type", "application/json");
-      xhr.setRequestHeader(SESSION_HEADER, token());
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress((e.loaded / e.total) * 100);
       xhr.onload = () => {
         let body: { cid?: string; message?: string } = {};
@@ -37,7 +34,7 @@ function uploadFile(file: File, onProgress: (p: number) => void): Promise<string
         if (xhr.status >= 200 && xhr.status < 300 && body.cid) resolve(body.cid);
         else reject(new Error(body.message ?? `Error ${xhr.status} al subir`));
       };
-      xhr.onerror = () => reject(new Error("No hay conexión con la API local."));
+      xhr.onerror = () => reject(new Error("No hay conexión con el servidor."));
       xhr.send(JSON.stringify({ fileB64: b64, contentType: file.type }));
     };
     r.readAsDataURL(file);

@@ -1,21 +1,19 @@
 "use client";
 
-// /settings (REQ-SET-001/002, §8.2): conexión, IPFS, trading, seguridad, copia de seguridad y diagnóstico.
-// Los secretos (claves de RPC y de Pinata) se escriben aquí y se guardan cifrados en la bóveda: el servidor
+// /settings (REQ-SET-001/002, §8.2): conexión, IPFS, trading, apariencia, cuenta y (solo admin) diagnóstico.
+// Los secretos (claves de RPC y de Pinata) se escriben aquí y se guardan cifrados en el servidor, que
 // nunca los devuelve, solo dice si están configurados. Una URL de RPC pegada con su clave se parte sola.
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Save, ShieldCheck, Sun, TriangleAlert, XCircle } from "lucide-react";
-import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, MIN_PASSWORD, RPC_KEY_PLACEHOLDER, RPC_PRESETS, type SettingsDto } from "@nebula/shared";
+import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, RPC_KEY_PLACEHOLDER, RPC_PRESETS, type SettingsDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
 import { useChain } from "@/lib/chain";
 import { useTheme } from "@/lib/theme";
-import { useVault } from "@/lib/vault";
+import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
-import { StepUpDialog } from "@/components/wallets/dialogs";
-import { BackupsPanel } from "./backups-panel";
 import { AltPanel } from "./alt-panel";
 import Link from "next/link";
-import { ScrollText } from "lucide-react";
+import { LogOut, ScrollText } from "lucide-react";
 import { DiagnosticsButton } from "@/components/settings/diagnostics-button";
 import { BRAND } from "@/lib/brand";
 
@@ -26,7 +24,8 @@ const numOf = (s: string) => Number(String(s).replace(",", "."));
 export function SettingsView() {
   const [s, setS] = useState<SettingsDto | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const profile = useVault((v) => v.status?.profile);
+  const profile = useSession((v) => v.status?.profile);
+  const isAdmin = useSession((v) => v.status?.user.role === "admin");
 
   const load = useCallback(() => {
     api<SettingsDto>("/settings").then(
@@ -53,7 +52,7 @@ export function SettingsView() {
       <p className="telemetry">Sistema</p>
       <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Ajustes</h1>
       <p className="mt-1 max-w-[640px] text-[13px] text-muted">
-        Todo se guarda en este equipo. Las claves de RPC y de Pinata van cifradas dentro de la bóveda (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse.
+        Las claves de RPC y de Pinata se guardan cifradas en el servidor (nunca en <span className="num">.env</span> ni en texto plano) y no vuelven a mostrarse.
         {profile === "test" && " Perfil de pruebas: el RPC tiene que ser local y los metadatos se guardan en el almacén local."}
       </p>
 
@@ -71,9 +70,8 @@ export function SettingsView() {
           <JitoSection s={s} save={save} profile={profile} />
           <SecuritySection s={s} save={save} />
           <AltPanel />
-          <BackupsPanel />
-          <PasswordSection />
-          <DiagnosticsSection />
+          <AccountSection />
+          {isAdmin && <DiagnosticsSection />}
         </div>
       )}
     </div>
@@ -256,7 +254,7 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
         </p>
       )}
       <div className="mt-4 flex items-center justify-between gap-3">
-        <p className="text-[11.5px] text-faint">Al guardar se reconecta y se reinician los vigilantes del Live. Con la bóveda bloqueada, un RPC con clave queda desconectado.</p>
+        <p className="text-[11.5px] text-faint">Al guardar se reconecta y se reinician los vigilantes del Live.</p>
         <SaveBtn busy={busy} disabled={!dirty || bad} onClick={submit} />
       </div>
     </Section>
@@ -430,21 +428,14 @@ function JitoSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
 }
 
 function SecuritySection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean> }) {
-  const [min, setMin] = useState(String(s.autoLockMin));
   const [layout, setLayout] = useState(s.keyboardLayout);
   const theme = useTheme((t) => t.theme);
   const setTheme = useTheme((t) => t.set);
-  const refreshVault = useVault((v) => v.refresh);
   const [busy, setBusy] = useState(false);
-  const m = Number(min);
-  const err = Number.isInteger(m) && m >= 0 && m <= 240 ? null : "Entero entre 0 y 240";
-  const dirty = m !== s.autoLockMin || layout !== s.keyboardLayout;
+  const dirty = layout !== s.keyboardLayout;
   return (
-    <Section id="security" kicker="Bóveda y teclado" title="Seguridad y apariencia">
+    <Section id="security" kicker="Teclado y tema" title="Apariencia">
       <div className="grid grid-cols-3 gap-4">
-        <Field id="autolock" label="Bloqueo automático (minutos)" error={err} hint="0 = nunca. Con minutos: aviso 60 s antes y, al bloquear, lo que está en marcha queda en pausa.">
-          <input id="autolock" inputMode="numeric" value={min} onChange={(e) => setMin(e.target.value)} className="field num h-9" aria-invalid={!!err} />
-        </Field>
         <Field id="layout" label="Distribución del teclado" hint="Atajos Espacio+tecla del Instant Trade.">
           <select id="layout" value={layout} onChange={(e) => setLayout(e.target.value as SettingsDto["keyboardLayout"])} className="field h-9">
             <option value="qwerty">QWERTY</option>
@@ -474,10 +465,10 @@ function SecuritySection({ s, save }: { s: SettingsDto; save: (p: Patch, what: s
       <div className="mt-4 flex justify-end">
         <SaveBtn
           busy={busy}
-          disabled={!dirty || !!err}
+          disabled={!dirty}
           onClick={async () => {
             setBusy(true);
-            if (await save({ autoLockMin: m, keyboardLayout: layout }, "Seguridad")) void refreshVault();
+            await save({ keyboardLayout: layout }, "Apariencia");
             setBusy(false);
           }}
         />
@@ -486,46 +477,22 @@ function SecuritySection({ s, save }: { s: SettingsDto; save: (p: Patch, what: s
   );
 }
 
-function PasswordSection() {
-  const [pw, setPw] = useState("");
-  const [pw2, setPw2] = useState("");
-  const [ask, setAsk] = useState(false);
-  const err = pw && pw.length < MIN_PASSWORD ? `Mínimo ${MIN_PASSWORD} caracteres` : pw2 && pw !== pw2 ? "No coinciden" : null;
+function AccountSection() {
+  const user = useSession((v) => v.status?.user);
+  const logout = useSession((v) => v.logout);
   return (
-    <Section id="password" kicker="Bóveda" title="Cambiar la contraseña maestra">
-      <p className="mb-3.5 text-[12.5px] text-muted">Vuelve a cifrar toda la bóveda. Si se interrumpe, la anterior sigue intacta. No se puede recuperar: guárdala en un gestor de contraseñas. Las copias locales se rehacen con la nueva; las que exportaste fuera siguen abriéndose con la anterior.</p>
-      <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-4">
-        <Field id="npw" label="Nueva contraseña">
-          <input id="npw" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} className="field num h-9" />
-        </Field>
-        <Field id="npw2" label="Repítela">
-          <input id="npw2" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} className="field num h-9" aria-invalid={!!err} />
-        </Field>
-        <button onClick={() => setAsk(true)} disabled={!pw || pw !== pw2 || pw.length < MIN_PASSWORD} className="btn h-9 px-4 text-[12.5px]">
-          <KeyRound className="size-3.5" aria-hidden /> Cambiar
-        </button>
+    <Section id="account" kicker="Cuenta" title={user ? `Tu cuenta: ${user.username}` : "Tu cuenta"}>
+      <div className="flex items-center justify-between gap-4">
+        <p className="max-w-[560px] text-[12.5px] text-muted">Solo tú ves tus wallets y sus claves. Al cambiar la contraseña se cierran tus otras sesiones. Si la olvidas, el administrador puede darte una temporal.</p>
+        <div className="flex shrink-0 gap-2">
+          <Link href="/account/password?next=/settings" className="btn h-9 px-3 text-[12.5px]">
+            <KeyRound className="size-3.5" aria-hidden /> Cambiar la contraseña
+          </Link>
+          <button type="button" onClick={() => logout()} className="btn h-9 px-3 text-[12.5px]">
+            <LogOut className="size-3.5" aria-hidden /> Cerrar sesión
+          </button>
+        </div>
       </div>
-      <p className="mt-1 min-h-4 text-[11.5px] text-sell">{err}</p>
-      {ask && (
-        <StepUpDialog
-          action="change-password"
-          title="Cambiar la contraseña maestra"
-          body="Confirma la contraseña actual. Después, la nueva será la única que abra la bóveda y sus copias futuras."
-          onClose={() => setAsk(false)}
-          onToken={async (t) => {
-            try {
-              const r = await api<{ ok: true; backupsRemoved: number }>("/vault/change-password", { method: "POST", body: { newPassword: pw }, stepUp: t });
-              setPw("");
-              setPw2("");
-              setAsk(false);
-              toast({ tone: "buy", title: "Contraseña cambiada", body: `${r.backupsRemoved} copias locales con la contraseña anterior borradas y una copia nueva hecha. Las copias que exportaste fuera de este equipo siguen abriéndose con la contraseña antigua: bórralas.` });
-            } catch (e) {
-              setAsk(false);
-              toast({ tone: "error", title: "No se pudo cambiar", body: (e as ApiError).message });
-            }
-          }}
-        />
-      )}
     </Section>
   );
 }

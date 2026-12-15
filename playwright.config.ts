@@ -30,7 +30,7 @@ export default defineConfig({
   outputDir: join(DATA_ROOT, "results"),
   webServer: {
     command: "pnpm --filter web dev",
-    url: "http://127.0.0.1:4317/unlock",
+    url: "http://127.0.0.1:4317/login",
     reuseExistingServer: false,
     timeout: 180_000,
     env: { NEBULA_PROFILE: "test", NEBULA_DATA_DIR: DATA_ROOT },

@@ -8,7 +8,6 @@ import {
   FolderMembersBody,
   ImportWalletsBody,
   PatchWalletsBody,
-  STEP_UP_HEADER,
   type FolderDto,
   type ImportRow,
   type WalletDto,
@@ -54,11 +53,9 @@ export const walletRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
     const { vault } = ctx;
-    // Todo lo de wallets exige la bóveda abierta. Solo las acciones cuentan como actividad:
-    // las lecturas periódicas (sondeos de la interfaz) no deben retrasar el bloqueo automático.
-    app.addHook("preHandler", async (req) => {
+    // Todo lo de wallets exige la bóveda abierta (solo falla en una parada de emergencia).
+    app.addHook("preHandler", async () => {
       if (!vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") vault.touch();
     });
 
     app.get("/wallets", async (req) => {
@@ -143,9 +140,9 @@ export const walletRoutes =
       return { wallets: listWallets(db, true) };
     });
 
-    // REQ-WAL-006: exportar exige reconfirmar la contraseña; queda en el registro de actividad (sin la clave)
+    // REQ-WAL-006: exportar queda en el registro de actividad (sin la clave). Multiusuario: sin reconfirmar la
+    // contraseña (decisión de Nicol, 2026-12-14: producto de prueba).
     app.post("/wallets/export", async (req) => {
-      vault.consumeStepUp(req.headers[STEP_UP_HEADER] as string | undefined, "export-keys");
       const { ids } = ExportBody.parse(req.body);
       const db = ctx.db();
       const get = db.prepare("SELECT id, label, address, encrypted_key FROM wallet WHERE id = ?");
@@ -158,9 +155,8 @@ export const walletRoutes =
       return { keys };
     });
 
-    // REQ-WAL-007 / REQ-FUND-004: borrar exige reconfirmación (sin RPC no se puede descartar saldo); nunca el funder predeterminado
+    // REQ-WAL-007 / REQ-FUND-004: borrar nunca el funder predeterminado
     app.delete("/wallets", async (req) => {
-      vault.consumeStepUp(req.headers[STEP_UP_HEADER] as string | undefined, "delete-wallet");
       const { ids } = ExportBody.parse(req.body);
       const db = ctx.db();
       const defaults = db.prepare(`SELECT id FROM wallet WHERE is_default_funder = 1 AND id IN (${ids.map(() => "?").join(",")})`).all(...ids);

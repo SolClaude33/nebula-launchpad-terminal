@@ -1,7 +1,7 @@
 // REQ-LAUNCH-002..017 y E2E-05/07 contra mock y (NEBULA_CHAIN_TESTS=1) Surfpool.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -10,15 +10,15 @@ const SOL = 1_000_000_000n;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe.each(backends)("Lanzamiento real · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let dev: { id: string; address: string };
   let holders: { id: string; address: string }[] = [];
   let poor: { id: string };
   let imageCid = "";
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const cfg = (over: Record<string, unknown> = {}) => ({
@@ -48,8 +48,7 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: { role: string }) => w.role === "dev");
     holders = (await call("POST", "/api/wallets", { count: 3, role: "holder" })).json.wallets.filter((w: { role: string }) => w.role === "holder");
     poor = (await call("POST", "/api/wallets", { count: 1, labelPrefix: "Pobre" })).json.wallets.find((w: { label: string }) => w.label.startsWith("Pobre"));
@@ -137,8 +136,7 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
     ctx.chain.get().ledger!.failures.push("RPC_DOWN");
     await call("POST", `/api/launches/${c.draftId}/execute`);
     expect((await until(c.draftId)).status).toBe("PAUSED");
-    const t = (await call("POST", "/api/vault/confirm", { password: PW, action: "delete-wallet" })).json.token;
-    const r = await app.inject({ method: "DELETE", url: "/api/wallets", headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, "x-nebula-stepup": t, "content-type": "application/json" }, payload: JSON.stringify({ ids: [holders[0].id] }) });
+    const r = await app.inject({ method: "DELETE", url: "/api/wallets", headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, "content-type": "application/json" }, payload: JSON.stringify({ ids: [holders[0].id] }) });
     expect(r.statusCode).toBe(409);
     await call("POST", `/api/launches/${c.draftId}/resume`);
     expect((await until(c.draftId)).status).toBe("DONE");
@@ -151,7 +149,7 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
     await call("POST", `/api/launches/${c.draftId}/execute`);
     const paused = await until(c.draftId);
     expect(paused).toMatchObject({ status: "PAUSED", pausedFrom: "CREATING" });
-    expect((await call("GET", "/api/vault/status")).json.paused.some((p: { id: string }) => p.id === c.draftId)).toBe(true);
+    expect((await call("GET", "/api/auth/me")).json.paused.some((p: { id: string }) => p.id === c.draftId)).toBe(true);
     await call("POST", `/api/launches/${c.draftId}/resume`);
     expect((await until(c.draftId)).status).toBe("DONE");
   });

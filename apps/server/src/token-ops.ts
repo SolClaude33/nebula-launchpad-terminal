@@ -87,22 +87,22 @@ export class TokenOps {
     const { items, to } = await this.plan(kind, input);
     const sum = (k: "amount" | "feeLamports" | "rentLamports") => items.filter((i) => i.status === "READY").reduce((a, i) => a + BigInt(i[k]), 0n).toString();
     const symbol = await this.symbolOf(input.mint).catch(() => null);
-    return { kind, mint: input.mint, symbol, to, needsStepUp: kind === "send" && !to?.own, items, totals: { tokens: sum("amount"), feeLamports: sum("feeLamports"), rentLamports: sum("rentLamports") } };
+    return { kind, mint: input.mint, symbol, to, items, totals: { tokens: sum("amount"), feeLamports: sum("feeLamports"), rentLamports: sum("rentLamports") } };
   }
 
-  async execute(kind: "send" | "burn", input: SendInput | BurnInput, stepUp?: string) {
+  async execute(kind: "send" | "burn", input: SendInput | BurnInput) {
     // REVIEW-F1 P2-6: se reserva el id ANTES de cualquier await; si no, dos peticiones simultáneas con el
     // mismo id pasaban la comprobación y podían emitir dos transacciones con blockhash distintos
     if (this.running.has(input.id)) throw Object.assign(new Error("Esta operación ya está en marcha."), { statusCode: 409 });
     this.running.add(input.id);
     try {
-      return await this.run(kind, input, stepUp);
+      return await this.run(kind, input);
     } finally {
       this.running.delete(input.id);
     }
   }
 
-  private async run(kind: "send" | "burn", input: SendInput | BurnInput, stepUp?: string) {
+  private async run(kind: "send" | "burn", input: SendInput | BurnInput) {
     const symbol = await this.symbolOf(input.mint).catch(() => null);
     if (kind === "burn") {
       const want = symbol ? norm(symbol) : "QUEMAR";
@@ -112,7 +112,6 @@ export class TokenOps {
     // Sacar tokens de la bóveda (destino que no es una wallet propia) exige reconfirmar la contraseña
     // el rechazo del PDA va antes de gastar la reconfirmación (REVIEW-F1 P3-9)
     if (kind === "send" && pre.to?.offCurve) throw Object.assign(new Error("El destino es una dirección de programa (PDA): los tokens quedarían bloqueados."), { statusCode: 400 });
-    if (kind === "send" && !pre.to?.own) this.vault.consumeStepUp(stepUp, "withdraw");
     const chain = this.chain.get();
     {
       for (const it of pre.items) {

@@ -25,7 +25,7 @@ export type OperationInput =
   | { kind: "collect"; fromIds: string[]; toId: string };
 
 export const previewOp = (input: OperationInput) => api<OperationView>("/operations/preview", { method: "POST", body: input });
-export const executeOp = (id: string, stepUp?: string) => api<OperationView>(`/operations/${id}/execute`, { method: "POST", body: {}, stepUp });
+export const executeOp = (id: string) => api<OperationView>(`/operations/${id}/execute`, { method: "POST", body: {} });
 export const getOp = (id: string) => api<OperationView>(`/operations/${id}`);
 export const resumeOp = (id: string) => api<OperationView>(`/operations/${id}/resume`, { method: "POST", body: {} });
 

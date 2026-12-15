@@ -7,9 +7,8 @@ import { MainnetIpfsUnavailable } from "../ipfs";
 export const launchRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
     app.setErrorHandler((err, _req, reply) => {
       if (err instanceof MainnetIpfsUnavailable) return reply.code(409).send({ code: "IPFS_UNAVAILABLE", message: err.message });

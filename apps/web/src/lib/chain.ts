@@ -60,7 +60,7 @@ export function useChainStatusPolling() {
   }, [refreshStatus]);
 }
 
-/** Sondea los saldos cada 10 s mientras la bóveda está abierta. */
+/** Sondea los saldos cada 10 s mientras hay sesión. */
 export function useBalancesPolling() {
   const refreshBalances = useChain((s) => s.refreshBalances);
   useEffect(() => {

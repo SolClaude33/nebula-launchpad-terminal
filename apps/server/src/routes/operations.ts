@@ -1,6 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { STEP_UP_HEADER } from "@nebula/shared";
 import type { Ctx } from "../app";
 import { OperationInput } from "../operations";
 import { VaultError } from "../signer";
@@ -9,18 +8,17 @@ import { isValidAddress } from "../chain/transfers";
 export const operationRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
 
     // Vista previa: calcula montos, fees y avisos sin enviar nada; guarda el plan en el servidor
     app.post("/operations/preview", async (req) => ctx.ops.preview(OperationInput.parse(req.body)));
 
-    // Ejecuta el plan guardado (los retiros exigen reconfirmación; lo decide el servidor)
+    // Ejecuta el plan guardado
     app.post("/operations/:id/execute", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.ops.execute(id, req.headers[STEP_UP_HEADER] as string | undefined);
+      return ctx.ops.execute(id);
     });
 
     app.post("/operations/:id/resume", async (req) => {

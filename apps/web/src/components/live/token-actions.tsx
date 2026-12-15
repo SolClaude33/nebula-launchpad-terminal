@@ -9,10 +9,10 @@ import { api, ApiError } from "@/lib/api";
 import { refreshLive, toTokens, useLive } from "@/lib/live";
 import { fmtSol, fmtTokens, shortAddr } from "@/lib/format";
 import { toast } from "@/lib/toast";
-import { Modal, StepUpDialog } from "@/components/wallets/dialogs";
+import { Modal } from "@/components/wallets/dialogs";
 
 type Item = { walletId: string; label: string; address: string; balance: string; amount: string; feeLamports: string; rentLamports: string; status: "READY" | "SKIPPED" | "OK" | "FAILED" | "PENDING"; reason: string | null; signature: string | null };
-type Preview = { kind: "send" | "burn"; symbol: string | null; to: { address: string; own: { id: string; label: string } | null; newAddress: boolean; offCurve: boolean } | null; needsStepUp?: boolean; items: Item[]; totals: { tokens: string; feeLamports?: string; rentLamports?: string } };
+type Preview = { kind: "send" | "burn"; symbol: string | null; to: { address: string; own: { id: string; label: string } | null; newAddress: boolean; offCurve: boolean } | null; items: Item[]; totals: { tokens: string; feeLamports?: string; rentLamports?: string } };
 
 export function TokenActions() {
   const [open, setOpen] = useState<"send" | "burn" | null>(null);
@@ -51,7 +51,6 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
   const [result, setResult] = useState<Preview | null>(null);
   const [busy, setBusy] = useState<"preview" | "run" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [ask, setAsk] = useState(false);
   const [id] = useState(newId);
 
   const ownTargets = (wallets ?? []).filter((w) => w.kind === "wallet" && !sel.has(w.id));
@@ -73,11 +72,11 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
     }
     setBusy(null);
   };
-  const run = async (stepUp?: string) => {
+  const run = async () => {
     setBusy("run");
     setError(null);
     try {
-      const r = await api<Preview>(`/tokens/${kind}`, { method: "POST", body, stepUp });
+      const r = await api<Preview>(`/tokens/${kind}`, { method: "POST", body });
       setResult(r);
       const ok = r.items.filter((i) => i.status === "OK").length;
       toast({ tone: ok ? "buy" : "warn", title: kind === "send" ? `Envío: ${ok} de ${r.items.length} wallets` : `Quema: ${ok} de ${r.items.length} wallets`, lines: r.items.map((i) => ({ label: i.label, status: i.status === "OK" ? "ok" : i.status === "PENDING" ? "pending" : i.status === "SKIPPED" ? "skipped" : "failed", detail: i.reason ?? undefined })) });
@@ -87,7 +86,7 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
     }
     setBusy(null);
   };
-  const confirm = () => (kind === "send" && pv?.needsStepUp ? setAsk(true) : run());
+  const confirm = () => void run();
 
   const sym = pv?.symbol ?? null;
   const symbolOk = kind !== "burn" || (symbol.trim().replace(/^\$/, "").toUpperCase() === (sym ?? "QUEMAR").toUpperCase());
@@ -185,7 +184,7 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
         {pv?.to && !pv.to.own && !result && (
           <p className={`mt-3 flex items-start gap-2 rounded-[var(--radius-sm)] border p-2.5 text-[12px] ${pv.to.offCurve ? "border-sell/30 bg-[var(--sell-soft)] text-sell" : pv.to.newAddress ? "border-warn/30 bg-[var(--warn-soft)] text-warn" : "border-line text-muted"}`}>
             {pv.to.offCurve ? <XCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden /> : <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />}
-            {pv.to.offCurve ? "Es una dirección de programa (PDA): los tokens quedarían bloqueados. No se puede enviar." : pv.to.newAddress ? "Dirección nueva: no está en tu libreta. Comprueba cada carácter. Saldrán tokens de la bóveda y se pedirá la contraseña." : "Dirección externa conocida. Se pedirá la contraseña."}
+            {pv.to.offCurve ? "Es una dirección de programa (PDA): los tokens quedarían bloqueados. No se puede enviar." : pv.to.newAddress ? "Dirección nueva: no está en tu libreta. Comprueba cada carácter antes de enviar." : "Dirección externa conocida (está en tu libreta)."}
           </p>
         )}
 
@@ -252,19 +251,6 @@ function TokenDialog({ kind, onClose }: { kind: "send" | "burn"; onClose: () => 
             ))}
         </div>
       </Modal>
-      {ask && (
-        <StepUpDialog
-          action="withdraw"
-          title="Enviar tokens fuera de la bóveda"
-          body={`Destino ${pv?.to?.address ?? ""}. Reconfirma la contraseña para continuar.`}
-          danger={!!pv?.to?.newAddress}
-          onClose={() => setAsk(false)}
-          onToken={async (t) => {
-            setAsk(false);
-            await run(t);
-          }}
-        />
-      )}
     </>
   );
 }

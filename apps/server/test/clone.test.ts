@@ -1,8 +1,8 @@
 // REQ-LAUNCH-005: clonar los metadatos de un token rellena el borrador (todo editable) y la descarga de
 // URIs ajenas está acotada (solo https a hosts públicos, tamaño y tipo de imagen).
 import { describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { Cloner, ipfsCandidates, isPrivateIp, safeFetch } from "../src/clone";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -10,12 +10,11 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 
 describe("REQ-LAUNCH-005 · clonar metadatos", () => {
   it("clona nombre, símbolo, descripción, enlaces e imagen de un token lanzado; no lanza nada", async () => {
-    const { app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" });
+    const { app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" });
     const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-      const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+      const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
       return { status: r.statusCode, json: r.json() };
     };
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const dev = (await call("POST", "/api/wallets", { count: 1, role: "dev" })).json.wallets[0];
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 2 });
     const imageCid = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;
@@ -35,7 +34,7 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     expect((await call("POST", "/api/launches/clone", { mint: "no-es-una-direccion" })).status).toBe(400);
 
     // El Live pide la imagen del token a la API local (la web no carga imágenes de otros orígenes)
-    const img = await app.inject({ method: "GET", url: `/api/live/${mint}/image`, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token } });
+    const img = await app.inject({ method: "GET", url: `/api/live/${mint}/image`, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie } });
     expect(img.statusCode).toBe(200);
     expect(img.headers["content-type"]).toBe("image/png");
     expect(img.headers["x-content-type-options"]).toBe("nosniff");

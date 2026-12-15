@@ -309,6 +309,36 @@ const MIGRATIONS: string[] = [
   -- Venta programada por market cap: mc_usd es el objetivo en USD (NULL = por tiempo, con after_ms)
   ALTER TABLE launch_sell ADD COLUMN mc_usd REAL;
   `,
+  `
+  -- Multiusuario (docs/MULTIUSUARIO.md, bloque 1): cuentas creadas por el admin, sesiones por cookie,
+  -- retardo de login y auditoría del sistema (separada de activity_log, que es de cada usuario).
+  CREATE TABLE app_user (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    pw_hash TEXT NOT NULL,                 -- Argon2id (crypto_pwhash_str)
+    role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+    disabled INTEGER NOT NULL DEFAULT 0,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    password_reset_by_admin INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    last_login_at INTEGER
+  );
+  CREATE TABLE app_session (
+    id_hash TEXT PRIMARY KEY,              -- SHA-256 del token; el token solo vive en la cookie
+    user_id TEXT NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    ip TEXT,
+    user_agent TEXT
+  );
+  CREATE INDEX app_session_user ON app_session(user_id);
+  CREATE TABLE auth_throttle (key TEXT PRIMARY KEY, fails INTEGER NOT NULL, next_at INTEGER NOT NULL);
+  CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor_id TEXT, kind TEXT NOT NULL, detail TEXT NOT NULL);
+  -- Envoltura de la DEK: 'password' (bóveda local antigua, Argon2id) o 'master' (NOX_MASTER_KEY del servidor)
+  ALTER TABLE vault_meta ADD COLUMN wrap TEXT NOT NULL DEFAULT 'password';
+  `,
 ];
 
 export function openDb(dir: string): DB {
@@ -333,6 +363,11 @@ export function migrate(db: DB) {
 
 export const kvGet = (db: DB, key: string) => (db.prepare("SELECT value FROM kv WHERE key = ?").get(key) as { value: string } | undefined)?.value;
 export const kvSet = (db: DB, key: string, value: string) => db.prepare("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+
+/** Auditoría del sistema (logins, altas, cambios de ajustes globales). Nunca lleva direcciones ni datos de wallets. */
+export function audit(db: DB, actorId: string | null, kind: string, detail: string) {
+  db.prepare("INSERT INTO audit_log(at, actor_id, kind, detail) VALUES(?, ?, ?, ?)").run(Date.now(), actorId, kind, detail);
+}
 
 export function logActivity(db: DB, kind: string, detail: string) {
   db.prepare("INSERT INTO activity_log(at, kind, detail) VALUES(?, ?, ?)").run(Date.now(), kind, detail);

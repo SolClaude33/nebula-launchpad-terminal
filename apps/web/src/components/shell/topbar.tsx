@@ -1,14 +1,14 @@
 "use client";
 
-// Barra superior: dónde estás y, a la derecha, el funder predeterminado con su saldo y la red. El estado del RPC,
-// Jito, el precio de SOL, el tema y el bloqueo viven en la barra de estado inferior; la búsqueda, en la lateral.
+// Barra superior: dónde estás y, a la derecha, el funder predeterminado con su saldo, la red y la cuenta (con «Cerrar
+// sesión»). El estado del RPC, Jito, el precio de SOL y el tema viven en la barra de estado inferior; la búsqueda, en la lateral.
 import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Landmark } from "lucide-react";
+import { Landmark, LogOut, UserRound } from "lucide-react";
 import type { WalletDto } from "@nebula/shared";
 import { api } from "@/lib/api";
-import { useVault } from "@/lib/vault";
+import { useSession } from "@/lib/session";
 import { fmtLamports, useChain } from "@/lib/chain";
 import { BRAND } from "@/lib/brand";
 import { CommandPalette, useCommandPalette } from "./command-palette";
@@ -32,7 +32,7 @@ function titleFor(path: string) {
 
 export function Topbar() {
   const pathname = usePathname();
-  const profile = useVault((s) => s.status?.profile);
+  const profile = useSession((s) => s.status?.profile);
 
   // Ctrl+K abre la paleta desde cualquier pantalla
   useEffect(() => {
@@ -67,6 +67,7 @@ export function Topbar() {
             Solana
             {profile && profile !== "mainnet" && <span className="telemetry text-[9.5px] text-warn">pruebas</span>}
           </span>
+          <AccountPill />
         </div>
       </header>
       <CommandPalette />
@@ -74,9 +75,29 @@ export function Topbar() {
   );
 }
 
+/** La cuenta con la que se entró: lleva a cambiar la contraseña; al lado, cerrar sesión. */
+function AccountPill() {
+  const user = useSession((s) => s.status?.user);
+  const logout = useSession((s) => s.logout);
+  if (!user) return null;
+  return (
+    <span className="flex h-7 items-center rounded-full bg-fill text-[12.5px]">
+      <Link href="/account/password" title="Cambiar la contraseña" className="flex h-full items-center gap-1.5 rounded-l-full pr-2 pl-3 transition-colors hover:bg-fill-hi">
+        <UserRound className="size-3.5 text-muted" aria-hidden />
+        <span className="sr-only">Cuenta:</span>
+        <span className="max-w-[140px] truncate font-medium">{user.username}</span>
+        {user.role === "admin" && <span className="telemetry text-[9.5px] text-accent">admin</span>}
+      </Link>
+      <button type="button" onClick={() => logout()} aria-label="Cerrar sesión" title="Cerrar sesión" className="grid h-full place-items-center rounded-r-full pr-2.5 pl-1.5 text-muted transition-colors hover:bg-fill-hi hover:text-fg">
+        <LogOut className="size-3.5" aria-hidden />
+      </button>
+    </span>
+  );
+}
+
 /** El funder predeterminado y su saldo, siempre a mano (lleva a Funder). */
 function FunderPill() {
-  const unlocked = useVault((s) => s.status?.unlocked);
+  const unlocked = useSession((s) => !!s.status);
   const balances = useChain((s) => s.balances);
   const [funder, setFunder] = useState<WalletDto | null | undefined>(undefined);
   useEffect(() => {

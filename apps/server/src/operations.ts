@@ -203,11 +203,10 @@ export class Operations {
   }
 
   /** Ejecuta el plan guardado. Llamar dos veces con el mismo id no duplica nada. */
-  async execute(id: string, stepUp: string | undefined): Promise<OperationView> {
+  async execute(id: string): Promise<OperationView> {
     const op = this.get(id);
     if (op.status !== "PREVIEW") return op;
     if (op.errors.length) throw Object.assign(new Error(op.errors.join(" ")), { statusCode: 400 });
-    if (op.kind === "withdraw") this.vault.consumeStepUp(stepUp, "withdraw");
     else if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     // REQ-COST-001: recalcular; si el coste o los montos cambian de forma significativa, se vuelve a confirmar
     const fresh = await this.plan(op.input);

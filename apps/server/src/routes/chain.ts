@@ -32,7 +32,6 @@ export const chainRoutes =
     app.post("/dev/airdrop", async (req) => {
       if (ctx.profile !== "test") throw Object.assign(new Error("El airdrop solo existe en el perfil de pruebas."), { statusCode: 404 });
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      ctx.vault.touch();
       const { walletIds, sol } = z.object({ walletIds: z.array(z.string()).min(1).max(100), sol: z.number().positive().max(100) }).parse(req.body);
       const chain = ctx.chain.get();
       if (!chain.reader.airdrop) throw Object.assign(new Error("Este RPC no admite airdrop."), { statusCode: 409 });

@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Geist_Mono, Inter } from "next/font/google";
 import { BRAND } from "@/lib/brand";
-import { readSessionToken } from "@/lib/server/session";
 import "./globals.css";
 
 // Inter con el eje de tamaño óptico: a tamaños grandes usa el corte «display» (el par SF Pro Text / Display).
@@ -10,14 +9,13 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 
 export const metadata: Metadata = {
   title: { default: BRAND, template: `%s · ${BRAND}` },
-  description: "Terminal local para lanzar y operar tokens de Pump.fun.",
+  description: "Terminal para lanzar y operar tokens de Pump.fun. Acceso por invitación.",
 };
 
-// El token cambia en cada arranque de la API: nunca cachear el HTML.
+// La CSP lleva un nonce por petición (src/proxy.ts): el HTML se genera siempre en el momento.
 export const dynamic = "force-dynamic";
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
-  const token = readSessionToken();
   return (
     <html
       lang="es"
@@ -25,9 +23,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${inter.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <head>
-        <meta name="nebula-session" content={token} />
-      </head>
       <body className="min-h-full">{children}</body>
     </html>
   );

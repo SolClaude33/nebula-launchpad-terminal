@@ -1,19 +1,23 @@
 "use client";
 
-import { useEffect } from "react";
-import { HardDrive, ShieldCheck, TriangleAlert } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Globe, ShieldCheck, TriangleAlert } from "lucide-react";
 import { BrandMark, BrandWordmark } from "@/components/brand";
 import { BRAND } from "@/lib/brand";
-import { useVault } from "@/lib/vault";
+import { publicProfile } from "@/lib/session";
 
 /**
- * Marco de las pantallas de bóveda (/setup, /unlock): siempre en oscuro. Negro, con el limbo de un planeta abajo
- * (un arco de luz muy fino) y nada más. `warp` es el momento de abrir: el halo del logotipo se enciende y todo sale.
+ * Marco de las pantallas de acceso (/login, /account/password): siempre en oscuro. Negro, con el limbo de un planeta
+ * abajo (un arco de luz muy fino) y nada más. `warp` es el momento de entrar: el halo del logotipo se enciende y todo sale.
  */
+const noop = () => () => {};
+
 export function VaultFrame({ children, warp = false, leaving = false }: { children: React.ReactNode; warp?: boolean; leaving?: boolean }) {
-  const profile = useVault((s) => s.status?.profile);
+  const [profile, setProfile] = useState<"test" | "mainnet" | null>(null);
+  const host = useSyncExternalStore(noop, () => location.host, () => "");
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
+    publicProfile().then(setProfile);
   }, []);
   return (
     <main data-warp={warp} className="vault relative min-h-[var(--vh100)] overflow-hidden bg-black text-fg">
@@ -23,20 +27,22 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
         <div className="flex items-center gap-2.5 text-[12.5px] text-faint">
           <BrandMark size={22} />
           <span>
-            <span className="font-semibold text-fg">{BRAND}</span> · terminal local · v0.3
+            <span className="font-semibold text-fg">{BRAND}</span> · acceso por invitación
           </span>
         </div>
         <div className="flex items-center gap-2">
-          {profile === "mainnet" ? (
+          {profile === null ? null : profile === "mainnet" ? (
             <span className="chip chip-sell">Perfil mainnet · fondos reales</span>
           ) : (
             <span className="chip chip-warn">
               <TriangleAlert className="size-3" aria-hidden /> Perfil de pruebas
             </span>
           )}
-          <span className="chip num">
-            <HardDrive className="size-3" aria-hidden /> 127.0.0.1
-          </span>
+          {host && (
+            <span className="chip num">
+              <Globe className="size-3" aria-hidden /> {host}
+            </span>
+          )}
         </div>
       </header>
 
@@ -46,9 +52,8 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
 
       <footer className="relative z-10 flex items-center justify-between px-8 pb-6 text-[12px] text-faint">
         <span className="flex items-center gap-2">
-          <ShieldCheck className="size-3.5 text-buy" aria-hidden /> Las claves nunca salen de este equipo
+          <ShieldCheck className="size-3.5 text-buy" aria-hidden /> Cada cuenta ve solo sus wallets. Las claves van cifradas en el servidor.
         </span>
-        <span className="num">~/.nebula/{profile ?? "…"}</span>
       </footer>
     </main>
   );

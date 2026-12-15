@@ -115,7 +115,7 @@ export function diagnostics(ctx: Ctx) {
     schemaVersion: db.pragma("user_version", { simple: true }),
     chain: ctx.chain.state(),
     // Ajustes sin secretos: las URL del RPC llevan {key} en lugar de la credencial
-    settings: { ...s, autoLockMin: ctx.vault.autoLockMin(), secretsSet: Object.fromEntries(SECRET_NAMES.map((n) => [n, !!db.prepare("SELECT 1 FROM setting_secret WHERE name = ?").get(n)])) },
+    settings: { ...s, secretsSet: Object.fromEntries(SECRET_NAMES.map((n) => [n, !!db.prepare("SELECT 1 FROM setting_secret WHERE name = ?").get(n)])) },
     counts: {
       wallets: count("SELECT kind || CASE archived WHEN 1 THEN ':archivada' ELSE '' END AS k, COUNT(*) AS n FROM wallet GROUP BY k"),
       launches: count("SELECT status AS k, COUNT(*) AS n FROM launch GROUP BY status"),
@@ -131,7 +131,7 @@ export function diagnostics(ctx: Ctx) {
   };
   const keep = new Set((db.prepare("SELECT signature FROM tx WHERE signature IS NOT NULL").all() as { signature: string }[]).map((r) => r.signature));
   for (const a of knownAddresses(db)) keep.add(a);
-  const text = redact(JSON.stringify(report, null, 2), [ctx.token], keep);
+  const text = redact(JSON.stringify(report, null, 2), [], keep);
   logActivity(db, "diagnostics.export", "Diagnóstico exportado (secretos redactados)");
   return text;
 }

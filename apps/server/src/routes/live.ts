@@ -11,9 +11,8 @@ const Mint = z.object({ mint: z.string().refine((v) => isValidAddress(v) || /^[\
 export const liveRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
 
     // REQ-LIVE-001: estado del token y trades nuevos desde el cursor (la interfaz sondea cada segundo)

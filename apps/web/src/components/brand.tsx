@@ -38,7 +38,7 @@ export function BrandMark({ size = 28, bare = false, className }: { size?: numbe
 /**
  * Logotipo: «Nox» con el anillo como «o». Se lee como texto normal (`aria-label`); el dibujo es decorativo.
  * El tamaño lo da el `font-size` del contenedor. `tag`: etiqueta pequeña al lado (p. ej. «local»). `halo`: la corona
- * detrás de la «o» (solo en las pantallas de bóveda).
+ * detrás de la «o» (solo en las pantallas de acceso).
  */
 export function BrandWordmark({ className = "", tag, halo = false }: { className?: string; tag?: string; halo?: boolean }) {
   const id = useId().replace(/:/g, "");

@@ -5,31 +5,62 @@ export type Profile = (typeof PROFILES)[number];
 
 export const API_PORT = 4318;
 export const WEB_PORT = 4317;
+/** Hosts y orígenes locales. En el servidor se añade el de `NOX_PUBLIC_ORIGIN` (p. ej. https://nox.ejemplo.com). */
 export const ALLOWED_HOSTS = [`127.0.0.1:${WEB_PORT}`, `localhost:${WEB_PORT}`, `127.0.0.1:${API_PORT}`, `localhost:${API_PORT}`];
 export const ALLOWED_ORIGINS = [`http://127.0.0.1:${WEB_PORT}`, `http://localhost:${WEB_PORT}`];
-export const SESSION_HEADER = "x-nebula-session";
-export const STEP_UP_HEADER = "x-nebula-stepup";
+
+/** Origen público del despliegue (Railway), o null en local. Solo esquema + host + puerto, sin ruta. */
+export function publicOrigin(raw = typeof process !== "undefined" ? process.env.NOX_PUBLIC_ORIGIN : undefined): URL | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.trim());
+    if ((u.protocol !== "https:" && u.protocol !== "http:") || u.pathname.replace(/\/$/, "") !== "" || u.search || u.hash) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+export const allowedHosts = (pub = publicOrigin()) => (pub ? [...ALLOWED_HOSTS, pub.host] : ALLOWED_HOSTS);
+export const allowedOrigins = (pub = publicOrigin()) => (pub ? [...ALLOWED_ORIGINS, pub.origin] : ALLOWED_ORIGINS);
+
+/** Cookie de sesión (HttpOnly). Sustituye al token en `<meta>` de la versión local. */
+export const SESSION_COOKIE = "nox_session";
 
 export const MIN_PASSWORD = 12;
 
-// ── Bóveda ─────────────────────────────────────────
-export const VaultStatus = z.object({
-  profile: z.enum(PROFILES),
-  initialized: z.boolean(),
-  unlocked: z.boolean(),
-  autoLockMin: z.number(),
-  lockInSec: z.number().nullable(),
-  retryInSec: z.number(),
-  paused: z.array(z.object({ id: z.string(), kind: z.string(), label: z.string() })),
-});
-export type VaultStatus = z.infer<typeof VaultStatus>;
+// ── Cuentas y sesión ───────────────────────────────
+export const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
+export const Username = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(USERNAME_RE, "Usuario: 3 a 32 caracteres, minúsculas, dígitos, punto, guion o guion bajo");
+export const UserRole = z.enum(["admin", "user"]);
+export type UserRole = z.infer<typeof UserRole>;
 
-export const SetupBody = z.object({ password: z.string().min(MIN_PASSWORD).max(256), ack: z.literal(true) });
-export const PasswordBody = z.object({ password: z.string().min(1).max(256) });
-export const StepUpActions = ["export-keys", "withdraw", "delete-wallet", "change-password", "restore"] as const;
-export type StepUpAction = (typeof StepUpActions)[number];
-export const ConfirmBody = z.object({ password: z.string().min(1).max(256), action: z.enum(StepUpActions) });
-export const ChangePasswordBody = z.object({ newPassword: z.string().min(MIN_PASSWORD).max(256) });
+export const SessionUser = z.object({
+  id: z.string(),
+  username: z.string(),
+  role: UserRole,
+  mustChangePassword: z.boolean(),
+  /** El admin restableció la contraseña: se avisa al usuario una vez, al entrar. */
+  passwordResetByAdmin: z.boolean(),
+});
+export type SessionUser = z.infer<typeof SessionUser>;
+
+export const PausedItem = z.object({ id: z.string(), kind: z.string(), label: z.string() });
+export type PausedItem = z.infer<typeof PausedItem>;
+
+export const SessionStatus = z.object({
+  profile: z.enum(PROFILES),
+  user: SessionUser,
+  /** Lo que quedó en pausa al reiniciar el servidor; cada cosa se reanuda solo si el usuario lo confirma. */
+  paused: z.array(PausedItem),
+});
+export type SessionStatus = z.infer<typeof SessionStatus>;
+
+export const LoginBody = z.object({ username: z.string().trim().toLowerCase().min(1).max(64), password: z.string().min(1).max(256) });
+export const ChangeOwnPasswordBody = z.object({ currentPassword: z.string().min(1).max(256), newPassword: z.string().min(MIN_PASSWORD).max(256) });
 
 // ── Wallets ───────────────────────────────────────
 export const ROLE_RE = /^[a-z0-9_]{1,32}$/;
@@ -107,7 +138,6 @@ export const SettingsDto = z.object({
    * compra falla en la cadena y se paga su fee. Apagado: nada sale antes de la confirmación.
    */
   snipeEarly: z.boolean(),
-  autoLockMin: z.number().int().min(0).max(240),
   keyboardLayout: z.enum(["qwerty", "azerty", "qwertz"]),
   theme: z.enum(["dark", "light"]),
   /** Pasarela pública con la que se forman las URI de metadatos (Pinata solo sube). */

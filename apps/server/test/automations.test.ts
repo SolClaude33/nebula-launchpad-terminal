@@ -1,9 +1,9 @@
 // Bloque 6 · automatizaciones (REQ-AUTO-001…010, E2E-02, E2E-13, E2E-14) contra el mock y
 // (NEBULA_CHAIN_TESTS=1) Surfpool. El reloj del motor es controlable: los intervalos se «adelantan».
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { AutomationConfig, automationIssues, dcaPlan, DcaConfig, ladderTargets, LimitConfig, trailingStopUsd } from "@nebula/shared";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -60,8 +60,8 @@ describe("plan y validación (sin cadena)", () => {
 });
 
 describe.each(backends)("Automatizaciones · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   const dataDir = tmpDir();
   type W = { id: string; address: string; label: string };
   let dev: W, whale: W, poor: W;
@@ -69,10 +69,10 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
   let mint = "";
   let now = Date.now();
   const clock = () => now;
-  const open = async () => ({ app, ctx } = await buildApp({ profile: "test", dataDir, token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc", clock }));
+  const open = async () => ({ app, ctx } = await buildTestApp({ profile: "test", dataDir, logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc", clock }));
 
   const call = async (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const make = async (prefix: string, count = 1, role?: string) => (await call("POST", "/api/wallets", { count, labelPrefix: prefix, ...(role ? { role } : {}) })).json.wallets.filter((w: W) => w.label.startsWith(prefix)) as W[];
@@ -121,7 +121,6 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
 
   beforeAll(async () => {
     await open();
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     [dev] = await make("Dev", 1, "dev");
     holders = await make("Holder", 3, "holder");
     [whale] = await make("Ballena");
@@ -380,7 +379,7 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
     let v = await until(t.id, (x) => x.status !== "RUNNING");
     expect(v.status).toBe("PAUSED");
     expect(v.state.lastError).toMatch(/RPC caído/);
-    expect((await call("GET", "/api/vault/status")).json.paused).toContainEqual(expect.objectContaining({ id: t.id, kind: "automatización" }));
+    expect((await call("GET", "/api/auth/me")).json.paused).toContainEqual(expect.objectContaining({ id: t.id, kind: "automatización" }));
     // la orden hija no se reanuda por su cuenta
     expect((await call("POST", `/api/trade/${v.state.inFlight}/resume`)).status).toBe(409);
     await call("POST", `/api/automations/${t.id}/resume`);
@@ -389,7 +388,7 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
     const r = await runs(t.id);
     expect(r).toHaveLength(1);
     expect(r[0].items[0]).toMatchObject({ status: "OK", retries: 1 });
-    expect((await call("GET", "/api/vault/status")).json.paused.some((p: { id: string }) => p.id === t.id)).toBe(false);
+    expect((await call("GET", "/api/auth/me")).json.paused.some((p: { id: string }) => p.id === t.id)).toBe(false);
   });
 
   it.runIf(backend === "mock")("un error del RPC antes de enviar se reintenta (cuenta como error); con N=1 falla y cierra la orden a medias", async () => {
@@ -439,11 +438,11 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
   it("E2E-02 · al bloquear, el DCA en marcha queda PAUSED y solo se reanuda tras confirmarlo", async () => {
     const t = await task({ type: "dca", side: "buy", walletIds: [holders[2].id], amount: { kind: "fixed", each: "1000000" }, intervalSec: 60, end: { kind: "duration", durationSec: 3600 } });
     await until(t.id, (x) => x.progress.executions === 1);
-    await call("POST", "/api/vault/lock");
+    await ctx.vault.lock("manual");
     expect((await call("GET", `/api/automations/${t.id}`)).status).toBe(423);
     expect(ctx.db().prepare("SELECT status FROM task WHERE id = ?").get(t.id)).toEqual({ status: "PAUSED" });
-    await call("POST", "/api/vault/unlock", { password: PW });
-    const st = (await call("GET", "/api/vault/status")).json;
+    await ctx.vault.reopen();
+    const st = (await call("GET", "/api/auth/me")).json;
     expect(st.paused).toContainEqual(expect.objectContaining({ id: t.id, kind: "automatización" }));
     now += 5 * 60_000;
     await settle(t.id);
@@ -458,8 +457,8 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
     await until(t.id, (x) => x.progress.executions === 1);
     await app.close();
     await open();
-    await call("POST", "/api/vault/unlock", { password: PW });
-    expect((await call("GET", "/api/vault/status")).json.paused).toContainEqual(expect.objectContaining({ id: t.id, kind: "automatización" }));
+    await ctx.vault.reopen();
+    expect((await call("GET", "/api/auth/me")).json.paused).toContainEqual(expect.objectContaining({ id: t.id, kind: "automatización" }));
     now += 10 * 60_000;
     await settle(t.id);
     expect(await view(t.id)).toMatchObject({ status: "PAUSED", progress: { executions: 1 } });

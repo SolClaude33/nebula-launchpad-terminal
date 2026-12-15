@@ -4,43 +4,37 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2, PauseCircle, Play, ServerCrash } from "lucide-react";
 import { api } from "@/lib/api";
-import { useVault } from "@/lib/vault";
+import { useSession } from "@/lib/session";
 import { useBalancesPolling } from "@/lib/chain";
-import type { VaultStatus } from "@nebula/shared";
+import type { SessionStatus } from "@nebula/shared";
 
-/** Protege el shell: sin bóveda → /setup; bloqueada → /unlock. Sondea el estado cada 5 s. */
-export function VaultGate({ children }: { children: React.ReactNode }) {
+/**
+ * Protege el shell: sin sesión → /login; con la contraseña temporal → /account/password. Relee la sesión cada 15 s, así
+ * una sesión cerrada por el administrador (o caducada) sale de la app sin esperar a la siguiente acción.
+ */
+export function SessionGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const status = useVault((s) => s.status);
-  const error = useVault((s) => s.error);
-  const refresh = useVault((s) => s.refresh);
-  const heartbeat = useVault((s) => s.heartbeat);
+  const status = useSession((s) => s.status);
+  const error = useSession((s) => s.error);
+  const refresh = useSession((s) => s.refresh);
 
   useEffect(() => {
     refresh();
-    const id = setInterval(refresh, 5000);
+    const id = setInterval(refresh, 15_000);
     return () => clearInterval(id);
   }, [refresh]);
 
   useEffect(() => {
-    if (!status) return;
-    if (!status.initialized) router.replace("/setup");
-    else if (!status.unlocked) router.replace(`/unlock?next=${encodeURIComponent(pathname + window.location.search)}`);
+    if (status?.user.mustChangePassword) router.replace(`/account/password?next=${encodeURIComponent(pathname + window.location.search)}`);
   }, [status, router, pathname]);
 
-  useEffect(() => {
-    const evs = ["pointerdown", "keydown", "wheel"] as const;
-    evs.forEach((e) => window.addEventListener(e, heartbeat, { passive: true }));
-    return () => evs.forEach((e) => window.removeEventListener(e, heartbeat));
-  }, [heartbeat]);
-
-  if (error && !status) return <ApiDown message={error.message} />;
-  if (!status?.unlocked) return <div className="skeleton m-6 h-[60vh]" aria-busy="true" aria-label="Comprobando la bóveda" />;
-  return <Unlocked status={status}>{children}</Unlocked>;
+  if (error && !status && error.code !== "BAD_SESSION") return <ApiDown message={error.message} />;
+  if (!status || status.user.mustChangePassword) return <div className="skeleton m-6 h-[60vh]" aria-busy="true" aria-label="Comprobando la sesión" />;
+  return <SignedIn status={status}>{children}</SignedIn>;
 }
 
-function Unlocked({ status, children }: { status: VaultStatus; children: React.ReactNode }) {
+function SignedIn({ status, children }: { status: SessionStatus; children: React.ReactNode }) {
   useBalancesPolling();
   return (
     <>
@@ -54,21 +48,19 @@ function ApiDown({ message }: { message: string }) {
   return (
     <div className="mx-auto mt-24 max-w-md text-center">
       <ServerCrash className="mx-auto size-8 text-warn" aria-hidden />
-      <h2 className="font-display mt-4 text-[28px]">API local sin respuesta</h2>
+      <h2 className="font-display mt-4 text-[28px]">El servidor no responde</h2>
       <p className="mt-2 text-[13.5px] text-muted">{message}</p>
-      <p className="mt-4 text-[12.5px] text-faint">
-        Arranca todo con <span className="num text-muted">pnpm dev</span> en la raíz del proyecto.
-      </p>
+      <p className="mt-4 text-[12.5px] text-faint">Se vuelve a intentar cada 15 s.</p>
     </div>
   );
 }
 
-/** REQ-VAULT-003 / REQ-AUTO-008: al desbloquear, se lista lo que se pausó y cada cosa se reanuda solo si la confirmas. */
-function PausedDialog({ status }: { status: VaultStatus }) {
-  const set = useVault((s) => s.set);
+/** REQ-VAULT-003 / REQ-AUTO-008: tras un reinicio del servidor se lista lo que se pausó y cada cosa se reanuda solo si la confirmas. */
+function PausedDialog({ status }: { status: SessionStatus }) {
+  const set = useSession((s) => s.set);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const ack = async (ids?: string[]) => set(await api<VaultStatus>("/vault/paused/ack", { method: "POST", body: ids ? { ids } : {} }));
+  const ack = async (ids?: string[]) => set(await api<SessionStatus>("/auth/paused/ack", { method: "POST", body: ids ? { ids } : {} }));
   const resume = async (id: string) => {
     setBusy(id);
     setError("");
@@ -88,7 +80,7 @@ function PausedDialog({ status }: { status: VaultStatus }) {
         <h3 id="paused-title" className="flex items-center gap-2 text-[16px] font-semibold">
           <PauseCircle className="size-5 text-warn" aria-hidden /> Esto quedó en pausa
         </h3>
-        <p className="mt-1 text-[13px] text-muted">Se pausó al bloquear la bóveda o al reiniciar. Nada que mueva fondos se reanuda sin tu confirmación; al reanudar no se repite lo que ya se envió.</p>
+        <p className="mt-1 text-[13px] text-muted">Se pausó al reiniciar el servidor. Nada que mueva fondos se reanuda sin tu confirmación; al reanudar no se repite lo que ya se envió.</p>
         <ul className="mt-4 space-y-1.5">
           {status.paused.map((p) => (
             <li key={p.id} className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-line bg-surface-2/50 px-3 py-2 text-[13px]">

@@ -38,12 +38,6 @@ export class Backups {
       .sort((a, b) => b.at - a.at);
   }
 
-  /** Ruta de una copia por su nombre exacto (nunca una ruta arbitraria). */
-  pathOf(name: string) {
-    if (!NAME.test(name) || !this.list().some((b) => b.name === name)) throw Object.assign(new Error("Copia no encontrada"), { statusCode: 404 });
-    return join(this.dir, name);
-  }
-
   /** Hace la copia si la última tiene más de 24 h (o si se fuerza) y deja solo las 7 más recientes. */
   run(force = false): Promise<BackupFile | null> {
     this.running ??= this.doRun(force).finally(() => (this.running = null));
@@ -64,20 +58,6 @@ export class Backups {
     logActivity(this.db(), "vault.backup.auto", `Copia automática ${name} (${made ? Math.round(made.bytes / 1024) : 0} KB); se conservan las últimas ${KEEP}`);
     this.log(`Copia automática ${name}`);
     return made;
-  }
-
-  /**
-   * REVIEW-F1 P1-5: tras cambiar la contraseña maestra, las copias de la carpeta de datos (automáticas y
-   * `pre-restore-*`) siguen abriéndose con la ANTERIOR, que quizá se filtró. Se borran y se hace al momento
-   * una copia nueva, que ya solo abre la contraseña nueva. Las copias exportadas fuera no se pueden tocar.
-   */
-  async purgeAfterPasswordChange() {
-    mkdirSync(this.dir, { recursive: true });
-    const old = readdirSync(this.dir).filter((f) => NAME.test(f) || /^pre-restore-\d+\.sqlite$/.test(f));
-    for (const f of old) rmSync(join(this.dir, f), { force: true });
-    const made = await this.doRun(true);
-    logActivity(this.db(), "vault.backup.purge", `Contraseña cambiada: ${old.length} copias locales con la contraseña anterior borradas y copia nueva ${made?.name ?? ""}`);
-    return { removed: old.length, made };
   }
 
   /** Comprueba al arrancar y cada hora (el proceso puede pasar días abierto). */

@@ -5,8 +5,6 @@ import { makeApp, PW } from "./helpers";
 describe("REQ-LAUNCH-018 / REQ-AUTO-009 · presets", () => {
   it("guarda, lista, renombra y borra; nunca guarda la identidad del token, la confirmación de comisiones ni el mint", async () => {
     const { call, app } = await makeApp();
-    expect((await call("GET", "/api/presets?kind=launch")).status).toBe(423); // bóveda sin abrir
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const draft = { draftId: "d-123456789", name: "Mi token", symbol: "MIO", description: "x", image: { url: "data:..." }, links: { x: "https://x.com/a" }, feeAck: true, feeMode: "creator", launchMode: "pro", devBuy: "0,5", plan: ["w1", "w2"], delaysMs: { w2: "500" } };
     const p = await call("PUT", "/api/presets/preset-001", { kind: "launch", name: "Pro 2 SNIPE", data: draft });
     expect(p.status, JSON.stringify(p.json)).toBe(200);

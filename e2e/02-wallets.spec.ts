@@ -3,13 +3,13 @@ import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./harness";
-import { api, json, PW, unlockUi } from "./helpers";
+import { api, json, loginUi } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
 test("E2E-03 · crear 10 wallets en una carpeta, rol Holder, filtrar y copiar direcciones", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
-  await unlockUi(page, "/wallets");
+  await loginUi(page, "/wallets");
   // carpeta nueva
   await page.getByRole("button", { name: "Nueva carpeta" }).click();
   await page.getByLabel("Nombre de la carpeta").fill("Lote E2E");
@@ -47,20 +47,13 @@ test("E2E-03 · crear 10 wallets en una carpeta, rol Holder, filtrar y copiar di
   expect(new Set(lines)).toEqual(new Set(lote.map((w) => w.address)));
 });
 
-test("E2E-17 · exportar una clave pide la contraseña, queda en la actividad y no aparece en ningún log", async ({ page }) => {
-  await unlockUi(page, "/wallets");
+test("E2E-17 · exportar una clave (sin volver a pedir la contraseña) queda en la actividad y no aparece en ningún log", async ({ page }) => {
+  await loginUi(page, "/wallets");
   await page.getByLabel("Filtrar por rol").selectOption("holder");
   // seleccionar la primera wallet de la tabla
   await page.getByRole("row").first().getByRole("checkbox").check();
   await page.getByRole("button", { name: "Exportar" }).click();
-  const step = page.getByRole("dialog");
-  await step.locator("#stepup-pw").fill("no-es-la-contraseña");
-  await step.getByRole("button", { name: "Confirmar" }).click();
-  await expect(step.getByText("Contraseña incorrecta.")).toBeVisible();
-  await page.waitForTimeout(2_300); // retardo creciente tras el fallo
-  await step.locator("#stepup-pw").fill(PW);
-  await step.getByRole("button", { name: "Confirmar" }).click();
-  // la clave se muestra con temporizador
+  // la clave se muestra tapada y con temporizador
   const reveal = page.getByRole("dialog");
   await reveal.getByRole("button", { name: "Mostrar claves" }).click();
   const key = (await reveal.locator("code").first().textContent())?.trim() ?? "";

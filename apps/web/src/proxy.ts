@@ -1,8 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-// NFR-SEC-003 en el lado de Next: el HTML lleva el token de sesión, así que una página con
-// DNS rebinding (Host ajeno que resuelve a 127.0.0.1) no debe recibir nada.
-const ALLOWED = new Set(["127.0.0.1:4317", "localhost:4317"]);
+import { publicOrigin, SESSION_COOKIE } from "@nebula/shared";
+
+// NFR-SEC-003 en el lado de Next: solo el Host local o el del origen público (NOX_PUBLIC_ORIGIN, en Railway);
+// una página con DNS rebinding (Host ajeno que resuelve a esta máquina) no recibe nada.
+const PUBLIC = publicOrigin();
+const ALLOWED = new Set(["127.0.0.1:4317", "localhost:4317", ...(PUBLIC ? [PUBLIC.host] : [])]);
+
+const AUTH_PAGES = ["/login", "/account/password"];
 
 /**
  * NFR-SEC-005: CSP estricta con nonce por petición y sin scripts de terceros.
@@ -34,7 +39,15 @@ function csp(nonce: string, host: string) {
 export function proxy(request: NextRequest) {
   const host = request.headers.get("host") ?? "";
   if (!ALLOWED.has(host)) return new NextResponse("Host no permitido", { status: 403 });
-  if (request.nextUrl.pathname.startsWith("/api/")) return NextResponse.next();
+  const path = request.nextUrl.pathname;
+  if (path.startsWith("/api/")) return NextResponse.next();
+  // Sin cookie de sesión, directo al login (sin pintar el armazón). La sesión de verdad la valida la API.
+  if (!request.cookies.has(SESSION_COOKIE) && !AUTH_PAGES.some((p) => path === p || path.startsWith(`${p}/`)) && !path.startsWith("/_next/") && path !== "/icon.svg") {
+    const url = request.nextUrl.clone();
+    url.pathname = "/login";
+    url.search = path === "/" ? "" : `?next=${encodeURIComponent(path + request.nextUrl.search)}`;
+    return NextResponse.redirect(url);
+  }
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const policy = csp(nonce, host);

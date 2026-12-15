@@ -1,8 +1,8 @@
 // Movimientos de fondos (REQ-WAL-008, REQ-FUND-002/003, REQ-COST-001/002) contra mock y, con
 // NEBULA_CHAIN_TESTS=1, contra Surfpool. Las mismas aserciones exactas en los dos backends.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomBytes } from "node:crypto";
-import { buildApp } from "../src/app";
 import { b58encode } from "../src/base58";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -10,16 +10,15 @@ const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_
 const SOL = 1_000_000_000n;
 
 describe.each(backends)("Movimientos de fondos · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let funder: { id: string; address: string };
   let ws: { id: string; address: string }[] = [];
 
   const call = async (method: "GET" | "POST" | "DELETE", url: string, body?: unknown, extra: Record<string, string> = {}) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...extra }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...extra }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
-  const stepUp = async (action: string) => (await call("POST", "/api/vault/confirm", { password: PW, action })).json.token as string;
   const bal = async (a: string) => (ctx.chain.get().reader.balances([a]).then((m) => m.get(a)!)) as Promise<bigint>;
   const done = async (id: string) => {
     for (let i = 0; i < 600; i++) {
@@ -31,8 +30,7 @@ describe.each(backends)("Movimientos de fondos · %s", (backend) => {
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     funder = (await call("POST", "/api/wallets", { count: 1, kind: "funder" })).json.wallets.find((w: { kind: string }) => w.kind === "funder");
     ws = (await call("POST", "/api/wallets", { count: 10, role: "holder" })).json.wallets.filter((w: { kind: string }) => w.kind === "wallet");
     expect((await call("POST", "/api/dev/airdrop", { walletIds: [funder.id], sol: 20 })).json.ok).toBe(1);
@@ -96,18 +94,17 @@ describe.each(backends)("Movimientos de fondos · %s", (backend) => {
     await call("POST", `/api/operations/${pv.id}/execute`, {});
     expect((await done(pv.id)).status).toBe("COMPLETED");
     for (const w of ws) expect(await bal(w.address)).toBe(0n);
-    const del = await call("DELETE", "/api/wallets", { ids: ws.slice(5).map((w) => w.id) }, { "x-nebula-stepup": await stepUp("delete-wallet") });
+    const del = await call("DELETE", "/api/wallets", { ids: ws.slice(5).map((w) => w.id) });
     expect(del.status).toBe(200);
   });
 
-  it("E2E-19 · retiro a una dirección nueva: lo decide el servidor, avisa y exige reconfirmar", async () => {
+  it("E2E-19 · retiro a una dirección nueva: lo decide el servidor y avisa (sin reconfirmar: multiusuario)", async () => {
     const ext = b58encode(randomBytes(32));
     const pv = (await call("POST", "/api/operations/preview", { kind: "transfer", fromId: funder.id, to: ext, lamports: (SOL / 100n).toString() })).json;
     expect(pv.kind).toBe("withdraw");
     expect(pv.external.newAddress).toBe(true);
     expect(pv.warnings.join(" ")).toMatch(/Dirección nueva/);
-    expect((await call("POST", `/api/operations/${pv.id}/execute`, {})).status).toBe(403);
-    expect((await call("POST", `/api/operations/${pv.id}/execute`, {}, { "x-nebula-stepup": await stepUp("withdraw") })).status).toBe(200);
+    expect((await call("POST", `/api/operations/${pv.id}/execute`, {})).status).toBe(200);
     expect((await done(pv.id)).status).toBe("COMPLETED");
     expect(await bal(ext)).toBe(SOL / 100n);
     const again = (await call("POST", "/api/operations/preview", { kind: "transfer", fromId: funder.id, to: ext, lamports: "1000000" })).json;
@@ -151,8 +148,8 @@ describe.each(backends)("Movimientos de fondos · %s", (backend) => {
     const sentBefore = okCount();
     expect(sentBefore).toBeGreaterThan(0);
     expect(sentBefore).toBeLessThan(60);
-    await call("POST", "/api/vault/unlock", { password: PW });
-    expect((await call("GET", "/api/vault/status")).json.paused.some((p: { id: string }) => p.id === pv.id)).toBe(true);
+    await ctx.vault.reopen();
+    expect((await call("GET", "/api/auth/me")).json.paused.some((p: { id: string }) => p.id === pv.id)).toBe(true);
     await call("POST", `/api/operations/${pv.id}/resume`, {});
     expect((await done(pv.id)).status).toBe("COMPLETED");
     ledger.sendDelayMs = 0;

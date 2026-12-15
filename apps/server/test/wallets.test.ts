@@ -11,7 +11,6 @@ afterEach(async () => {
 const ready = async () => {
   const a = await makeApp();
   apps.push(a);
-  await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
   return a;
 };
 type W = { id: string; label: string; role: string | null; folderIds: string[]; kind: string; isDefaultFunder: boolean };
@@ -62,15 +61,15 @@ describe("REQ-WAL-002 · importación", () => {
 
 describe("REQ-FUND-001/004 · funders", () => {
   it("siempre hay un predeterminado y no se puede borrar ni archivar", async () => {
-    const { call, stepUp } = await ready();
+    const { call } = await ready();
     const f: W[] = (await call("POST", "/api/wallets", { count: 2, kind: "funder" })).json.wallets.filter((w: W) => w.kind === "funder");
     const def = f.find((w) => w.isDefaultFunder)!;
     expect(f.filter((w) => w.isDefaultFunder)).toHaveLength(1);
     expect((await call("PATCH", "/api/wallets", { ids: [def.id], archived: true })).status).toBe(409);
-    expect((await call("DELETE", "/api/wallets", { ids: [def.id] }, { "x-nebula-stepup": await stepUp("delete-wallet") })).status).toBe(409);
+    expect((await call("DELETE", "/api/wallets", { ids: [def.id] })).status).toBe(409);
     const other = f.find((w) => !w.isDefaultFunder)!;
     await call("POST", "/api/funders/default", { id: other.id });
-    expect((await call("DELETE", "/api/wallets", { ids: [def.id] }, { "x-nebula-stepup": await stepUp("delete-wallet") })).status).toBe(200);
+    expect((await call("DELETE", "/api/wallets", { ids: [def.id] })).status).toBe(200);
   });
 });
 

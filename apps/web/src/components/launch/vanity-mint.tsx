@@ -148,7 +148,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
           <button type="submit" disabled={busy || secret.length < 32} className="btn flex h-9 items-center gap-1.5 px-3 text-[12.5px]">
             <KeyRound className="size-3.5" aria-hidden /> Importar
           </button>
-          <p className="w-full text-[12px] text-faint">Va directa a la bóveda cifrada. Se rechaza si el mint ya existe en la cadena o es una wallet tuya.</p>
+          <p className="w-full text-[12px] text-faint">Se guarda cifrada en el servidor. Se rechaza si el mint ya existe en la cadena o es una wallet tuya.</p>
         </form>
       )}
     </fieldset>

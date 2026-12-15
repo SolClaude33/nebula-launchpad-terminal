@@ -3,7 +3,7 @@
 // (sin esperar al servidor), una comprobación que falla devuelve a Revisar y la venta programada de la dev se ejecuta
 import { expect, test, type Page } from "@playwright/test";
 import { restartApi } from "./harness";
-import { json, makeWallets, PNG, shared, unlockApi, unlockUi } from "./helpers";
+import { json, makeWallets, PNG, shared, loginApi, loginUi } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -14,7 +14,7 @@ async function step(page: Page, name: string) {
 }
 
 test.beforeAll(async () => {
-  const a = await unlockApi();
+  const a = await loginApi();
   const [dev] = await makeWallets(a, "DevL", 1, { role: "dev" });
   await json(a, "POST", "/dev/airdrop", { walletIds: [dev.id], sol: 5 });
   await json(a, "POST", "/launches/alt", { payerWalletId: dev.id });
@@ -22,7 +22,7 @@ test.beforeAll(async () => {
 });
 
 test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el motivo; volver a subir lo habilita", async ({ page }) => {
-  await unlockUi(page, "/launch/new?new=1");
+  await loginUi(page, "/launch/new?new=1");
   await step(page, "Metadatos"); // el asistente abre en «Cadena»
   await page.locator("#name").fill("Ipfs Roto");
   await page.locator("#symbol").fill("IPFS");
@@ -44,7 +44,7 @@ test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el
 });
 
 test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar desde Borradores sin perder nada", async ({ page }) => {
-  await unlockUi(page, "/launch/new?new=1");
+  await loginUi(page, "/launch/new?new=1");
   await step(page, "Metadatos");
   await page.locator("#name").fill("Medio Hecho");
   await page.locator("#symbol").fill("HALF");
@@ -55,8 +55,8 @@ test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar d
   await page.waitForURL(/\/launches\/drafts/);
   await expect(page.getByText("Medio Hecho")).toBeVisible();
 
-  await restartApi(); // cerrar y abrir la app: la bóveda vuelve a estar bloqueada
-  await unlockUi(page, "/launches/drafts");
+  await restartApi(); // reiniciar el servidor: la sesión sigue valiendo
+  await loginUi(page, "/launches/drafts");
   const card = page.getByRole("listitem").filter({ hasText: "Medio Hecho" });
   await card.getByRole("button", { name: "Continuar" }).click();
   await page.waitForURL(/\/launch\/new\?draft=/);
@@ -67,10 +67,10 @@ test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar d
   await expect(page.locator("#x")).toHaveValue("https://x.com/medio_hecho");
 });
 
-test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y se lanza; otro se cancela", async ({ page }) => {
+test("E2E-09 · programado a su hora: se reinicia el servidor y se lanza solo; otro se cancela", async ({ page }) => {
   test.setTimeout(420_000);
   const dev = shared.get().devL;
-  await unlockUi(page, "/launch/new?new=1");
+  await loginUi(page, "/launch/new?new=1");
   // la confirmación de comisiones (irreversible) está en el primer paso, «Cadena»
   await page.locator("#feeAck input[type=checkbox]").check();
   await step(page, "Metadatos");
@@ -94,7 +94,7 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   await expect(page.getByText("Programado", { exact: true })).toBeVisible({ timeout: 90_000 });
 
   // un segundo programado, por la API, que se cancela desde Lanzamientos > asistente
-  const a = await unlockApi();
+  const a = await loginApi();
   const imageCid = (await json(a, "POST", "/launches/media", { fileB64: PNG, contentType: "image/png" })).cid;
   const other = `e2e-cancel-${Date.now()}`;
   await json(a, "PUT", `/drafts/${other}`, { draftId: other, name: "Cancelado", symbol: "NOPE" });
@@ -102,7 +102,7 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   await json(a, "POST", `/launches/${other}/schedule`, { at: Date.now() + 10 * 60_000 });
 
   await restartApi(); // reinicio antes de la hora
-  await unlockUi(page, "/launches");
+  await loginUi(page, "/launches");
   await expect(page.getByRole("listitem").filter({ hasText: "$CLOCK" }).getByText("Programado", { exact: true })).toBeVisible();
   // cancelar el otro desde su borrador en el asistente
   await page.goto(`/launch/new?draft=${other}`);
@@ -113,14 +113,14 @@ test("E2E-09 · programado a su hora: se cierra y abre la app, se desbloquea y s
   await page.goto("/launches");
   await expect(page.getByRole("listitem").filter({ hasText: "$CLOCK" }).getByText("Lanzado", { exact: true })).toBeVisible({ timeout: Math.max(60_000, at.getTime() - Date.now() + 120_000) });
   await expect(page.getByRole("listitem").filter({ hasText: "$NOPE" })).toHaveCount(0);
-  const drafts = (await json(await unlockApi(), "GET", "/drafts")).items.map((d: { id: string }) => d.id);
+  const drafts = (await json(await loginApi(), "GET", "/drafts")).items.map((d: { id: string }) => d.id);
   expect(drafts).toContain(other);
 });
 
 test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la comprobación encuentra algo no se envía nada y se vuelve a Revisar; la venta programada de la dev sale sola", async ({ page }) => {
   test.setTimeout(300_000);
   const dev = shared.get().devL;
-  const a = await unlockApi();
+  const a = await loginApi();
   const cid = (await json(a, "POST", "/launches/media", { fileB64: PNG, contentType: "image/png" })).cid;
   const id = `e2e-jump-${Date.now()}`;
   // un borrador completo (Manual: solo la dev, que además vende sola el 50 % a los 3 s)
@@ -155,7 +155,7 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
     guardSec: "30",
     guardWhitelist: "",
   });
-  await unlockUi(page, `/launch/new?draft=${id}&step=6`);
+  await loginUi(page, `/launch/new?draft=${id}&step=6`);
   // abre directamente en «Revisar» (?step=6), con la venta de la dev a la vista
   await expect(page.getByRole("heading", { name: "Salto Al Live" })).toBeVisible();
   await expect(page.getByText(/vende el 50 % en T\+3 s/).first()).toBeVisible();

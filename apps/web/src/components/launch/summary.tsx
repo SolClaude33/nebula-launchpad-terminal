@@ -436,7 +436,7 @@ function ScheduleForm({ disabled }: { disabled: boolean }) {
         Lanzar a esta hora (local)
       </label>
       <input id="launch-at" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className="field num h-9 text-[12.5px]" aria-invalid={tooSoon} />
-      <p className="mt-1.5 text-[11px] text-faint">Se comprueba ahora y otra vez a su hora. Se lanza aunque reinicies la app, si la bóveda está abierta; si está bloqueada, queda en pausa hasta que confirmes. Cancelable hasta 10 s antes.</p>
+      <p className="mt-1.5 text-[11px] text-faint">Se comprueba ahora y otra vez a su hora. Se lanza aunque se reinicie el servidor. Cancelable hasta 10 s antes.</p>
       <div className="mt-2.5 flex gap-2">
         <button onClick={() => setOpen(false)} className="btn h-8 flex-1 text-[12px]">
           Cancelar

@@ -1,9 +1,9 @@
 // REQ-WAL-010 · recuperar rent contra mock y (NEBULA_CHAIN_TESTS=1) Surfpool: una wallet que acaba de vender
 // el 100 % se queda con su cuenta de token vacía; cerrarla manda el rent al destino (que paga la fee).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { ComputeBudgetProgram, Keypair, PublicKey, TransactionMessage, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
-import { buildApp } from "../src/app";
 import { CLOSE_CHUNK } from "../src/reclaim";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -13,14 +13,14 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe.each(backends)("Recuperar rent · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string };
   let dev: W, seller: W, busy: W, funder: W;
   let mint = "";
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const sol = async (a: string) => (await ctx.chain.get().reader.balances([a])).get(a)!;
@@ -36,8 +36,7 @@ describe.each(backends)("Recuperar rent · %s", (backend) => {
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     const mk = async (body: Record<string, unknown>, prefix: string) => ((await call("POST", "/api/wallets", { count: 1, labelPrefix: prefix, ...body })).json.wallets as (W & { kind: string })[]).find((w) => w.label.startsWith(prefix))!;
     dev = await mk({ role: "dev" }, "Dev");
     seller = await mk({}, "Vende");

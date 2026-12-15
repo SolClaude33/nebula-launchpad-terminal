@@ -4,6 +4,7 @@
 // - Recorrido (mock y, con NEBULA_CHAIN_TESTS=1, Surfpool): la propina se ve en la vista previa y en el dry-run,
 //   queda en la tabla tx y el P&L la resta aparte sin confundirla con rent.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomBytes, randomUUID } from "node:crypto";
 import { AddressLookupTableAccount, Keypair, PublicKey, SystemProgram, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
 import { RPC_PRESETS } from "@nebula/shared";
@@ -13,7 +14,6 @@ import { JITO_OFF, JITO_TIP_ACCOUNTS, MAX_TX_BYTES, tipAccountFor, tipFor, type 
 import type { RpcPool } from "../src/chain/rpc";
 import type { PreparedTx } from "../src/chain/types";
 import { b58encode } from "../src/base58";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, makeApp, tmpDir } from "./helpers";
 
 const TIP = 1_000_000n; // 0,001 SOL
@@ -75,7 +75,6 @@ describe("Preset Helius Developer (F2 · bloque 5)", () => {
     expect(RPC_PRESETS.heliusDeveloper).toMatchObject({ rpcMaxRps: 40, rpcSendPerSec: 5 });
     expect(RPC_PRESETS.heliusFree).toMatchObject({ rpcMaxRps: 8, rpcSendPerSec: 1 });
     const { app, call } = await makeApp();
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const p = RPC_PRESETS.heliusDeveloper;
     const r = await call("PUT", "/api/settings", { rpcMaxRps: p.rpcMaxRps, rpcSendPerSec: p.rpcSendPerSec });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
@@ -220,7 +219,6 @@ describe("Jito · sender al límite con una firma", () => {
 describe("Ajustes de Jito", () => {
   it("activar Jito exige una propina ≥ 1.000 lamports y un Block Engine https; /chain/status la expone como simulada en pruebas", async () => {
     const { app, call } = await makeApp();
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const off = (await call("GET", "/api/settings")).json;
     expect(off).toMatchObject({ jitoEnabled: false, jitoTipSol: 0.001 });
     expect((await call("GET", "/api/chain/status")).json.jito).toEqual({ enabled: false, tipLamports: "0", bundleTipLamports: "0", simulated: true, bundle: "unavailable" });
@@ -239,8 +237,8 @@ const SOL = 1_000_000_000n;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe.each(backends)("Jito · recorrido completo · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string };
   let dev: W;
   let holder: W;
@@ -249,7 +247,7 @@ describe.each(backends)("Jito · recorrido completo · %s", (backend) => {
   let launch: { draftId: string; preflight: any } = { draftId: "", preflight: null };
 
   const call = async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const order = async (body: Record<string, unknown>) => {
@@ -267,8 +265,7 @@ describe.each(backends)("Jito · recorrido completo · %s", (backend) => {
   const total = async () => [...(await ctx.chain.get().reader.balances(all())).values()].reduce((a, b) => a + b, 0n);
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     expect((await call("PUT", "/api/settings", { jitoEnabled: true, jitoTipSol: 0.001 })).status).toBe(200);
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: W) => w.label.startsWith("Dev"));
     holder = (await call("POST", "/api/wallets", { count: 1, role: "holder", labelPrefix: "Holder" })).json.wallets.find((w: W) => w.label.startsWith("Holder"));

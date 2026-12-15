@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { Check, Copy, Eye, EyeOff, KeyRound, Loader2, ShieldAlert } from "lucide-react";
-import { ApiError, confirmAction } from "@/lib/api";
 
 export function Modal({ title, children, onClose, labelId, width = 440 }: { title: React.ReactNode; children: React.ReactNode; onClose: () => void; labelId: string; width?: number }) {
   useEffect(() => {
@@ -22,52 +21,34 @@ export function Modal({ title, children, onClose, labelId, width = 440 }: { titl
   );
 }
 
-/** REQ-VAULT-004: pide la contraseña y devuelve un token de un solo uso para la acción. */
-export function StepUpDialog({ action, title, body, danger, onToken, onClose }: { action: string; title: string; body: string; danger?: boolean; onToken: (t: string) => Promise<void> | void; onClose: () => void }) {
-  const [pw, setPw] = useState("");
-  const [show, setShow] = useState(false);
+/** Confirmación de una acción delicada (borrar, enviar fuera). La sesión ya identifica al usuario: no se pide la contraseña. */
+export function ConfirmDialog({ title, body, danger, confirmLabel = "Confirmar", onConfirm, onClose }: { title: string; body: string; danger?: boolean; confirmLabel?: string; onConfirm: () => Promise<void> | void; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!pw) return;
-    setBusy(true);
-    setError("");
-    try {
-      const token = await confirmAction(pw, action);
-      setPw("");
-      await onToken(token);
-    } catch (err) {
-      setError((err as ApiError).code === "BAD_PASSWORD" ? "Contraseña incorrecta." : (err as ApiError).message);
-      setBusy(false);
-    }
-  }
   return (
-    <Modal title={<span className="flex items-center gap-2">{danger ? <ShieldAlert className="size-4 text-sell" aria-hidden /> : <KeyRound className="size-4 text-accent" aria-hidden />}{title}</span>} labelId="stepup-title" onClose={onClose}>
-      <form onSubmit={submit}>
-        <p className="mt-1 text-[13px] text-muted">{body}</p>
-        <label htmlFor="stepup-pw" className="mt-4 mb-1.5 block text-[13px] font-medium">
-          Reconfirma la contraseña maestra
-        </label>
-        <div className="relative">
-          <input id="stepup-pw" autoFocus type={show ? "text" : "password"} autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} aria-invalid={!!error} className="field num h-10 pr-10" />
-          <button type="button" onClick={() => setShow((s) => !s)} aria-label={show ? "Ocultar" : "Mostrar"} className="btn-ghost absolute top-1/2 right-1 grid size-8 -translate-y-1/2 place-items-center rounded-md">
-            {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-          </button>
-        </div>
-        <p aria-live="polite" className="mt-2 min-h-5 text-[12.5px] text-sell">
-          {error}
-        </p>
-        <div className="mt-2 flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="btn h-9">
-            Cancelar
-          </button>
-          <button type="submit" disabled={!pw || busy} className={`h-9 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${danger ? "bg-sell text-white hover:brightness-110" : "cta"}`}>
-            {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
-            Confirmar
-          </button>
-        </div>
-      </form>
+    <Modal title={<span className="flex items-center gap-2">{danger ? <ShieldAlert className="size-4 text-sell" aria-hidden /> : <KeyRound className="size-4 text-accent" aria-hidden />}{title}</span>} labelId="confirm-title" onClose={onClose}>
+      <p className="mt-1 text-[13px] text-muted">{body}</p>
+      <div className="mt-5 flex justify-end gap-2">
+        <button type="button" onClick={onClose} className="btn h-9">
+          Cancelar
+        </button>
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onConfirm();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className={`h-9 rounded-[var(--radius-md)] px-4 text-[13px] font-semibold disabled:opacity-50 ${danger ? "bg-sell text-white hover:brightness-110" : "cta"}`}
+        >
+          {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
+          {confirmLabel}
+        </button>
+      </div>
     </Modal>
   );
 }

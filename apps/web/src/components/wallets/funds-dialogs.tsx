@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { ArrowRight, Check, CheckCircle2, CircleSlash, Copy, ExternalLink, Loader2, PauseCircle, ShieldAlert, TriangleAlert, XCircle } from "lucide-react";
 import type { WalletDto } from "@nebula/shared";
-import { api, ApiError, confirmAction } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { fmtLamports, useChain } from "@/lib/chain";
 import { toast } from "@/lib/toast";
 import { executeOp, getOp, previewOp, resumeOp, solToLamportsStr, type OperationInput, type OperationView } from "@/lib/operations";
@@ -98,8 +98,6 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
   const [op, setOp] = useState<OperationView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [askPw, setAskPw] = useState(false);
-  const [pw, setPw] = useState("");
   const [ackNew, setAckNew] = useState(false);
   const refreshBalances = useChain((s) => s.refreshBalances);
 
@@ -137,17 +135,13 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
     setBusy(true);
     setError("");
     try {
-      let stepUp: string | undefined;
-      if (withdraw) stepUp = await confirmAction(pw, "withdraw");
-      setPw("");
-      setOp(await executeOp(op.id, stepUp));
-      setAskPw(false);
+      setOp(await executeOp(op.id));
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 409) {
         setOp(await getOp(op.id));
         setError("El coste o los saldos cambiaron. Revisa la nueva vista previa y confirma otra vez.");
-      } else setError(err.code === "BAD_PASSWORD" ? "Contraseña incorrecta." : err.message);
+      } else setError(err.message);
     }
     setBusy(false);
   }
@@ -220,29 +214,6 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
       {error && <p className="mt-2 text-[12.5px] text-warn">{error}</p>}
 
       {op.status === "PREVIEW" ? (
-        withdraw && askPw ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              run();
-            }}
-            className="mt-4"
-          >
-            <label htmlFor="withdraw-pw" className="mb-1.5 block text-[13px] font-medium">
-              Reconfirma la contraseña para retirar
-            </label>
-            <input id="withdraw-pw" autoFocus type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} className="field num h-10" />
-            <div className="mt-3 flex justify-end gap-2">
-              <button type="button" onClick={onClose} className="btn h-9">
-                Cancelar
-              </button>
-              <button type="submit" disabled={!pw || busy} className="h-9 rounded-[var(--radius-md)] bg-sell px-4 text-[13px] font-semibold text-white disabled:opacity-50">
-                {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
-                Retirar {L(op.totalLamports)}
-              </button>
-            </div>
-          </form>
-        ) : (
           <div className="mt-4">
             {withdraw && op.external?.newAddress && (
               <label className="mb-3 flex cursor-pointer items-start gap-2 text-[12.5px]">
@@ -255,7 +226,7 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
                 Cancelar
               </button>
               <button
-                onClick={() => (withdraw ? setAskPw(true) : run())}
+                onClick={run}
                 disabled={op.errors.length > 0 || busy || (withdraw && !!op.external?.newAddress && !ackNew)}
                 className="cta h-9 px-4 text-[13px] font-semibold"
               >
@@ -264,7 +235,6 @@ function OperationPanel({ input, title, onClose, onDone }: { input: OperationInp
               </button>
             </div>
           </div>
-        )
       ) : (
         <div className="mt-4 flex items-center justify-between gap-3">
           <p className="text-[12.5px] text-muted" aria-live="polite">

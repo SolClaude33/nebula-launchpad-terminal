@@ -15,4 +15,3 @@ export function dataDir(profile: Profile = currentProfile()) {
   return join(base, profile);
 }
 
-export const sessionTokenPath = (profile?: Profile) => join(dataDir(profile), "run", "session-token");

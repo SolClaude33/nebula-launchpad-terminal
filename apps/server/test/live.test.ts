@@ -1,10 +1,10 @@
 // Bloque 5 · Live Workspace real (REQ-LIVE-001/002, REQ-CORE-001 parseEvents, E2E-12, REQ-REW-001/002, REQ-COST-002)
 // contra el mock y (NEBULA_CHAIN_TESTS=1) Surfpool. Las dos deben comportarse igual.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { NATIVE_MINT, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { buildApp } from "../src/app";
 import { eventDisc } from "../src/chain/events";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
@@ -22,15 +22,15 @@ describe("parseEvents · discriminadores", () => {
 });
 
 describe.each(backends)("Live Workspace real · %s", (backend) => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string };
   let dev: W, whale: W, poor: W, maxer: W, maxer2: W;
   let holders: W[] = [];
   let mint = "";
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const make = async (prefix: string, count = 1, role?: string) => {
@@ -52,8 +52,7 @@ describe.each(backends)("Live Workspace real · %s", (backend) => {
   const sol = async (a: string) => (await ctx.chain.get().reader.balances([a])).get(a)!;
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: backend === "mock" ? "mock" : "rpc" }));
     [dev] = await make("Dev", 1, "dev");
     holders = await make("Holder", 3, "holder");
     [whale] = await make("Ballena");
@@ -179,7 +178,7 @@ describe.each(backends)("Live Workspace real · %s", (backend) => {
     let v = await ctx.trading.waitIdle(id);
     expect(v.status).toBe("PAUSED");
     expect(v.items[0].status).toBe("PENDING");
-    expect((await call("GET", "/api/vault/status")).json.paused.some((p: { id: string }) => p.id === id)).toBe(true);
+    expect((await call("GET", "/api/auth/me")).json.paused.some((p: { id: string }) => p.id === id)).toBe(true);
     await call("POST", `/api/trade/${id}/resume`);
     v = await ctx.trading.waitIdle(id);
     expect(v.status).toBe("COMPLETED");

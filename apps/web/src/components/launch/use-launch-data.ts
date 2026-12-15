@@ -8,7 +8,7 @@ import { useChain } from "@/lib/chain";
 
 const useWallets = create<{ wallets: WalletDto[] | null; set: (w: WalletDto[]) => void }>((set) => ({ wallets: null, set: (wallets) => set({ wallets }) }));
 
-/** Wallets reales de la bóveda y sus saldos leídos del RPC, compartidos por los pasos del asistente. */
+/** Wallets reales del usuario y sus saldos leídos del RPC, compartidos por los pasos del asistente. */
 export function useLaunchData() {
   const wallets = useWallets((s) => s.wallets);
   const setWallets = useWallets((s) => s.set);

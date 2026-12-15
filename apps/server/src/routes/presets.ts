@@ -8,9 +8,8 @@ import { PresetKind } from "../presets";
 export const presetRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
     app.get("/presets", async (req) => ({ items: ctx.presets.list(z.object({ kind: PresetKind }).parse(req.query).kind) }));
     app.put("/presets/:id", { bodyLimit: 128 * 1024 }, async (req) => ctx.presets.save(z.object({ id: z.string() }).parse(req.params).id, req.body));

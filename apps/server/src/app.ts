@@ -1,14 +1,14 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import pino from "pino";
 import { ZodError } from "zod";
-import { ALLOWED_HOSTS, ALLOWED_ORIGINS, SESSION_HEADER, STEP_UP_HEADER, type Profile } from "@nebula/shared";
+import { allowedHosts, allowedOrigins, publicOrigin, SESSION_COOKIE, type Profile, type SessionUser } from "@nebula/shared";
 import { openDb, type DB } from "./db";
 import { Vault, VaultError, sodiumReady } from "./signer";
 import { pauseRunningTasks } from "./tasks";
-import { vaultRoutes } from "./routes/vault";
+import { authRoutes } from "./routes/auth";
+import { Auth, AuthError } from "./auth";
 import { walletRoutes } from "./routes/wallets";
 import { settingsRoutes } from "./routes/settings";
 import { chainRoutes } from "./routes/chain";
@@ -41,11 +41,22 @@ import { Backups } from "./backups";
 import { storedSettings } from "./settings";
 import { dashboardRoutes } from "./routes/dashboard";
 
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Usuario de la sesión (null solo en las rutas públicas: login y health). */
+    user: SessionUser | null;
+    /** SHA-256 del token de sesión de esta petición. */
+    sessionId: string | null;
+  }
+}
+
 export type Ctx = {
   profile: Profile;
   dataDir: string;
-  token: string;
   vault: Vault;
+  auth: Auth;
+  /** Cookie con `Secure`: cuando el origen público es https (Railway). */
+  secureCookies: boolean;
   db: () => DB;
   reopenDb: () => DB;
   closeDb: () => void;
@@ -69,13 +80,14 @@ export type Ctx = {
 
 /** Rutas de log que nunca deben escribirse (NFR-SEC-004). */
 export const REDACT_PATHS = [
-  `req.headers["${SESSION_HEADER}"]`,
-  `req.headers["${STEP_UP_HEADER}"]`,
   "req.headers.cookie",
+  'res.headers["set-cookie"]',
   "password",
   "newPassword",
+  "currentPassword",
   "*.password",
   "*.newPassword",
+  "*.currentPassword",
   "secretKey",
   "*.secretKey",
   "secret",
@@ -100,14 +112,51 @@ export function createLogger(dataDir: string, toStdout = true) {
   return pino({ level: "info", redact: { paths: REDACT_PATHS, censor: "[redactado]" } }, pino.multistream(streams));
 }
 
-export async function buildApp(opts: { profile: Profile; dataDir: string; token?: string; logToStdout?: boolean; chainMode?: "rpc" | "mock"; clock?: () => number; ipfs?: { pinata: PinataEndpoints; fetch?: typeof fetch } }) {
+export type BuildOpts = {
+  profile: Profile;
+  dataDir: string;
+  /** NOX_MASTER_KEY (32 bytes). Sin ella no arranca: abre la bóveda antes de conectar el RPC y los motores. */
+  masterKey: Buffer;
+  /** NOX_PUBLIC_ORIGIN (https://… en Railway); null en local. */
+  publicOrigin?: string | null;
+  /** Admin inicial si la base no tiene cuentas (NOX_ADMIN_USERNAME / NOX_ADMIN_PASSWORD). */
+  bootstrapAdmin?: { username: string; password: string; mustChangePassword: boolean } | null;
+  logToStdout?: boolean;
+  chainMode?: "rpc" | "mock";
+  clock?: () => number;
+  ipfs?: { pinata: PinataEndpoints; fetch?: typeof fetch };
+};
+
+/** Rutas sin sesión. Todo lo demás exige una cookie válida. */
+const PUBLIC_ROUTES = new Set(["POST /api/auth/login", "GET /api/health"]);
+/** Con la contraseña temporal sin cambiar, la API solo deja ver la sesión, cambiarla o salir. */
+const MUST_CHANGE_ROUTES = new Set(["GET /api/auth/me", "POST /api/auth/password", "POST /api/auth/logout"]);
+
+function readCookie(header: string | undefined, name: string) {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+export async function buildApp(opts: BuildOpts) {
   await sodiumReady();
+  const pub = publicOrigin(opts.publicOrigin ?? undefined);
+  if (opts.publicOrigin && !pub) throw new Error("NOX_PUBLIC_ORIGIN no es un origen válido (p. ej. https://nox.ejemplo.com, sin ruta).");
+  const hosts = allowedHosts(pub);
+  const origins = allowedOrigins(pub);
   let db: DB | null = openDb(opts.dataDir);
   const getDb = () => {
     if (!db) throw new Error("Base de datos cerrada");
     return db;
   };
   const vault = new Vault(getDb);
+  // Antes que el RPC y los motores: si la clave maestra no abre la bóveda, el servidor no arranca.
+  await vault.openWithMasterKey(opts.masterKey);
+  const auth = new Auth(getDb, { cost: opts.profile === "test" ? "fast" : "normal", clock: opts.clock });
+  if (opts.bootstrapAdmin) await auth.bootstrapAdmin(opts.bootstrapAdmin.username, opts.bootstrapAdmin.password, opts.bootstrapAdmin.mustChangePassword);
   let chainManager: ChainManager | null = null;
   let tracker: Tracker | null = null;
   let operations: Operations | null = null;
@@ -124,8 +173,9 @@ export async function buildApp(opts: { profile: Profile; dataDir: string; token?
   const ctx: Ctx = {
     profile: opts.profile,
     dataDir: opts.dataDir,
-    token: opts.token ?? randomBytes(32).toString("hex"),
     vault,
+    auth,
+    secureCookies: pub?.protocol === "https:",
     db: getDb,
     reopenDb: () => (db = openDb(opts.dataDir)),
     get chain() {
@@ -247,23 +297,41 @@ export async function buildApp(opts: { profile: Profile; dataDir: string; token?
     trustProxy: false,
   });
 
-  // ── NFR-SEC-003: Host exacto (anti DNS rebinding), Origin exacto y token de sesión ─────
+  app.decorateRequest("user", null);
+  app.decorateRequest("sessionId", null);
+
+  // ── NFR-SEC-003: Host exacto (anti DNS rebinding), Origin exacto y sesión por cookie ─────
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
     const host = req.headers.host ?? "";
-    if (!ALLOWED_HOSTS.includes(host)) return reply.code(403).send({ code: "BAD_HOST", message: "Host no permitido" });
+    if (!hosts.includes(host)) return reply.code(403).send({ code: "BAD_HOST", message: "Host no permitido" });
     const origin = req.headers.origin;
     const mutating = req.method !== "GET" && req.method !== "HEAD";
-    if (origin !== undefined && !ALLOWED_ORIGINS.includes(origin)) return reply.code(403).send({ code: "BAD_ORIGIN", message: "Origen no permitido" });
+    if (origin !== undefined && !origins.includes(origin)) return reply.code(403).send({ code: "BAD_ORIGIN", message: "Origen no permitido" });
     if (mutating && origin === undefined) return reply.code(403).send({ code: "BAD_ORIGIN", message: "Falta Origin" });
-    const sent = req.headers[SESSION_HEADER];
-    const a = Buffer.from(typeof sent === "string" ? sent : "");
-    const b = Buffer.from(ctx.token);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return reply.code(401).send({ code: "BAD_SESSION", message: "Token de sesión inválido" });
+    const route = `${req.method} ${req.routeOptions.url ?? ""}`;
+    if (PUBLIC_ROUTES.has(route)) return;
+    const s = auth.session(readCookie(req.headers.cookie, SESSION_COOKIE));
+    if (!s) return reply.code(401).send({ code: "BAD_SESSION", message: "Inicia sesión para continuar." });
+    req.user = s.user;
+    req.sessionId = s.idHash;
+    if (s.user.mustChangePassword && !MUST_CHANGE_ROUTES.has(route)) return reply.code(403).send({ code: "MUST_CHANGE_PASSWORD", message: "Cambia la contraseña temporal para continuar." });
   });
+
+  // Ninguna respuesta de la API se guarda en cachés intermedias (claves, saldos, sesiones).
+  app.addHook("onSend", async (_req, reply, payload) => {
+    reply.header("cache-control", "no-store");
+    return payload;
+  });
+
+  app.get("/api/health", async () => ({ ok: true, profile: opts.profile }));
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof VaultError) {
-      const status = { NOT_INITIALIZED: 409, ALREADY_INITIALIZED: 409, LOCKED: 423, BAD_PASSWORD: 400, RETRY_LATER: 429, BAD_STEP_UP: 403, NO_KEY: 409 }[err.code];
+      const status = { NOT_INITIALIZED: 409, LOCKED: 423, NO_KEY: 409, BAD_MASTER_KEY: 500, LEGACY_VAULT: 500 }[err.code];
+      return reply.code(status).send({ code: err.code, message: err.message });
+    }
+    if (err instanceof AuthError) {
+      const status = { BAD_CREDENTIALS: 401, RETRY_LATER: 429, BAD_PASSWORD: 400, WEAK_PASSWORD: 400, USERNAME_TAKEN: 409, BAD_USERNAME: 400, NOT_FOUND: 404 }[err.code];
       return reply.code(status).send({ code: err.code, message: err.message, retryInSec: err.retryInSec });
     }
     if (err instanceof ZodError) return reply.code(400).send({ code: "VALIDATION", message: err.issues.map((i) => i.message).join(" · ") });
@@ -278,7 +346,7 @@ export async function buildApp(opts: { profile: Profile; dataDir: string; token?
     return reply.code(500).send({ code: "INTERNAL", message: "Error interno. Revisa los logs locales." });
   });
 
-  await app.register(vaultRoutes(ctx), { prefix: "/api/vault" });
+  await app.register(authRoutes(ctx), { prefix: "/api/auth" });
   await app.register(walletRoutes(ctx), { prefix: "/api" });
   await app.register(settingsRoutes(ctx), { prefix: "/api" });
   await app.register(chainRoutes(ctx), { prefix: "/api" });

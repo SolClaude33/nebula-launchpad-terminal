@@ -2,24 +2,23 @@
 // Solo contra Surfpool (NEBULA_CHAIN_TESTS=1): el mock no usa tabla. Desactivar → esperar ~512 slots (aquí con
 // una espera real) → cerrar; el rent llega entero al destino y la siguiente creación hace una tabla nueva.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 describe.runIf(process.env.NEBULA_CHAIN_TESTS === "1")("Cerrar la tabla de direcciones · surfpool", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   type W = { id: string; address: string; label: string; kind: string };
   let dev: W, funder: W;
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const sol = async (a: string) => (await ctx.chain.get().reader.balances([a])).get(a)!;
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "rpc" }));
     dev = ((await call("POST", "/api/wallets", { count: 1, labelPrefix: "Dev", role: "dev" })).json.wallets as W[]).find((w) => w.label.startsWith("Dev"))!;
     funder = ((await call("POST", "/api/wallets", { count: 1, kind: "funder" })).json.wallets as W[]).find((w) => w.kind === "funder")!;
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id, funder.id], sol: 1 });

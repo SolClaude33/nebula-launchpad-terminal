@@ -2,7 +2,6 @@
 // (un proceso Node normal): los escenarios le piden arrancarla, pararla o reiniciarla por un control
 // local en 127.0.0.1:4390. Así «cerrar y abrir la app» (E2E-08, E2E-09) no depende del ciclo de vida
 // de los workers de Playwright, que en Windows terminaban la API relanzada desde ellos.
-import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
@@ -10,6 +9,9 @@ import { connect } from "node:net";
 export const ROOT = join(__dirname, "..");
 export const DATA_ROOT = process.env.NEBULA_E2E_DATA ?? join(tmpdir(), "nebula-e2e");
 export const DATA_DIR = join(DATA_ROOT, "test");
+/** La cuenta de la suite: el admin inicial (scripts/e2e.mjs) entra con TEMP_PW y E2E-01 la cambia a PW. */
+export const USER = "operador";
+export const TEMP_PW = "temporal-de-la-suite-e2e";
 export const PW = "correct horse battery staple";
 
 export const portOpen = (port: number) =>
@@ -32,7 +34,6 @@ async function control(op: "start" | "stop" | "restart") {
 
 export const startApi = () => control("start");
 export const stopApi = () => control("stop");
-/** «Cerrar y abrir la app»: la API arranca de nuevo con la misma carpeta de datos (bóveda bloqueada). */
+/** «Reiniciar el servidor»: la API arranca de nuevo con la misma carpeta de datos (las sesiones siguen valiendo). */
 export const restartApi = () => control("restart");
 
-export const sessionToken = () => readFileSync(join(DATA_DIR, "run", "session-token"), "utf8").trim();

@@ -5,9 +5,9 @@ import AxeBuilder from "@axe-core/playwright";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_ROOT } from "./harness";
-import { shared, unlockUi } from "./helpers";
+import { shared, loginUi } from "./helpers";
 
-const ROUTES = ["/", "/wallets", "/funder", "/launches", "/launches/drafts", "/launch/new", "/t/LIVE", "/automations", "/rewards", "/activity", "/tracker", "/settings"];
+const ROUTES = ["/", "/wallets", "/funder", "/launches", "/launches/drafts", "/launch/new", "/t/LIVE", "/automations", "/rewards", "/activity", "/tracker", "/settings", "/account/password"];
 const SIZES = [
   { width: 1024, height: 768 },
   { width: 1440, height: 900 },
@@ -20,7 +20,7 @@ for (const size of SIZES) {
     test.setTimeout(600_000);
     await page.setViewportSize(size);
     const mint = shared.get().liveMint as string | undefined;
-    await unlockUi(page, "/");
+    await loginUi(page, "/");
     const report: Record<string, unknown> = {};
     const problems: string[] = [];
     for (const r of ROUTES) {
@@ -35,16 +35,16 @@ for (const size of SIZES) {
       for (const v of serious) problems.push(`${path} · ${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
       if (overflow > 0) problems.push(`${path} · scroll horizontal de ${overflow} px`);
     }
-    // también la pantalla de desbloqueo (bóveda bloqueada) y el primer arranque no aplica (ya hay bóveda)
-    await page.getByRole("button", { name: /Bloquear ahora/ }).click();
-    await page.waitForURL(/\/unlock/);
+    // también la pantalla de login (tras cerrar sesión desde la barra superior)
+    await page.getByRole("button", { name: "Cerrar sesión" }).first().click();
+    await page.waitForURL(/\/login/);
     await page.waitForTimeout(1_000);
     const un = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     const unSerious = un.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-    report["/unlock"] = { serious: unSerious.map((v) => v.id), overflow: await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) };
-    for (const v of unSerious) problems.push(`/unlock · ${v.id} (${v.impact})`);
+    report["/login"] = { serious: unSerious.map((v) => v.id), overflow: await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) };
+    for (const v of unSerious) problems.push(`/login · ${v.id} (${v.impact})`);
     writeFileSync(join(DATA_ROOT, `axe-${size.width}.json`), JSON.stringify(report, null, 2));
-    await unlockUi(page, "/");
+    await loginUi(page, "/");
     expect(problems, problems.join("\n")).toEqual([]);
   });
 }

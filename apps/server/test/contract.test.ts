@@ -7,7 +7,7 @@ import { Vault, sodiumReady } from "../src/signer";
 import { createChain, type Chain } from "../src/chain";
 import { slipUp } from "../src/chain/pumpfun";
 import { solToLamports, type PreparedTx } from "../src/chain/types";
-import { PW, tmpDir } from "./helpers";
+import { PW, TEST_MASTER_KEY, tmpDir } from "./helpers";
 
 const show = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
 const backends: ("mock" | "surfpool")[] = ["mock", ...(process.env.NEBULA_CHAIN_TESTS === "1" ? (["surfpool"] as const) : [])];
@@ -35,7 +35,7 @@ describe.each(backends)("Contrato del adaptador · %s", (backend) => {
     await sodiumReady();
     db = openDb(tmpDir());
     vault = new Vault(() => db);
-    await vault.setup(PW);
+    await vault.openWithMasterKey(TEST_MASTER_KEY);
     chain = createChain({
       profile: "test",
       mode: backend === "mock" ? "mock" : "rpc",

@@ -1,11 +1,11 @@
 // Bloque 1 (mínimo para mainnet): ajustes con secretos en la bóveda, Pinata (contra un stub local que sigue
 // su API v3 documentada) y lecturas del Live Workspace sin esperar al RPC (§7.3, p95 ≤ 50 ms).
 import { afterEach, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { splitRpcKey, resolveRpcUrl, scrub } from "../src/settings";
 import { PinataStore } from "../src/ipfs";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
@@ -14,7 +14,7 @@ const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const JWT = "eyJhbGciOiJIUzI1NiJ9.pinata-jwt-de-prueba-confidencial.firma123";
 const SOL = 1_000_000_000n;
 
-type Built = Awaited<ReturnType<typeof buildApp>>;
+type Built = Awaited<ReturnType<typeof buildTestApp>>;
 const open: { close: () => Promise<unknown> | void }[] = [];
 afterEach(async () => {
   while (open.length) await open.pop()!.close();
@@ -22,7 +22,7 @@ afterEach(async () => {
 
 function client({ app, ctx }: Built) {
   return async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     let json: any;
     try {
       json = r.json();
@@ -91,10 +91,9 @@ describe("REQ-SET-002 · clave del RPC dentro de la bóveda", () => {
 
   it("una URL pegada con su clave: el GET muestra {key}, ni la base ni el log la contienen; bloquear desconecta y desbloquear reconecta", async () => {
     const dir = tmpDir();
-    const built = await buildApp({ profile: "mainnet", dataDir: dir, token: "t".repeat(64), logToStdout: false, chainMode: "rpc" });
+    const built = await buildTestApp({ profile: "mainnet", dataDir: dir, logToStdout: false, chainMode: "rpc" });
     open.push(built.app);
     const call = client(built);
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const SECRET = "hel1us-key-9b8a7c6d5e4f";
     const put = await call("PUT", "/api/settings", { rpcPrimaryHttp: `https://mainnet.helius-rpc.com/?api-key=${SECRET}`, rpcPrimaryWs: `wss://mainnet.helius-rpc.com/?api-key=${SECRET}` });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
@@ -105,11 +104,11 @@ describe("REQ-SET-002 · clave del RPC dentro de la bóveda", () => {
     const st = (await call("GET", "/api/chain/status")).json;
     expect(st.mode).toBe("rpc");
     expect(JSON.stringify(st)).not.toContain(SECRET);
-    await call("POST", "/api/vault/lock");
+    built.ctx.vault.lock("manual");
     const locked = (await call("GET", "/api/chain/status")).json;
     expect(locked.mode).toBe("off");
     expect(locked.error).toMatch(/Desbloquea la bóveda/);
-    await call("POST", "/api/vault/unlock", { password: PW });
+    await built.ctx.vault.reopen();
     expect((await call("GET", "/api/chain/status")).json.mode).toBe("rpc");
     await built.app.close();
     open.pop();
@@ -120,10 +119,9 @@ describe("REQ-SET-002 · clave del RPC dentro de la bóveda", () => {
 
 describe("IPFS de mainnet con Pinata (stub de la API v3)", () => {
   it("sin clave, la subida se bloquea con un mensaje que explica dónde ponerla", async () => {
-    const built = await buildApp({ profile: "mainnet", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" });
+    const built = await buildTestApp({ profile: "mainnet", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" });
     open.push(built.app);
     const call = client(built);
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const r = await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" });
     expect(r.status).toBe(409);
     expect(r.json).toMatchObject({ code: "IPFS_UNAVAILABLE" });
@@ -132,10 +130,9 @@ describe("IPFS de mainnet con Pinata (stub de la API v3)", () => {
 
   it("una clave inválida da un error claro sin eco del JWT; «Probar» la valida", async () => {
     const stub = await pinataStub();
-    const built = await buildApp({ profile: "mainnet", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock", ipfs: { pinata: stub.endpoints } });
+    const built = await buildTestApp({ profile: "mainnet", dataDir: tmpDir(), logToStdout: false, chainMode: "mock", ipfs: { pinata: stub.endpoints } });
     open.push(built.app);
     const call = client(built);
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     await call("PUT", "/api/settings", { ipfsKey: "jwt-equivocado-123456" });
     const bad = await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" });
     expect(bad.status).toBe(409);
@@ -153,10 +150,9 @@ describe("IPFS de mainnet con Pinata (stub de la API v3)", () => {
   it("lanzamiento con Pinata: imagen y JSON suben como públicos y la URI en cadena usa la pasarela", async () => {
     const stub = await pinataStub();
     // perfil test + Pinata forzado: así hay airdrop en el mock y el flujo completo es hermético
-    const built = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock", ipfs: { pinata: stub.endpoints } });
+    const built = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock", ipfs: { pinata: stub.endpoints } });
     open.push(built.app);
     const call = client(built);
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     await call("PUT", "/api/settings", { ipfsKey: JWT });
     const dev = (await call("POST", "/api/wallets", { count: 1, role: "dev" })).json.wallets[0];
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 3 });
@@ -199,10 +195,9 @@ describe("REVIEW-F1 P3-11 · «Probar» con una clave aún sin guardar", () => {
 
 describe("§7.3 · lecturas del Live Workspace con un RPC lento", () => {
   it("con 200 ms de latencia en cada llamada al RPC, el p95 de 100 lecturas de /live/:mint es ≤ 50 ms", async () => {
-    const built = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" });
+    const built = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" });
     open.push(built.app);
     const call = client(built);
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
     const dev = (await call("POST", "/api/wallets", { count: 1, role: "dev" })).json.wallets[0];
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 3 });
     const img = (await call("POST", "/api/launches/media", { fileB64: PNG, contentType: "image/png" })).json.cid;

@@ -1,8 +1,8 @@
 // Modo Pro: como Quick, pero cada wallet del plan espera unos segundos fijos (sin aleatoriedad) antes de su
 // compra, contados desde que se confirmó la compra anterior o la creación. Una pausa o un bloqueo cortan la espera.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const SOL = 1_000_000_000n;
@@ -12,14 +12,14 @@ type W = { id: string; label: string };
 type Buy = { ord: number; status: string; delayMs: number; sentAfterMs: number | null };
 
 describe("modo Pro · espera fija por wallet", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let dev: W;
   let holders: W[] = [];
   let imageCid = "";
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   const cfg = (mode: string, delays: number[]) => ({
@@ -46,8 +46,7 @@ describe("modo Pro · espera fija por wallet", () => {
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: W) => w.label.startsWith("Dev"));
     holders = (await call("POST", "/api/wallets", { count: 3, role: "holder", labelPrefix: "Snipe" })).json.wallets.filter((w: W) => w.label.startsWith("Snipe"));
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 5 });
@@ -108,11 +107,11 @@ describe("modo Pro · espera fija por wallet", () => {
     const id = await launch(cfg("pro", [0, 10_000]));
     for (let i = 0; i < 100 && ((ctx.launches.view(id).buys as Buy[])[0]?.status ?? "PENDING") === "PENDING"; i++) await sleep(50);
     await sleep(300);
-    await call("POST", "/api/vault/lock");
+    await ctx.vault.lock("manual");
     const v = await ctx.launches.waitIdle(id, 5_000);
     expect(v.status).toBe("PAUSED");
     expect((v.buys as Buy[]).map((b) => b.status)).toEqual(["OK", "PENDING"]);
-    await call("POST", "/api/vault/unlock", { password: PW });
+    await ctx.vault.reopen();
   }, 40_000);
 
   it("la espera va de 0 a 10.000 ms (10 s), en milisegundos enteros", async () => {

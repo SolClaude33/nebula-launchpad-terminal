@@ -1,9 +1,9 @@
 // REQ-LAUNCH-006 · mint vanity: búsqueda en hilos aparte (cancelable, la API sigue respondiendo), importación
 // con la clave a la bóveda, y el dry-run usa ese mint mientras la creación no se haya enviado nunca.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
 import { Keypair } from "@solana/web3.js";
-import { buildApp } from "../src/app";
 import { b58encode } from "../src/base58";
 import { expectedAttempts, patternIssue } from "../src/vanity";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
@@ -25,17 +25,16 @@ describe("REQ-LAUNCH-006 · patrones vanity", () => {
 });
 
 describe("REQ-LAUNCH-006 · mint vanity (mock)", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let devId = "";
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "mock" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "mock" }));
     devId = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets[0].id;
     await call("POST", "/api/dev/airdrop", { walletIds: [devId], sol: 2 });
   });

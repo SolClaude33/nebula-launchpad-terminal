@@ -99,12 +99,12 @@ export function AltPanel() {
               </button>
             </div>
           )}
-          {!info.closing.authorityWallet && <p className="mt-2 text-warn">La autoridad de la tabla no está en la bóveda: no se puede firmar el cierre.</p>}
+          {!info.closing.authorityWallet && <p className="mt-2 text-warn">La autoridad de la tabla no es una de tus wallets: no se puede firmar el cierre.</p>}
         </div>
       ) : info.current ? (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-line bg-surface-2/50 p-3 text-[12.5px]">
           <p>
-            Tabla <span className="num">{short(info.current.address)}</span> activa · rent <span className="num">{fmtLamports(BigInt(info.current.lamports), 6)}</span> · autoridad {info.current.authorityWallet?.label ?? "fuera de la bóveda"}
+            Tabla <span className="num">{short(info.current.address)}</span> activa · rent <span className="num">{fmtLamports(BigInt(info.current.lamports), 6)}</span> · autoridad {info.current.authorityWallet?.label ?? "ajena"}
           </p>
           {confirm ? (
             <div className="flex items-center gap-2">

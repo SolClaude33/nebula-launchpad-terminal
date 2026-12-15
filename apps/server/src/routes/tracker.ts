@@ -10,9 +10,8 @@ const Mint = z.string().refine((v) => isValidAddress(v) || /^[\w-]{8,64}$/.test(
 export const trackerRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => {
+    app.addHook("preHandler", async () => {
       if (!ctx.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-      if (req.method !== "GET") ctx.vault.touch();
     });
     // ?lite=1: sin leer la cadena (paleta de comandos, estrella del Live)
     app.get("/tracker", async (req) => {

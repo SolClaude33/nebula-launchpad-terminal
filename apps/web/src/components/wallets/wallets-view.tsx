@@ -30,12 +30,12 @@ import { BUILTIN_ROLES, ROLE_RE, type FolderDto, type ImportRow, type WalletDto 
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { Address } from "@/components/address";
-import { Modal, RevealDialog, StepUpDialog } from "./dialogs";
+import { ConfirmDialog, Modal, RevealDialog } from "./dialogs";
 import { fmtLamports, useChain } from "@/lib/chain";
 import { CollectDialog, DepositDialog, DisperseDialog, TransferDialog } from "./funds-dialogs";
 import { ReclaimDialog } from "./reclaim-dialog";
 import { WalletActivity } from "./wallet-activity";
-import { useVault } from "@/lib/vault";
+import { useSession } from "@/lib/session";
 import { BRAND } from "@/lib/brand";
 
 type Kind = "wallet" | "funder";
@@ -53,10 +53,10 @@ export function WalletsView({ kind }: { kind: Kind }) {
   const balancesError = useChain((s) => s.balancesError);
   const refreshBalances = useChain((s) => s.refreshBalances);
   const chainStatus = useChain((s) => s.status);
-  const profile = useVault((s) => s.status?.profile);
+  const profile = useSession((s) => s.status?.profile);
   const [airdropping, setAirdropping] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
-  const [dialog, setDialog] = useState<null | "create" | "import" | "export" | "delete" | "role" | "rename" | "folder" | "deposit" | "transfer" | "disperse" | "collect" | "reclaim">(null);
+  const [dialog, setDialog] = useState<null | "create" | "import" | "delete" | "role" | "rename" | "folder" | "deposit" | "transfer" | "disperse" | "collect" | "reclaim">(null);
   const [revealed, setRevealed] = useState<{ label: string; address: string; secretKey: string }[] | null>(null);
   const [loadError, setLoadError] = useState("");
 
@@ -115,6 +115,15 @@ export function WalletsView({ kind }: { kind: Kind }) {
   const allActive = (wallets ?? []).filter((w) => !w.archived);
   const withBalance = selected.filter((w) => (balances[w.address] ?? 0n) > 0n);
   const ids = selected.map((w) => w.id);
+  // Exportar no pide la contraseña (decisión de Nicol): las claves salen tapadas y con temporizador, y queda en el registro.
+  const exportKeys = async () => {
+    try {
+      const r = await api<{ keys: { label: string; address: string; secretKey: string }[] }>("/wallets/export", { method: "POST", body: { ids } });
+      setRevealed(r.keys);
+    } catch (e) {
+      toast({ tone: "error", title: "No se pudo exportar", body: (e as ApiError).message });
+    }
+  };
 
   const folderName = folder === "all" ? "Todas" : folder === "none" ? "Sin carpeta" : (folders.find((f) => f.id === folder)?.name ?? "Todas");
   const one = selected.length === 1;
@@ -205,7 +214,7 @@ export function WalletsView({ kind }: { kind: Kind }) {
               ) : (
                 <ToolBtn icon={Archive} label="Archivar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: true } }).then(() => setSel(new Set())), "Archivadas")} />
               )}
-              <ToolBtn icon={KeyRound} label="Exportar" onClick={() => setDialog("export")} />
+              <ToolBtn icon={KeyRound} label="Exportar" onClick={exportKeys} />
               <ToolBtn icon={Trash2} label="Borrar" tone="sell" onClick={() => setDialog("delete")} />
               <button onClick={() => setSel(new Set())} className="ml-auto flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12px] text-muted hover:bg-surface-2 hover:text-fg">
                 <X className="size-3.5" aria-hidden /> Quitar selección
@@ -257,24 +266,6 @@ export function WalletsView({ kind }: { kind: Kind }) {
         />
       )}
       {dialog === "folder" && <FolderDialog folders={folders} count={ids.length} onClose={() => setDialog(null)} onPick={(fid, op) => run(() => api(`/folders/${fid}/members`, { method: "POST", body: { walletIds: ids, op } }), op === "add" ? "Añadidas a la carpeta" : "Quitadas de la carpeta").then(() => setDialog(null))} />}
-      {dialog === "export" && (
-        <StepUpDialog
-          action="export-keys"
-          title={`Exportar ${ids.length} ${ids.length === 1 ? "clave" : "claves"}`}
-          body="Las claves se mostrarán una sola vez, con temporizador. El evento queda en el registro de actividad."
-          onClose={() => setDialog(null)}
-          onToken={async (token) => {
-            try {
-              const r = await api<{ keys: { label: string; address: string; secretKey: string }[] }>("/wallets/export", { method: "POST", body: { ids }, stepUp: token });
-              setDialog(null);
-              setRevealed(r.keys);
-            } catch (e) {
-              setDialog(null);
-              toast({ tone: "error", title: "No se pudo exportar", body: (e as ApiError).message });
-            }
-          }}
-        />
-      )}
       {dialog === "deposit" && selected[0] && <DepositDialog wallet={selected[0]} onClose={() => setDialog(null)} />}
       {dialog === "transfer" && selected[0] && <TransferDialog from={selected[0]} own={allActive} onClose={() => setDialog(null)} onDone={load} />}
       {dialog === "disperse" && <DisperseDialog funders={allActive.filter((w) => w.kind === "funder")} targets={selected} onClose={() => setDialog(null)} onDone={load} />}
@@ -296,15 +287,15 @@ export function WalletsView({ kind }: { kind: Kind }) {
         </Modal>
       )}
       {dialog === "delete" && withBalance.length === 0 && (
-        <StepUpDialog
-          action="delete-wallet"
+        <ConfirmDialog
           danger
           title={`Borrar ${ids.length} ${ids.length === 1 ? "wallet" : "wallets"}`}
-          body="Se borra la clave de la bóveda. Sin RPC no podemos confirmar que estén vacías: si tienen fondos, recolecta antes o exporta la clave."
+          body="Se borra la clave del servidor y no se puede deshacer. Sin RPC no podemos confirmar que estén vacías: si tienen fondos, recolecta antes o exporta la clave."
+          confirmLabel="Borrar"
           onClose={() => setDialog(null)}
-          onToken={async (token) => {
+          onConfirm={async () => {
             setDialog(null);
-            await run(() => api("/wallets", { method: "DELETE", body: { ids }, stepUp: token }).then(() => setSel(new Set())), "Wallets borradas");
+            await run(() => api("/wallets", { method: "DELETE", body: { ids } }).then(() => setSel(new Set())), "Wallets borradas");
           }}
         />
       )}
@@ -412,7 +403,7 @@ function EmptyState({ kind, onCreate, onImport }: { kind: Kind; onCreate: () => 
         <KeyRound className="size-5 text-muted" aria-hidden />
       </div>
       <h2 className="font-display mt-5 text-[20px]">{kind === "funder" ? "Aún no hay funder" : "Aún no hay wallets"}</h2>
-      <p className="mt-1.5 max-w-sm text-[13px] text-muted">{kind === "funder" ? "El funder es la wallet desde la que financias las demás. Crea uno o importa una clave existente." : "Crea de 1 a 100 de golpe o importa las que ya tienes. Las claves se cifran en la bóveda al instante."}</p>
+      <p className="mt-1.5 max-w-sm text-[13px] text-muted">{kind === "funder" ? "El funder es la wallet desde la que financias las demás. Crea uno o importa una clave existente." : "Crea de 1 a 100 de golpe o importa las que ya tienes. Las claves se cifran en el servidor al instante y solo tú las ves."}</p>
       <div className="mt-5 flex gap-2">
         <button onClick={onImport} className="btn h-10 px-4">
           <Upload className="size-4" aria-hidden /> Importar
@@ -539,7 +530,7 @@ function CreateDialog({ kind, folders, roles, onClose, onDone }: { kind: Kind; f
     setBusy(true);
     try {
       await api("/wallets", { method: "POST", body: { count: n, role: role || null, folderId: folderId || null, labelPrefix: prefix || undefined, kind } });
-      toast({ tone: "info", title: `${n} ${kind === "funder" ? (n === 1 ? "funder creado" : "funders creados") : "wallets creadas"}`, body: "Claves generadas y cifradas en la bóveda." });
+      toast({ tone: "info", title: `${n} ${kind === "funder" ? (n === 1 ? "funder creado" : "funders creados") : "wallets creadas"}`, body: "Claves generadas y cifradas en el servidor." });
       await onDone();
     } catch (err) {
       toast({ tone: "error", title: "No se pudo crear", body: (err as ApiError).message });

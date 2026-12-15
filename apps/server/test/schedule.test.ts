@@ -2,17 +2,17 @@
 // sobrevive a un reinicio, se lanza a su hora con la bóveda abierta, se pausa si llega bloqueada y se
 // puede cancelar hasta T−10 s.
 import { describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { randomUUID } from "node:crypto";
-import { buildApp } from "../src/app";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const MIN = 60_000;
 
 async function open(dataDir: string, clock: { now: number }) {
-  const built = await buildApp({ profile: "test", dataDir, token: "t".repeat(64), logToStdout: false, chainMode: "mock", clock: () => clock.now });
+  const built = await buildTestApp({ profile: "test", dataDir, logToStdout: false, chainMode: "mock", clock: () => clock.now });
   const call = async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
-    const r = await built.app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": built.ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await built.app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: built.ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
   return { ...built, call };
@@ -35,7 +35,6 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     const dir = tmpDir();
     const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
     let a = await open(dir, clock);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
     const { draftId: id, dev } = await prepare(a, "TIME");
     const { draftId: other } = await prepare(a, "NOPE");
     const T = clock.now + 2 * MIN;
@@ -57,8 +56,8 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
 
     // reinicio: la bóveda arranca bloqueada y el programado sigue esperando (un reinicio no lo pausa)
     a = await open(dir, clock);
-    expect((await a.call("GET", "/api/vault/status")).json.paused).toEqual([]);
-    await a.call("POST", "/api/vault/unlock", { password: PW });
+    expect((await a.call("GET", "/api/auth/me")).json.paused).toEqual([]);
+    await a.ctx.vault.reopen();
     // el libro mayor del mock vive en memoria: tras reiniciar, la wallet dev vuelve a tener saldo (en Surfpool persiste)
     await a.call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 2 });
     expect((await a.call("GET", `/api/launches/${id}`)).json.schedule.state).toBe("WAITING");
@@ -80,16 +79,15 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
   it("si llega la hora con la bóveda bloqueada no se lanza: queda PAUSED y al confirmar se lanza", async () => {
     const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
     const a = await open(tmpDir(), clock);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
     const { draftId: id } = await prepare(a, "LOCK");
     const T = clock.now + MIN;
     await a.call("POST", `/api/launches/${id}/schedule`, { at: T });
     // bloquear pausa los programados (REQ-VAULT-003)
-    await a.call("POST", "/api/vault/lock");
+    await a.ctx.vault.lock("manual");
     clock.now = T + 1_000;
     await a.ctx.launches.tickSchedule();
-    await a.call("POST", "/api/vault/unlock", { password: PW });
-    const st = (await a.call("GET", "/api/vault/status")).json;
+    await a.ctx.vault.reopen();
+    const st = (await a.call("GET", "/api/auth/me")).json;
     expect(st.paused).toEqual([{ id, kind: "lanzamiento", label: "Lanzamiento programado de $LOCK" }]);
     expect((await a.call("GET", `/api/launches/${id}`)).json).toMatchObject({ status: "PREPARED", schedule: { state: "PAUSED" } });
     await a.ctx.launches.tickSchedule(); // aunque la bóveda esté abierta, nunca se reanuda solo
@@ -97,7 +95,7 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     // confirmar = lanzar ahora (ya pasó la hora)
     await a.call("POST", `/api/launches/${id}/resume`, {});
     expect((await a.ctx.launches.waitIdle(id)).status).toBe("DONE");
-    expect((await a.call("GET", "/api/vault/status")).json.paused).toEqual([]);
+    expect((await a.call("GET", "/api/auth/me")).json.paused).toEqual([]);
     await a.app.close();
   });
 
@@ -105,7 +103,6 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
     const dir = tmpDir();
     let a = await open(dir, clock);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
     const { draftId: boom } = await prepare(a, "BOOM");
     const { draftId: lock } = await prepare(a, "LCK");
     const { draftId: orphan } = await prepare(a, "ORPH");
@@ -126,16 +123,16 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     await a.ctx.launches.tickSchedule().catch(() => {});
     a.ctx.launches.execute = realExecute;
     a.ctx.launches.preflight = realPreflight;
-    await a.call("POST", "/api/vault/unlock", { password: PW });
+    await a.ctx.vault.reopen();
     const b = (await a.call("GET", `/api/launches/${boom}`)).json;
     expect(b).toMatchObject({ status: "PREPARED", createSignature: null, schedule: { state: "FAILED" } });
     expect(b.schedule.error).toMatch(/RPC caído/);
     expect((await a.call("GET", `/api/launches/${lock}`)).json.schedule.state).toBe("PAUSED");
-    expect((await a.call("GET", "/api/vault/status")).json.paused.map((p: { id: string }) => p.id)).toContain(lock);
+    expect((await a.call("GET", "/api/auth/me")).json.paused.map((p: { id: string }) => p.id)).toContain(lock);
     await a.app.close();
     // al reabrir, el huérfano pasa a FAILED con el motivo
     a = await open(dir, clock);
-    await a.call("POST", "/api/vault/unlock", { password: PW });
+    await a.ctx.vault.reopen();
     const o = (await a.call("GET", `/api/launches/${orphan}`)).json;
     expect(o.schedule).toMatchObject({ state: "FAILED" });
     expect(o.schedule.error).toMatch(/interrumpió/);
@@ -147,7 +144,6 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
   it("REVIEW-F1 P1-2 · con más de 2 min de retraso no se lanza solo aunque la bóveda esté abierta: PAUSED con el motivo", async () => {
     const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
     const a = await open(tmpDir(), clock);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
     const { draftId: id } = await prepare(a, "LATE");
     const { draftId: ontime } = await prepare(a, "ONTIME");
     const T = clock.now + MIN;
@@ -159,7 +155,7 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
     const v = (await a.call("GET", `/api/launches/${id}`)).json;
     expect(v).toMatchObject({ status: "PREPARED", createSignature: null, schedule: { state: "PAUSED" } });
     expect(v.schedule.error).toMatch(/10 min de retraso/);
-    expect((await a.call("GET", "/api/vault/status")).json.paused).toEqual(expect.arrayContaining([{ id, kind: "lanzamiento", label: "Lanzamiento programado de $LATE (llegó tarde)" }]));
+    expect((await a.call("GET", "/api/auth/me")).json.paused).toEqual(expect.arrayContaining([{ id, kind: "lanzamiento", label: "Lanzamiento programado de $LATE (llegó tarde)" }]));
     // el que llega dentro de la ventana (30 s tarde) sí se lanza
     expect((await a.ctx.launches.waitIdle(ontime)).status).toBe("DONE");
     // confirmar = lanzar ahora
@@ -171,7 +167,6 @@ describe("REQ-LAUNCH-015 · lanzamiento programado", () => {
   it("si a su hora el dry-run ya no pasa, queda FAILED con el motivo y no se envía nada", async () => {
     const clock = { now: Date.parse("2026-11-06T12:00:00Z") };
     const a = await open(tmpDir(), clock);
-    await a.call("POST", "/api/vault/setup", { password: PW, ack: true });
     const { draftId: id, dev } = await prepare(a, "DRY");
     const T = clock.now + MIN;
     await a.call("POST", `/api/launches/${id}/schedule`, { at: T });

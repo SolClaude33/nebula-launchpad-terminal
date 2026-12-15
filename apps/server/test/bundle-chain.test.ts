@@ -2,8 +2,8 @@
 // Surfpool no tiene Block Engine: aquí se comprueba que las compras que `buildLaunchBundleBuys` arma sin curva
 // (antes de que exista) son válidas en cadena justo después de la creación, en el mismo orden que irían en el bundle.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildTestApp, type TestCtx } from "./helpers";
 import { Connection, VersionedTransaction } from "@solana/web3.js";
-import { buildApp } from "../src/app";
 import { RpcPool } from "../src/chain/rpc";
 import { SolanaSender } from "../src/chain/sender";
 import { HOST, ORIGIN, PW, tmpDir } from "./helpers";
@@ -13,19 +13,18 @@ const show = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint"
 const run = process.env.NEBULA_CHAIN_TESTS === "1" ? describe : describe.skip;
 
 run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
-  let app: Awaited<ReturnType<typeof buildApp>>["app"];
-  let ctx: Awaited<ReturnType<typeof buildApp>>["ctx"];
+  let app: Awaited<ReturnType<typeof buildTestApp>>["app"];
+  let ctx: TestCtx;
   let dev: { id: string; address: string };
   let buyers: { id: string; address: string }[] = [];
 
   const call = async (method: "GET" | "POST", url: string, body?: unknown) => {
-    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, "x-nebula-session": ctx.token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await app.inject({ method, url, headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, payload: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.statusCode, json: r.json() };
   };
 
   beforeAll(async () => {
-    ({ app, ctx } = await buildApp({ profile: "test", dataDir: tmpDir(), token: "t".repeat(64), logToStdout: false, chainMode: "rpc" }));
-    await call("POST", "/api/vault/setup", { password: PW, ack: true });
+    ({ app, ctx } = await buildTestApp({ profile: "test", dataDir: tmpDir(), logToStdout: false, chainMode: "rpc" }));
     dev = (await call("POST", "/api/wallets", { count: 1, role: "dev", labelPrefix: "Dev" })).json.wallets.find((w: { role: string }) => w.role === "dev");
     buyers = (await call("POST", "/api/wallets", { count: 3, role: "holder" })).json.wallets.filter((w: { role: string }) => w.role === "holder");
     await call("POST", "/api/dev/airdrop", { walletIds: [dev.id], sol: 3 });
