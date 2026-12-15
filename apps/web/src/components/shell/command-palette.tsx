@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useRouter } from "next/navigation";
-import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, LogOut, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, Wallet } from "lucide-react";
+import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, LogOut, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, UsersRound, Wallet } from "lucide-react";
 import type { WalletDto } from "@nebula/shared";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
@@ -32,6 +32,7 @@ function PaletteBody() {
   const setOpen = useCommandPalette((s) => s.setOpen);
   const router = useRouter();
   const logout = useSession((s) => s.logout);
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
   const theme = useTheme((s) => s.theme);
   const setTheme = useTheme((s) => s.set);
   const tracked = useTracked((s) => s.items);
@@ -70,6 +71,7 @@ function PaletteBody() {
       { id: "p-activity", group: "Ir a", label: "Actividad", keywords: "registro logs", icon: ScrollText, run: go("/activity") },
       { id: "p-tracker", group: "Ir a", label: "Tracker", keywords: "seguimiento watchlist", icon: Radar, run: go("/tracker") },
       { id: "p-settings", group: "Ir a", label: "Ajustes", keywords: "rpc helius pinata slippage", icon: Settings, run: go("/settings") },
+      ...(isAdmin ? [{ id: "p-admin", group: "Ir a" as const, label: "Administración", keywords: "admin usuarios cuentas contraseña registro", icon: UsersRound, run: go("/admin") }] : []),
       {
         id: "a-logout",
         group: "Ir a",
@@ -109,7 +111,7 @@ function PaletteBody() {
     }));
     return [...pages, ...tokens, ...ws];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- go/close son estables en la práctica (router y setOpen)
-  }, [tracked, launches, wallets, theme]);
+  }, [tracked, launches, wallets, theme, isAdmin]);
 
   const query = q.trim();
   const results = useMemo(() => {

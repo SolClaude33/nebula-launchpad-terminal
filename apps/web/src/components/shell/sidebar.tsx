@@ -16,13 +16,15 @@ import {
   ScrollText,
   Search,
   Settings,
+  UsersRound,
   Wallet,
 } from "lucide-react";
 import { BrandMark, BrandWordmark } from "@/components/brand";
 import { BRAND } from "@/lib/brand";
 import { useCommandPalette } from "./command-palette";
+import { useSession } from "@/lib/session";
 
-type Item = { label: string; href: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; ready?: boolean; match?: string };
+type Item = { label: string; href: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; ready?: boolean; match?: string; adminOnly?: boolean };
 
 const NAV: { group: string; items: Item[] }[] = [
   {
@@ -48,6 +50,8 @@ const NAV: { group: string; items: Item[] }[] = [
     items: [
       { label: "Actividad", href: "/activity", icon: ScrollText, ready: true },
       { label: "Ajustes", href: "/settings", icon: Settings, ready: true },
+      // la API responde 403 a cualquier otra cuenta: esto solo evita enseñar un enlace que no sirve
+      { label: "Administración", href: "/admin", icon: UsersRound, ready: true, match: "/admin", adminOnly: true },
     ],
   },
 ];
@@ -57,6 +61,7 @@ const LAUNCH: Item = { label: "Lanzar", href: "/launch/new", icon: Rocket, ready
 
 export function Sidebar() {
   const pathname = usePathname();
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
   const [stored, setCollapsed] = useState(false);
   // En el Live de un token la barra arranca plegada: el gráfico y la tabla de wallets necesitan todo el ancho.
   // Es solo para esa pantalla; la preferencia guardada no cambia salvo que se pulse el botón en otra página.
@@ -142,7 +147,7 @@ export function Sidebar() {
           <div key={g.group} className="mb-3">
             {!collapsed && <p className="px-2 pb-1 text-[11px] font-semibold text-faint">{g.group}</p>}
             <ul className="space-y-px">
-              {g.items.map((it) => {
+              {g.items.filter((it) => !it.adminOnly || isAdmin).map((it) => {
                 // por segmento: «/t» marca Live en /t y /t/<mint>, no en /tracker
                 const active = isActive(it);
                 const Icon = it.icon;

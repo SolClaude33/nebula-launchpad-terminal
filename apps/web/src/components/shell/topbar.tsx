@@ -22,6 +22,7 @@ function titleFor(path: string) {
   if (path.startsWith("/rewards")) return ["Fondos", "Comisiones"];
   if (path.startsWith("/settings")) return ["Sistema", "Ajustes"];
   if (path.startsWith("/activity")) return ["Sistema", "Actividad"];
+  if (path.startsWith("/admin")) return ["Sistema", "Administración"];
   if (path.startsWith("/automations")) return ["Operar", "Automatizaciones"];
   if (path.startsWith("/tracker")) return ["Operar", "Tracker"];
   if (path.startsWith("/launches/drafts")) return ["Operar", "Borradores"];

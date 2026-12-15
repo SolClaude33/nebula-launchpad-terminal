@@ -275,6 +275,20 @@ matrix("Automatizaciones", async ({ a, b }) => {
   ["DELETE", "/automations/:id", "borrar", x => ({ param: x.stopped })],
 ]);
 
+// Panel de admin (bloque 4): con el id de la cuenta A, B no es «No encontrado» sino 403 en todo el panel, y nada cambia.
+// La cobertura completa (crear, restablecer, roles) está en admin.test.ts.
+for (const [method, route] of [["POST", "/admin/users/:id/reset-password"], ["POST", "/admin/users/:id/disable"], ["POST", "/admin/users/:id/enable"], ["POST", "/admin/users/:id/role"]] as const) {
+  covered.add(method + " /api" + route);
+  it(`${method} ${route} · solo el admin`, async () => {
+    const { a, b, ctx } = await accounts();
+    const before = ctx.auth.user(ctx.uid);
+    const r = await b(method, "/api" + route.replace(":id", ctx.uid), { role: "user" });
+    expect(r.status).toBe(403);
+    expect(ctx.auth.user(ctx.uid)).toEqual(before);
+    expect((await a("GET", "/api/auth/me")).status).toBe(200);
+  });
+}
+
 const exclusions = {
   "GET /api/health": "Estado público sin referencias",
   "POST /api/auth/login": "Inicio de sesión sin id de recurso",
