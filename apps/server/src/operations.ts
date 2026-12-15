@@ -6,7 +6,8 @@ import { z } from "zod";
 import type { DB } from "./db";
 import { logActivity } from "./db";
 import { notFound } from "./owner";
-import { addPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses } from "./tasks";
+import { claimId } from "./client-ids";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -183,8 +184,9 @@ export class Operations {
 
   async preview(userId: string, input: OperationInput): Promise<OperationView> {
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
-    const plan = await this.plan(userId, input);
     const id = randomUUID();
+    claimId(this.db(), "operation", id, userId);
+    const plan = await this.plan(userId, input);
     const now = Date.now();
     this.db().prepare("INSERT INTO operation(id, kind, status, plan, fee_total, created_at, updated_at, user_id) VALUES(?, ?, 'PREVIEW', ?, ?, ?, ?, ?)").run(id, plan.kind, JSON.stringify(plan), Number(plan.feeTotal), now, now, userId);
     return this.show(id);
@@ -246,6 +248,7 @@ export class Operations {
   }
 
   async resume(userId: string, id: string) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const op = this.get(userId, id);

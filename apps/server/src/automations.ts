@@ -22,7 +22,7 @@ import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { Live } from "./live";
 import type { InternalOrder, Trading } from "./trading";
-import { addPaused, clearPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses, clearPaused } from "./tasks";
 import { notFound } from "./owner";
 import { claimId } from "./client-ids";
 import { generation, isActive } from "./active";
@@ -286,6 +286,7 @@ export class Automations {
 
   /** REQ-AUTO-008: reanudar siempre es una acción explícita del operador. */
   resume(userId: string, id: string) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const t = this.mine(userId, id);
     if (t.status !== "PAUSED") throw bad("Solo se puede reanudar una tarea en pausa.", 409);
@@ -295,7 +296,7 @@ export class Automations {
     const st: AutoState = { ...t.state, waiting: null, nextAt: t.state.nextAt !== null && t.state.nextAt < now ? now : t.state.nextAt };
     this.save(id, st);
     this.transition(id, ["PAUSED"], "RUNNING");
-    clearPaused(this.db(), userId, [id]);
+    clearPaused(this.db(), userId, [id], "automatización");
     logActivity(this.db(), userId, "auto.resume", `«${t.label}» reanudada`);
     return this.view(userId, id);
   }
@@ -303,7 +304,7 @@ export class Automations {
   stopTask(userId: string, id: string) {
     const t = this.mine(userId, id);
     if (!this.transition(id, ["IDLE", "RUNNING", "PAUSED"], "STOPPED")) throw bad("La tarea ya no está activa.", 409);
-    clearPaused(this.db(), userId, [id]);
+    clearPaused(this.db(), userId, [id], "automatización");
     const st = { ...t.state, waiting: null, endReason: "Parada por el operador." };
     this.save(id, st);
     if (t.state.order) {
@@ -358,7 +359,7 @@ export class Automations {
     const t = this.mine(userId, id);
     if (t.status === "RUNNING" || t.status === "PAUSED") throw bad("Para la tarea antes de borrarla.", 409);
     this.db().prepare("DELETE FROM task WHERE id = ? AND user_id = ?").run(id, userId);
-    clearPaused(this.db(), userId, [id]);
+    clearPaused(this.db(), userId, [id], "automatización");
     logActivity(this.db(), userId, "auto.delete", `«${t.label}» borrada`);
     return { ok: true };
   }

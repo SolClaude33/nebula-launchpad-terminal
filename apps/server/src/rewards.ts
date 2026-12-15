@@ -12,7 +12,8 @@ import { randomUUID } from "node:crypto";
 import type { DB } from "./db";
 import { logActivity } from "./db";
 import { notFound } from "./owner";
-import { addPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses } from "./tasks";
+import { claimId } from "./client-ids";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -78,11 +79,12 @@ export class Rewards {
     const funder = opts.fund ? this.defaultFunder(userId) : undefined;
     if (opts.fund && !funder) throw Object.assign(new Error("No hay un funder predeterminado del que recargar."), { statusCode: 400 });
     const addrs = [...new Set([...wallets.map((w) => w.address), ...(funder ? [funder.address] : [])])];
+    const id = randomUUID();
+    claimId(this.db(), "claim", id, userId);
     const [fees, sol] = await Promise.all([chain.adapter.claimableFees(wallets.map((w) => w.address)), chain.reader.balances(addrs)]);
     const fee = this.fee(userId);
     const rentMin = funder ? await chain.transfers.rentExemptMin() : 0n;
     const topupFee = funder ? chain.transfers.feeOf((await chain.transfers.build(funder.address, [{ to: wallets[0].address, lamports: 1n }]))[0], userId) : 0n;
-    const id = randomUUID();
     // REQ-COST-001: el neto sale de simular el reclamo y leer el saldo posterior de la wallet. Así incluye
     // la fee de red y el rent de las cuentas que crea (p. ej. la WSOL del vault de PumpSwap la primera vez).
     type Row = { w: (typeof wallets)[number]; expected: bigint; cost: bigint; skip: string | null; topup: bigint | null };
@@ -190,6 +192,7 @@ export class Rewards {
   }
 
   async resume(userId: string, id: string) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const v = this.view(userId, id);

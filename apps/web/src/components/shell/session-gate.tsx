@@ -60,15 +60,16 @@ function PausedDialog({ status }: { status: SessionStatus }) {
   const set = useSession((s) => s.set);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const ack = async (ids?: string[]) => set(await api<SessionStatus>("/auth/paused/ack", { method: "POST", body: ids ? { ids } : {} }));
-  const resume = async (id: string) => {
-    setBusy(id);
+  const confirmPause = async (item?: SessionStatus["paused"][number]) => {
+    setBusy(item ? `${item.kind}:${item.id}` : "all");
     setError("");
     try {
-      const kind = status.paused.find((p) => p.id === id)?.kind;
-      const path = kind === "lanzamiento" ? `/launches/${id}/resume` : kind === "orden" ? `/trade/${id}/resume` : kind === "reclamo" ? `/rewards/${id}/resume` : kind === "rent" ? `/reclaim/${id}/resume` : kind === "automatización" ? `/automations/${id}/resume` : `/operations/${id}/resume`;
-      await api(path, { method: "POST", body: {} });
-      await ack([id]);
+      if (item) {
+        const { id, kind } = item;
+        const path = kind === "lanzamiento" ? `/launches/${id}/resume` : kind === "orden" ? `/trade/${id}/resume` : kind === "reclamo" ? `/rewards/${id}/resume` : kind === "rent" ? `/reclaim/${id}/resume` : kind === "automatización" ? `/automations/${id}/resume` : `/operations/${id}/resume`;
+        await api(path, { method: "POST", body: {} });
+      }
+      set(await api<SessionStatus>("/auth/paused/ack", { method: "POST", body: item ? { ids: [item.id] } : {} }));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -83,12 +84,12 @@ function PausedDialog({ status }: { status: SessionStatus }) {
         <p className="mt-1 text-[13px] text-muted">Se pausó al reiniciar el servidor. Nada que mueva fondos se reanuda sin tu confirmación; al reanudar no se repite lo que ya se envió.</p>
         <ul className="mt-4 space-y-1.5">
           {status.paused.map((p) => (
-            <li key={p.id} className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-line bg-surface-2/50 px-3 py-2 text-[13px]">
+            <li key={`${p.kind}:${p.id}`} className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-line bg-surface-2/50 px-3 py-2 text-[13px]">
               <span className="flex-1">{p.label}</span>
               <span className="chip h-5 px-1.5 text-[10.5px]">{p.kind}</span>
               {["operación", "lanzamiento", "orden", "reclamo", "automatización", "rent"].includes(p.kind) ? (
-                <button onClick={() => resume(p.id)} disabled={!!busy} className="btn h-7 px-2.5 text-[12px]">
-                  {busy === p.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+                <button onClick={() => confirmPause(p)} disabled={!!busy} className="btn h-7 px-2.5 text-[12px]">
+                  {busy === `${p.kind}:${p.id}` ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
                   Reanudar
                 </button>
               ) : (
@@ -97,9 +98,9 @@ function PausedDialog({ status }: { status: SessionStatus }) {
             </li>
           ))}
         </ul>
-        {error && <p className="mt-2 text-[12.5px] text-sell">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-[12.5px] text-sell">{error}</p>}
         <div className="mt-5 flex justify-end">
-          <button autoFocus onClick={() => ack()} disabled={!!busy} className="btn h-9 px-4 text-[13px]">
+          <button autoFocus onClick={() => confirmPause()} disabled={!!busy} className="btn h-9 px-4 text-[13px]">
             Mantener el resto en pausa
           </button>
         </div>

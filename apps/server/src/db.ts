@@ -406,6 +406,12 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT DISTINCT 'task', r.task_id, COALESCE(o.user_id, ''), r.at FROM task_run r LEFT JOIN trade_order o ON o.id = r.order_id;
   CREATE INDEX client_id_by_id ON client_id(id);
   `,
+  // owner: reservar las vistas previas de todas las cuentas, conservando el dueño y los choques históricos.
+  `
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'operation', id, user_id, created_at FROM operation;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'claim', id, user_id, created_at FROM claim;
+  INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'reclaim', id, user_id, created_at FROM reclaim;
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */

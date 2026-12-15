@@ -7,7 +7,7 @@ import type { Profile } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet, kvSet, logActivity } from "./db";
 import { notFound, ownAddresses, ownedWallet } from "./owner";
-import { addPaused, clearPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses, clearPaused } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -896,6 +896,7 @@ export class Launches {
   }
 
   async resume(userId: string, id: string) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const r = this.mine(userId, id);
     // Programado en pausa: si su hora aún no ha llegado vuelve a esperar; si ya pasó, confirmar = lanzar ahora
@@ -903,13 +904,13 @@ export class Launches {
       const gen = generation(userId);
       assertActive(this.db(), userId, gen);
       if ((r.scheduled_at ?? 0) > this.clock()) {
-        clearPaused(this.db(), userId, [id]);
+        clearPaused(this.db(), userId, [id], "lanzamiento");
         this.db().prepare("UPDATE launch SET schedule_state = 'WAITING', schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND schedule_state = 'PAUSED'").run(this.clock(), id, userId);
         return this.view(userId, id);
       }
       // ya vencido: confirmar = lanzar ahora, así que antes se mira el cupo (si no cabe, sigue en pausa y 429)
       this.assertLaunchSlot(userId, id);
-      clearPaused(this.db(), userId, [id]);
+      clearPaused(this.db(), userId, [id], "lanzamiento");
       await this.fire({ id, state: "PAUSED", at: r.scheduled_at, fp: r.preflight_fp, gen });
       return this.view(userId, id);
     }
@@ -975,7 +976,7 @@ export class Launches {
     if (r.status !== "PREPARED" || !r.scheduled_at || !["WAITING", "PAUSED", "FAILED"].includes(r.schedule_state ?? "")) throw Object.assign(new Error("No hay un lanzamiento programado que cancelar."), { statusCode: 409 });
     if (r.schedule_state === "WAITING" && this.clock() > r.scheduled_at - SCHEDULE_CANCEL_CUTOFF_MS) throw Object.assign(new Error("Faltan menos de 10 s: ya no se puede cancelar."), { statusCode: 409 });
     this.db().prepare("UPDATE launch SET scheduled_at = NULL, schedule_state = NULL, schedule_error = NULL, updated_at = ? WHERE id = ? AND user_id = ?").run(this.clock(), id, userId);
-    clearPaused(this.db(), userId, [id]);
+    clearPaused(this.db(), userId, [id], "lanzamiento");
     logActivity(this.db(), userId, "launch.unschedule", `Lanzamiento de $${(JSON.parse(r.config) as Stored).symbol} desprogramado`);
     return this.show(id);
   }

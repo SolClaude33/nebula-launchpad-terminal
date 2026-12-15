@@ -40,8 +40,23 @@ export function addPaused(db: DB, userId: string, item: PausedItem) {
   if (!list.some((p) => p.id === item.id && p.kind === item.kind)) kvSet(db, key(userId), JSON.stringify([...list, item]));
 }
 
-export function clearPaused(db: DB, userId: string, ids?: string[]) {
+/** Antes de reanudar o acusar, comprobar toda la selección. En bases antiguas dos tipos podían compartir id. */
+export function assertUnambiguousPauses(db: DB, userId: string, ids?: string[]) {
   const list = pausedList(db, userId);
-  const left = ids ? list.filter((p) => !ids.includes(p.id)) : [];
+  const selected = ids && new Set(ids);
+  const kinds = new Map<string, string>();
+  for (const { id, kind } of list) {
+    if (selected && !selected.has(id)) continue;
+    if (kinds.has(id) && kinds.get(id) !== kind)
+      throw Object.assign(new Error("Hay trabajos en pausa de distintos tipos con el mismo identificador. Pide al administrador que revise la lista antes de continuar."), { statusCode: 409, code: "AMBIGUOUS_PAUSE" });
+    kinds.set(id, kind);
+  }
+  return list;
+}
+
+export function clearPaused(db: DB, userId: string, ids?: string[], kind?: string) {
+  // Al parar o cancelar desde su pantalla el motor conoce el tipo exacto. El acuse del diálogo solo trae ids.
+  const list = kind ? pausedList(db, userId) : assertUnambiguousPauses(db, userId, ids);
+  const left = list.filter((p) => (kind && p.kind !== kind) || (ids && !ids.includes(p.id)));
   if (left.length !== list.length) kvSet(db, key(userId), JSON.stringify(left));
 }

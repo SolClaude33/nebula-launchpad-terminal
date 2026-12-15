@@ -3,13 +3,13 @@
 // inserción y la lectura), así que hay que llamarlo ANTES de la primera espera de la petición. Una fila borrada no
 // libera su id: otra cuenta nunca hereda lo que colgaba de él (ejecuciones, órdenes hijas, envíos).
 //
-// Borrador/lanzamiento, orden y tarea son exclusivos entre sí: un id reservado para uno de esos tipos no vale para
-// otro (ni de la misma cuenta). Así la lista de pausas, su botón y su acuse pueden ir solo por id.
+// Todo lo que puede aparecer en la lista de pausas comparte un espacio de ids, incluso los UUID de las vistas
+// previas que genera el servidor. Ningún otro tipo de trabajo puede reutilizarlos, ni en la misma cuenta.
 import type { DB } from "./db";
 import { notFound } from "./owner";
 
-export type ClientIdKind = "launch" | "preset" | "order" | "task" | "tokenop";
-const WORK: ClientIdKind[] = ["launch", "order", "task"];
+export type ClientIdKind = "launch" | "preset" | "order" | "task" | "tokenop" | "operation" | "claim" | "reclaim";
+const WORK: ClientIdKind[] = ["launch", "order", "task", "operation", "claim", "reclaim"];
 
 /** Reserva `id` para `userId`. `"new"` si se acaba de reservar, `"mine"` si ya era suyo; de otra cuenta, 404. */
 export function claimId(db: DB, kind: ClientIdKind, id: string, userId: string, what = "No encontrado."): "new" | "mine" {

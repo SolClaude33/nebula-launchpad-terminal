@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto";
 import type { DB } from "./db";
 import { logActivity } from "./db";
 import { notFound } from "./owner";
-import { addPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses } from "./tasks";
+import { claimId } from "./client-ids";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -88,6 +89,7 @@ export class Reclaim {
     const owners = this.wallets(userId, walletIds);
     const busy = this.busyWallets(userId);
     const id = randomUUID();
+    claimId(this.db(), "reclaim", id, userId);
     type Row = { w: W; accounts: EmptyTokenAccount[]; expected: bigint; fee: bigint; skip: string | null };
     const rows: Row[] = [];
     for (const w of owners) {
@@ -170,6 +172,7 @@ export class Reclaim {
   }
 
   async resume(userId: string, id: string) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     const gen = generation(userId); // la cuenta tiene que seguir activa (misma generación) hasta que esto arranque
     this.locked();
     const v = this.view(userId, id);

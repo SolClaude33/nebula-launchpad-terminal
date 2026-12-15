@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { DB } from "./db";
 import { logActivity } from "./db";
 import { notFound } from "./owner";
-import { addPaused } from "./tasks";
+import { addPaused, assertUnambiguousPauses } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
@@ -237,6 +237,7 @@ export class Trading {
   }
 
   async resume(userId: string, id: string, internal = false, gen = generation(userId)) {
+    assertUnambiguousPauses(this.db(), userId, [id]);
     if (!this.vault.isUnlocked()) throw new VaultError("LOCKED", "La bóveda está bloqueada.");
     const v = this.view(userId, id);
     if (v.taskId && !internal) throw Object.assign(new Error("Esta orden pertenece a una automatización: se reanuda desde la tarea."), { statusCode: 409 });

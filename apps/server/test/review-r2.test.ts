@@ -91,7 +91,7 @@ describe("B2 · migración: ids de tareas borradas con órdenes hijas", () => {
     const db = ownerDb(tmpDir());
     db.exec("DROP INDEX client_id_by_id; DELETE FROM client_id;");
     db.prepare("INSERT INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES('auto-tborrada-1-1', 'm', 'buy', 'COMPLETED', ?, 0, 0, ?)").run(JSON.stringify({ taskId: "tborrada" }), OWNER);
-    db.pragma(`user_version = ${MIGRATIONS.length - 1}`);
+    db.pragma(`user_version = ${MIGRATIONS.findIndex((sql) => sql.includes("CREATE INDEX client_id_by_id"))}`);
     migrate(db);
     expect(db.prepare("SELECT user_id FROM client_id WHERE kind = 'task' AND id = 'tborrada'").get()).toEqual({ user_id: OWNER });
     expect(() => claimId(db, "task", "tborrada", "otra-cuenta")).toThrow();
