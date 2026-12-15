@@ -1,7 +1,8 @@
 // Revisión de los bloques 1 a 3, ronda 3. Solo datos temporales y cadena simulada.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { Keypair } from "@solana/web3.js";
+import { ComputeBudgetInstruction, Keypair, SystemInstruction, TransactionMessage, type VersionedTransaction } from "@solana/web3.js";
+import { SolanaSender } from "../src/chain/sender";
 import { createChain } from "../src/chain";
 import { RpcPool } from "../src/chain/rpc";
 import { migrate, MIGRATIONS } from "../src/db";
@@ -129,4 +130,29 @@ describe("B3 · revocación durante una espera", () => {
     expect(chain.ledger!.sent.has(`migrate:${m.mint}`)).toBe(false);
     expect(res).toMatchObject({ status: 403, json: { code: "ACCOUNT_DISABLED" } });
   });
+});
+
+it("M1 · presign conserva precio y propina por tipo mientras espera el blockhash", async () => {
+  const db = ownerDb();
+  onTestFinished(() => void db.close());
+  const payer = Keypair.generate().publicKey.toBase58();
+  const rpc = { getLatestBlockhash: async () => ({ blockhash: payer, lastValidBlockHeight: 1000 }) };
+  const pool = { run: async <T>(fn: (c: typeof rpc) => Promise<T>) => fn(rpc) } as unknown as RpcPool;
+  const settings = { price: 123, tipLamports: 4000n, enabled: true, simulated: true, endpoint: "" };
+  const sender = new SolanaSender(pool, () => db, () => new Uint8Array(64), {
+    computeUnitLimit: 200000, priorityMicroLamports: () => settings.price, jito: () => settings,
+  });
+  const g = gate(rpc, "getLatestBlockhash");
+  const pending = sender.presign(OWNER, (["buy", "transfer"] as const).map((kind) => ({
+    tx: { kind, payer, signers: [payer], payload: { instructions: [] } }, idempotencyKey: kind,
+  })));
+  await g.entered;
+  settings.price = 987;
+  settings.tipLamports = 9000n;
+  g.release();
+  // Leer las instrucciones que se han firmado, además de comprobar que transfer no paga propina.
+  const [buy, transfer] = (await pending).map(({ raw }) => TransactionMessage.decompile((raw as { vtx: VersionedTransaction }).vtx.message).instructions);
+  expect(ComputeBudgetInstruction.decodeSetComputeUnitPrice(buy[1]).microLamports).toBe(123n);
+  expect(SystemInstruction.decodeTransfer(buy[2]).lamports).toBe(4000n);
+  expect(transfer).toHaveLength(2);
 });

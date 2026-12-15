@@ -247,12 +247,14 @@ export class SolanaSender implements TxSender {
    * arman con la curva prevista, como las del bundle). Las emite `send({ presigned })` en cuanto toca.
    */
   async presign(owner: string, items: { tx: PreparedTx; idempotencyKey: string }[]): Promise<Presigned[]> {
-    // precio leído antes de esperar el blockhash, como en `build`
+    // Precio y propina de cada tipo salen de los mismos ajustes, antes de esperar el blockhash.
     const price = this.opts.priorityMicroLamports(owner);
+    const jito = this.jitoConfig(owner);
+    const tips = items.map(({ tx }) => tipFor(tx.kind, jito));
     const block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));
     const out: Presigned[] = [];
-    for (const it of items) {
-      const built = await this.build(it.tx, it.idempotencyKey, owner, { blockhash: block, price });
+    for (const [i, it] of items.entries()) {
+      const built = await this.build(it.tx, it.idempotencyKey, owner, { blockhash: block, price, tipLamports: tips[i] });
       out.push({ at: Date.now(), signature: built.signature, raw: built });
     }
     return out;
