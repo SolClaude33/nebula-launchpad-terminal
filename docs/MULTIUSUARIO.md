@@ -184,6 +184,16 @@ Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test
   - El bundle fija la priority fee junto con la propina.
 - **Sin test automático:** la cola única de la tabla de direcciones y la priority fee del bundle. Los dos son arreglos de una línea, revisados a mano.
 
+## Cierre de la ronda 3 (2026-12-15, Codex en su worktree, revisado por Claude)
+
+Codex dio la ronda 3 sin visto bueno: quedaban 2 bloqueantes y 1 menor. Los cerró él en `fbdcd68`, `0c1a3af`, `d1edbb8` y `4c3e870`, con los tests en `test/review-r3.test.ts` y `test/backups.test.ts`. Cada test falla si se quita su arreglo.
+- **Ids de las vistas previas:** operación, reclamo y rent entran en el registro (`client_id`) y son exclusivos con lanzamiento, orden y tarea. Una migración reserva los que ya existían. Si en la lista de pausas un id corresponde a más de un tipo (choques de antes de la migración), reanudar o acusar responde 409 `AMBIGUOUS_PAUSE` sin tocar nada, y el diálogo muestra el error.
+- **Tabla de direcciones y migración de prueba:** `ensure`, `deactivate`, `close` y `/dev/migrate` toman la generación al entrar. En `chain/types.ts` ya no tiene valor por defecto.
+- **Snipes preparados:** `presign` fija la priority fee y la propina antes de esperar el blockhash.
+- **Copias sin sesiones:** las copias automáticas se guardan sin `app_session`. Una copia se restaura fuera de línea con `pnpm --filter server exec tsx scripts/restore-backup.ts <copia> <directorio-nuevo>`, que escribe en un directorio nuevo y deja la base sin ninguna sesión.
+
+Checks en Claude: `pnpm typecheck` y `pnpm lint` limpios; `pnpm test` 441 pasan y 9 omitidos. Una de las mutaciones se repitió por separado y confirmó el resultado.
+
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
 - Ver la private key sin reconfirmar: quien robe una sesión abierta puede llevarse las claves de ese usuario.
