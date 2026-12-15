@@ -162,10 +162,9 @@
   --dur-3: 220ms;
   --dur-page: 420ms;
   --sidebar-w: 232px;
-  /* Armazón: barra superior, barra de estado inferior y (solo en pruebas) el aviso del perfil */
+  /* Armazón: barra superior y barra de estado inferior */
   --topbar-h: 44px;
   --status-h: 26px;
-  --banner-h: 0px;
   /* Escala de toda la interfaz: 1 salvo en pantallas grandes (ver la regla de abajo). Con `zoom` en la raíz las
      unidades de ventana también se multiplican, así que el alto de ventana «de verdad» es 100dvh / escala: usar
      siempre --vh100 en lugar de 100dvh (y `min-h-[var(--vh100)]` en lugar de `min-h-dvh`). */
@@ -877,7 +876,7 @@
 
 /* Alto útil bajo la barra superior y sobre la de estado: las pantallas de trabajo (Live, Wallets) lo llenan entero */
 .app-fill {
-  --app-height: calc(var(--vh100) - var(--topbar-h) - var(--status-h) - var(--banner-h));
+  --app-height: calc(var(--vh100) - var(--topbar-h) - var(--status-h));
   height: var(--app-height);
 }
 
@@ -931,20 +930,6 @@
 }
 .launch-fields .fcard {
   padding-block: calc(8px + var(--air) / 3);
-}
-.launch-description > .fcard,
-.launch-description .fcard > div,
-.launch-description textarea {
-  display: flex;
-  flex-direction: column;
-  flex: 1 0 auto;
-}
-.launch-description .fcard > div {
-  align-self: stretch;
-}
-.launch-preview {
-  width: min(60%, 112px + var(--air) * 9);
-  aspect-ratio: 1;
 }
 /* Esquema de Modo: las fichas crecen con el aire; la caja se ajusta a ellas */
 .diagram-chip,

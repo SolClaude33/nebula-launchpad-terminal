@@ -21,9 +21,9 @@ export const launchPresetFrom = (d: Draft) => Object.fromEntries(LAUNCH_KEYS.map
 
 /** Qué hay que revisar tras cargar un preset (ids de campo del asistente). */
 export type ReviewItem = "devWallet" | "plan";
-export const REVIEW_LABEL: Record<ReviewItem, { label: string; step: 4 }> = {
-  devWallet: { label: "la wallet dev y su saldo", step: 4 },
-  plan: { label: "el plan de compras y su financiación", step: 4 },
+export const REVIEW_LABEL: Record<ReviewItem, { label: string; step: 3 }> = {
+  devWallet: { label: "la wallet dev y su saldo", step: 3 },
+  plan: { label: "el plan de compras y su financiación", step: 3 },
 };
 
 /**

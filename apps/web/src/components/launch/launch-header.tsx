@@ -158,7 +158,7 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
       </div>
 
       <aside aria-label="Lanzamiento" className="flex shrink-0 items-center gap-2 text-[12.5px]">
-        <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-fill py-0.5 pr-3 pl-0.5" title={vanity ? "Mint personalizado reservado para ti" : ca ? "Dirección reservada para este borrador" : "La dirección se reserva al llegar a Revisar, o elige una personalizada en Cadena"}>
+        <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-fill py-0.5 pr-3 pl-0.5" title={vanity ? "Mint personalizado reservado para ti" : ca ? "Dirección reservada para este borrador" : "La dirección se reserva al llegar a Revisar, o elige una personalizada en Token"}>
           {d.image?.url && !d.image.type.startsWith("video") ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={d.image.url} alt="" className="size-7 shrink-0 rounded-full object-cover" />

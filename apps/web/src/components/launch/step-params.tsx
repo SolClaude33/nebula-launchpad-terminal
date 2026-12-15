@@ -203,7 +203,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
               </dl>
               <p className="mt-1.5 text-[11.5px] text-faint">
                 El dev buy y lo que compra cada wallet se ponen en{" "}
-                <button onClick={() => goto(4, "devBuy")} className="text-accent underline underline-offset-2 hover:text-fg">
+                <button onClick={() => goto(3, "devBuy")} className="text-accent underline underline-offset-2 hover:text-fg">
                   Wallets
                 </button>
                 .

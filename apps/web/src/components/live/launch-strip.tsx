@@ -93,7 +93,7 @@ function LaunchRejected({ id, symbol, checks, message }: { id: string; symbol: s
         )}
         {message && <p className="mt-4 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px] text-sell">{message}</p>}
         <div className="mt-5 flex gap-2">
-          <Link href={`/launch/new?draft=${encodeURIComponent(id)}&step=6`} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
+          <Link href={`/launch/new?draft=${encodeURIComponent(id)}&step=5`} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
             <ArrowLeft className="size-4" aria-hidden /> Volver a Revisar
           </Link>
         </div>
@@ -155,7 +155,7 @@ export function LaunchPending({ view, refresh, pending = null, id = null }: { vi
               <Play className="size-3.5" aria-hidden /> Reanudar
             </button>
           )}
-          <Link href={(failed || idle) && draftId ? `/launch/new?draft=${encodeURIComponent(draftId)}&step=6` : "/launches"} className="btn h-9 px-3 text-[13px]">
+          <Link href={(failed || idle) && draftId ? `/launch/new?draft=${encodeURIComponent(draftId)}&step=5` : "/launches"} className="btn h-9 px-3 text-[13px]">
             {failed || idle ? "Volver al asistente" : "Ver lanzamientos"}
           </Link>
         </div>

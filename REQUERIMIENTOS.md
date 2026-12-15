@@ -369,7 +369,7 @@ Ninguna referencia tiene modo de pruebas (Vortex lo admite de forma explícita).
 | TEST-ENV-005 | **Herramientas:** Playwright para E2E de interfaz y API, Vitest para unidades, una suite de contrato del adaptador y axe dentro de Playwright. |
 | TEST-ENV-006 | Un comando `pnpm test:e2e` levanta el validador, aplica los seeds y ejecuta toda la suite. Opcional: GitHub Actions si el repositorio lo tiene. |
 | TEST-ENV-007 | Prueba de humo en `mainnet` con montos mínimos (por ejemplo 0,01 SOL) antes de cada versión, siguiendo una checklist manual. |
-| TEST-ENV-008 | Banner visible "PERFIL DE PRUEBAS" en `test`. Las bóvedas de `test` y `mainnet` nunca se mezclan. |
+| TEST-ENV-008 | El perfil `test` se ve siempre: la etiqueta naranja «PRUEBAS» junto a la red en la barra superior y «perfil de pruebas» en la barra de estado (la franja superior se quitó el 2026-12-15 a petición de Nicol). Las bóvedas de `test` y `mainnet` nunca se mezclan. |
 
 ---
 

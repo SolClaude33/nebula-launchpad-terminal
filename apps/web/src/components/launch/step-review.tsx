@@ -91,7 +91,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
                     </h2>
                     <p className="num mt-0.5 text-[14px] font-medium text-muted">{d.symbol ? `$${d.symbol}` : "Sin símbolo"}</p>
                   </div>
-                  <Edit onClick={() => goto(2)} what="los metadatos" />
+                  <Edit onClick={() => goto(1)} what="los metadatos" />
                 </div>
                 <p className={`mt-2 line-clamp-2 max-w-[60ch] text-[13px] leading-relaxed ${d.description ? "text-muted" : "text-faint"}`}>{d.description || "Sin descripción."}</p>
               </div>
@@ -124,9 +124,9 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
               <span className="chip h-6 text-[11px]">Slippage {d.slippage} %</span>
               {/* tres lápices (Modo, Wallets, Parámetros): con el texto no caben en la misma línea que el título */}
               <span className="ml-auto flex gap-0.5">
-                <Edit onClick={() => goto(3)} what="el modo" label="" />
-                <Edit onClick={() => goto(4)} what="las wallets" label="" />
-                <Edit onClick={() => goto(5)} what="los parámetros" label="" />
+                <Edit onClick={() => goto(2)} what="el modo" label="" />
+                <Edit onClick={() => goto(3)} what="las wallets" label="" />
+                <Edit onClick={() => goto(4)} what="los parámetros" label="" />
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">

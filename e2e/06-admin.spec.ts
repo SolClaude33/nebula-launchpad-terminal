@@ -122,7 +122,7 @@ test("E2E-25 · dos pestañas: cambiar de cuenta en una recarga la otra y lo que
   // un borrador nuevo, aún sin guardar: su primer autoguardado con la cookie de otra cuenta lo crearía en esa cuenta
   const tab1 = await newPage(browser);
   await tab1.clock.install();
-  await loginUi(tab1, "/launch/new?new=1&step=2");
+  await loginUi(tab1, "/launch/new?new=1&step=1");
   await expect(tab1.locator("#name")).toBeVisible();
   const a = await api();
 

@@ -77,7 +77,7 @@ export function VanityMint({ draftId }: { draftId: string }) {
       </div>
 
       {/* Ventana alta: la forma de la dirección, en grande (la ligada o la que se busca) */}
-      <p aria-hidden className="num mt-3 hidden truncate rounded-[var(--radius-sm)] bg-[var(--field)] px-4 py-[calc(10px+var(--air)/2)] text-[length:calc(15px+var(--air)/3)] tracking-[0.02em] text-faint tall:block">
+      <p aria-hidden className="num mt-3 hidden truncate rounded-[var(--radius-sm)] bg-[var(--field)] px-4 py-[calc(10px+var(--air)/2)] text-[length:calc(15px+var(--air)/3)] tracking-[0.02em] text-faint [@media(min-height:1200px)]:block">
         {st?.bound ? (
           <span className="text-fg">{st.bound}</span>
         ) : (

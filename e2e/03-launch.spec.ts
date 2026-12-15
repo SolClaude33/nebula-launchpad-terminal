@@ -21,7 +21,7 @@ test.beforeAll(async () => {
   shared.set({ devL: dev });
 });
 
-test("REQ-LAUNCH-005 · con permiso, Cadena clona sola y Metadatos no repite el CA", async ({ page, context }, info) => {
+test("REQ-LAUNCH-005 · con permiso, Token clona solo y al recuperar el foco no repite el CA", async ({ page, context }, info) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
   await page.setViewportSize({ width: 1920, height: 1080 });
   const a = await loginApi();
@@ -41,7 +41,6 @@ test("REQ-LAUNCH-005 · con permiso, Cadena clona sola y Metadatos no repite el 
   await page.evaluate((ca) => navigator.clipboard.writeText(`  ${ca}\n`), mint);
   await page.goto("/launch/new?new=1");
   await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeVisible();
-  await step(page, "Metadatos");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const field = page.locator("#clone-mint");
   await expect(field).toHaveValue(mint);
@@ -49,10 +48,10 @@ test("REQ-LAUNCH-005 · con permiso, Cadena clona sola y Metadatos no repite el 
   await expect(page.locator("#symbol")).toHaveValue("AURA");
   await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeHidden();
   await expect(page.getByText("Guardado", { exact: true })).toBeVisible();
-  await page.screenshot({ path: info.outputPath("metadatos-1920.png") });
+  await page.screenshot({ path: info.outputPath("token-1920.png") });
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBe(720);
-  await page.screenshot({ path: info.outputPath("metadatos-1280.png") });
+  await page.screenshot({ path: info.outputPath("token-1280.png") });
   await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
   expect(requests).toEqual([{ mint }]);
 });
@@ -70,24 +69,21 @@ test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el 
     if (req.url().endsWith("/api/launches/clone")) requests++;
   });
   await copyAndFocus("A".repeat(88));
-  await page.goto("/launch/new?new=1&step=2");
+  await page.goto("/launch/new?new=1&step=1");
   const name = page.locator("#name");
   await name.fill("Mi borrador");
   await copyAndFocus("11111111111111111111111111111111");
   await expect(page.getByRole("button", { name: "Clonar 11111…11111" })).toBeVisible();
   await page.getByRole("button", { name: "Descartar sugerencia" }).click();
-  await step(page, "Cadena");
   await copyAndFocus("11111111111111111111111111111111");
-  await step(page, "Metadatos");
   await expect(page.locator("#clone-mint")).toHaveValue("");
   await expect(name).toHaveValue("Mi borrador");
   await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
   await step(page, "Modo");
   await copyAndFocus(mint);
-  await step(page, "Cadena");
+  await step(page, "Token");
   const suggestion = page.getByRole("button", { name: `Clonar ${mint.slice(0, 5)}…${mint.slice(-5)}` });
   await expect(suggestion).toBeVisible();
-  await step(page, "Metadatos");
   await expect(name).toHaveValue("Mi borrador");
   expect(requests).toBe(0);
   await suggestion.click();
@@ -96,7 +92,7 @@ test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el 
   await page.evaluate(() => navigator.clipboard.writeText(""));
 });
 
-test("REQ-LAUNCH-005 · solo pide permiso una vez por pestaña y solo lee en Cadena y Metadatos", async ({ page }) => {
+test("REQ-LAUNCH-005 · solo pide permiso una vez por pestaña y solo lee en Token", async ({ page }) => {
   await loginUi(page);
   await page.addInitScript(() => {
     let reads = 0;
@@ -106,18 +102,20 @@ test("REQ-LAUNCH-005 · solo pide permiso una vez por pestaña y solo lee en Cad
       return "A".repeat(88);
     } } });
   });
-  await page.goto("/launch/new?new=1&step=3");
+  await page.goto("/launch/new?new=1&step=2");
   await expect(page.getByRole("navigation", { name: "Pasos del lanzamiento" })).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator("html")).not.toHaveAttribute("data-reads");
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
   await expect(page.locator("#clone-mint")).toHaveValue("");
-  await step(page, "Cadena");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await step(page, "Modo");
+  await step(page, "Token");
+  await expect(page.locator("#clone-mint")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
   await page.reload();
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await expect(page.locator("#clone-mint")).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-reads");
 });
@@ -138,14 +136,13 @@ test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y en
     } } });
   });
   await page.goto("/launch/new?new=1");
-  await step(page, "Metadatos");
+  await expect(page.locator("#clone-mint")).toBeVisible();
   expect(await page.evaluate(async () => (await navigator.permissions.query({ name: "clipboard-read" as PermissionName })).state)).toBe("denied");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator("html")).not.toHaveAttribute("data-reads");
-  await step(page, "Cadena");
-  await page.getByRole("button", { name: "Clonar sus metadatos" }).click();
   const field = page.locator("#clone-mint");
   const paste = page.getByRole("button", { name: "Pegar", exact: true });
+  await paste.click();
   await expect(page.locator("html")).toHaveAttribute("data-reads", "1");
   await expect(field).toBeFocused();
   await expect(field).toHaveValue("");
@@ -170,7 +167,7 @@ test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y en
 
 test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el motivo; volver a subir lo habilita", async ({ page }) => {
   await loginUi(page, "/launch/new?new=1");
-  await step(page, "Metadatos"); // el asistente abre en «Cadena»
+  await step(page, "Token");
   await page.locator("#name").fill("Ipfs Roto");
   await page.locator("#symbol").fill("IPFS");
   // fallo forzado de la subida (la API local responde 502 como si Pinata hubiera caído)
@@ -183,7 +180,7 @@ test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el
   await expect(page.getByText("La subida falló. Vuelve a subir.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Lanzar", exact: true })).toBeDisabled();
   await page.unroute("**/api/launches/media");
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await page.getByRole("button", { name: /Volver a subir/ }).click();
   await expect(page.getByText(/Subida/).first()).toBeVisible();
   await step(page, "Revisar y lanzar");
@@ -192,7 +189,7 @@ test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el
 
 test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar desde Borradores sin perder nada", async ({ page }) => {
   await loginUi(page, "/launch/new?new=1");
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await page.locator("#name").fill("Medio Hecho");
   await page.locator("#symbol").fill("HALF");
   await page.locator("#description").fill("Borrador que sobrevive a un reinicio");
@@ -207,7 +204,7 @@ test("E2E-08 · rellenar a medias, cerrar con Esc, reiniciar la app y reanudar d
   const card = page.getByRole("listitem").filter({ hasText: "Medio Hecho" });
   await card.getByRole("button", { name: "Continuar" }).click();
   await page.waitForURL(/\/launch\/new\?draft=/);
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await expect(page.locator("#name")).toHaveValue("Medio Hecho");
   await expect(page.locator("#symbol")).toHaveValue("HALF");
   await expect(page.locator("#description")).toHaveValue("Borrador que sobrevive a un reinicio");
@@ -221,7 +218,7 @@ test("E2E-09 · programado a su hora: se reinicia el servidor y se lanza solo; o
   await page.getByRole("radio", { name: /Holder Rewards/ }).click();
   await expect(page.getByRole("radio", { name: /Holder Rewards/ })).toBeChecked();
   await expect(page.locator("#feeAck")).toHaveCount(0);
-  await step(page, "Metadatos");
+  await step(page, "Token");
   await page.locator("#name").fill("Reloj Programado");
   await page.locator("#symbol").fill("CLOCK");
   await page.locator('input[type="file"]').setInputFiles(PNG_FILE);
@@ -303,8 +300,8 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
     guardSec: "30",
     guardWhitelist: "",
   });
-  await loginUi(page, `/launch/new?draft=${id}&step=6`);
-  // abre directamente en «Revisar» (?step=6), con la venta de la dev a la vista
+  await loginUi(page, `/launch/new?draft=${id}&step=5`);
+  // abre directamente en «Revisar» (?step=5), con la venta de la dev a la vista
   await expect(page.getByRole("heading", { name: "Salto Al Live" })).toBeVisible();
   await expect(page.getByText(/vende el 50 % en T\+3 s/).first()).toBeVisible();
   const launch = page.getByRole("button", { name: "Lanzar", exact: true });
@@ -322,7 +319,7 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
   // no se preparó ni se envió nada
   expect((await a.fetch(`/api/launches/${id}`)).status()).toBe(404);
   await page.getByRole("link", { name: "Volver a Revisar" }).click();
-  await page.waitForURL(/\/launch\/new\?draft=.*step=6/);
+  await page.waitForURL(/\/launch\/new\?draft=.*step=5/);
   // el borrador sigue intacto y se puede volver a lanzar
   await expect(page.getByRole("heading", { name: "Salto Al Live" })).toBeVisible();
   await expect(page.getByText(/vende el 50 % en T\+3 s/).first()).toBeVisible();
@@ -355,7 +352,7 @@ test("E2E-25 · «Lanzar» abre el Live del token sin esperar al servidor; si la
   expect(v.sells).toHaveLength(1);
   expect(v.sells[0]).toMatchObject({ role: "dev", status: "OK", pct: 50 });
   // volver atrás al asistente no permite lanzar otra vez: enseña el lanzamiento hecho
-  await page.goto(`/launch/new?draft=${id}&step=6`);
+  await page.goto(`/launch/new?draft=${id}&step=5`);
   await expect(page.getByRole("link", { name: /Abrir en Live/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Lanzar", exact: true })).toHaveCount(0);
 });

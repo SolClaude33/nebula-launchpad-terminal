@@ -69,7 +69,7 @@ export function GroupLabel({ children, id }: { children: React.ReactNode; id?: s
 }
 
 /**
- * Opción dentro de un radiogroup. `large` (Cadena y Modo): en ventanas altas (`tall:`) la tarjeta crece con el aire
+ * Opción dentro de un radiogroup. `large` (Token y Modo): en ventanas altas (`tall:`) la tarjeta crece con el aire
  * del asistente (`--air`) y pasa a icono arriba y texto abajo; en ventanas bajas es la fila compacta de siempre.
  */
 const PICK_LG = "tall:min-h-[calc(68px+5*var(--air))] tall:flex-col tall:items-start tall:justify-between tall:gap-[calc(10px+var(--air)/2)] tall:py-[calc(12px+var(--air)/2)] tall:pl-[calc(14px+var(--air)/2)]";

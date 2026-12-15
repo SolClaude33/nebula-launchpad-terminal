@@ -251,8 +251,8 @@ export function bundleAmounts(d: Draft): bigint[] {
 }
 
 // ── Validación ─────────────────────────────────────────────────────
-/** `step`: 1 Cadena · 2 Metadatos · 3 Modo · 4 Wallets · 5 Parámetros (6 es Revisar y lanzar, sin pendientes propios). */
-export type Issue = { id: string; step: 1 | 2 | 3 | 4 | 5; field: string; message: string };
+/** `step`: 1 Token · 2 Modo · 3 Wallets · 4 Parámetros (5 es Revisar y lanzar, sin pendientes propios). */
+export type Issue = { id: string; step: 1 | 2 | 3 | 4; field: string; message: string };
 
 const urlOk = (v: string, hosts?: string[]) => {
   if (!v) return true;
@@ -328,24 +328,24 @@ export const DEV_BUFFER = 30_000_000n;
 export function issues(d: Draft, ctx: FundingCtx): Issue[] {
   const out: Issue[] = [];
   const fe = fieldErrors(d);
-  if (!d.name.trim()) out.push({ id: "name", step: 2, field: "name", message: "Falta el nombre del token." });
-  if (!d.symbol) out.push({ id: "symbol", step: 2, field: "symbol", message: "Falta el símbolo." });
-  if (!d.image) out.push({ id: "image", step: 2, field: "image", message: "Falta la imagen o el vídeo." });
-  else if (d.upload.status === "uploading") out.push({ id: "upload", step: 2, field: "image", message: "La subida no ha terminado." });
-  else if (d.upload.status === "error") out.push({ id: "upload", step: 2, field: "image", message: "La subida falló. Vuelve a subir." });
-  else if (d.upload.status !== "done") out.push({ id: "upload", step: 2, field: "image", message: "Sube la imagen." });
+  if (!d.name.trim()) out.push({ id: "name", step: 1, field: "name", message: "Falta el nombre del token." });
+  if (!d.symbol) out.push({ id: "symbol", step: 1, field: "symbol", message: "Falta el símbolo." });
+  if (!d.image) out.push({ id: "image", step: 1, field: "image", message: "Falta la imagen o el vídeo." });
+  else if (d.upload.status === "uploading") out.push({ id: "upload", step: 1, field: "image", message: "La subida no ha terminado." });
+  else if (d.upload.status === "error") out.push({ id: "upload", step: 1, field: "image", message: "La subida falló. Vuelve a subir." });
+  else if (d.upload.status !== "done") out.push({ id: "upload", step: 1, field: "image", message: "Sube la imagen." });
   for (const [k, v] of Object.entries(fe)) {
     if (!v) continue;
     // los montos (dev buy y compra de cada wallet) se ponen en el paso Wallets
-    const step = ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 2 : k.startsWith("guard") ? 3 : ["overlap", "bundle", "devBuy", "fixedAmount", "range", "amounts"].includes(k) ? 4 : 5;
+    const step = ["name", "symbol", "description", "x", "telegram", "web"].includes(k) ? 1 : k.startsWith("guard") ? 2 : ["overlap", "bundle", "devBuy", "fixedAmount", "range", "amounts"].includes(k) ? 3 : 4;
     out.push({ id: `fe-${k}`, step, field: k, message: v });
   }
-  if (!d.devWalletId) out.push({ id: "dev", step: 4, field: "devWallet", message: "Elige la wallet dev." });
-  if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 4, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
-  if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 4, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
-  if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 4, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
+  if (!d.devWalletId) out.push({ id: "dev", step: 3, field: "devWallet", message: "Elige la wallet dev." });
+  if (buysAfterCreate(d) && d.plan.length + (d.bundle ?? []).length === 0) out.push({ id: "plan", step: 3, field: "plan", message: "Añade al menos una wallet al bundle o al snipe, o usa el modo Manual." });
+  if ((d.bundle ?? []).length > 0 && !(ctx.tipLamports && ctx.tipLamports > 0n)) out.push({ id: "bundle-jito", step: 3, field: "bundle", message: "El bundle necesita Jito activado, con propina de al menos 1.000 lamports. Sin eso no se lanza." });
+  if ((d.bundle ?? []).length > 0 && ctx.bundleTransport === "unavailable" && (ctx.tipLamports ?? 0n) > 0n) out.push({ id: "bundle-transport", step: 3, field: "bundle", message: "Este perfil no llama al Block Engine. El bundle no se envía por el RPC porque no sería atómico." });
   const short = fundingNeeds(d, ctx).filter((n) => n.short > 0n).length;
-  if (short > 0) out.push({ id: "funding", step: 5, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
+  if (short > 0) out.push({ id: "funding", step: 4, field: "funding", message: `${short} wallets sin saldo suficiente. Financia desde el funder.` });
   return out;
 }
 

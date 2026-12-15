@@ -1,20 +1,20 @@
 "use client";
 
-// Asistente de lanzamiento en 6 pasos: Cadena · Metadatos · Modo · Wallets · Parámetros · Revisar y lanzar.
+// Asistente de lanzamiento en 5 pasos: Token · Modo · Wallets · Parámetros · Revisar y lanzar (hasta el 2026-12-15
+// Cadena y Metadatos eran dos pasos; un `?step=6` antiguo abre Revisar).
 // Sin raíl: las pestañas de pasos van centradas arriba, cada una con su estado (marca si está completo, punto
 // naranja si le falta algo), y el paso ocupa una columna reglada bajo UNA sola cabecera (`LaunchHeader`: el paso, el
 // token, el coste y el contador de pendientes), con un pie fijo para la navegación.
 // «Lanzar» es un solo clic: el servidor comprueba y lanza en la misma llamada (sin dry-run aparte).
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, Check, Palette, Rocket, RotateCcw, Save, Send, Settings2, SlidersHorizontal, Wallet, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Rocket, RotateCcw, Save, Send, Settings2, SlidersHorizontal, Wallet, X } from "lucide-react";
 import { useDraft } from "@/lib/draft";
 import { applyLaunchPreset, listPresets } from "@/lib/presets";
 import { toast } from "@/lib/toast";
 import { PresetMenu } from "./preset-menu";
 import { useLaunchRun } from "@/lib/launch-run";
 import { useLaunchData } from "./use-launch-data";
-import { StepChain } from "./step-chain";
 import { StepToken, useClone } from "./step-token";
 import { StepMode } from "./step-mode";
 import { StepWallets } from "./step-wallets";
@@ -24,8 +24,7 @@ import { LaunchHeader, usePendings, type StepMeta } from "./launch-header";
 
 /** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono). */
 const STEP_META: StepMeta[] = [
-  { name: "Cadena", title: "Nuevo lanzamiento", lead: "Elige el modo y el destino de las comisiones.", icon: Rocket },
-  { name: "Metadatos", title: "Datos del token", lead: "Cómo se ve tu token en el launchpad, los exploradores y las wallets.", icon: Palette },
+  { name: "Token", title: "Nuevo lanzamiento", lead: "Cómo se ve tu token, el modo del pad y a dónde van las comisiones.", icon: Rocket },
   { name: "Modo", title: "Modo de lanzamiento", lead: "Define el orden de las compras.", icon: Settings2 },
   { name: "Wallets", title: "Wallets", lead: "Un papel por wallet (dev, bundle o snipe) y cuánto compra cada una.", icon: Wallet },
   { name: "Parámetros", title: "Parámetros", lead: "Cuándo entra cada wallet y, si quieres, cuándo vende.", icon: SlidersHorizontal },
@@ -49,9 +48,9 @@ export function LaunchWizard() {
   const loadRun = useLaunchRun((s) => s.load);
   const { wallets, loaded } = useLaunchData();
   const set = useDraft((s) => s.set);
-  // ?step=6: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
+  // ?step=5: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
   const stepParam = Number(params.get("step"));
-  const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 && stepParam <= STEPS.length ? stepParam : 1);
+  const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 ? Math.min(stepParam, STEPS.length) : 1);
   const clone = useClone(d.draftId, hydrated ? step : 0);
   const { blockers: pendings } = usePendings();
 
@@ -99,7 +98,7 @@ export function LaunchWizard() {
   }, [router]);
 
   const goto = (s: number, field?: string) => {
-    if (s > 2) clone.clear();
+    if (s > 1) clone.clear();
     setStep(Math.min(STEPS.length, Math.max(1, s)));
     window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     if (field)
@@ -154,12 +153,11 @@ export function LaunchWizard() {
         <LaunchHeader step={step} meta={STEP_META[step - 1]} names={STEPS} goto={goto} />
 
         <main key={step} className="grid flex-auto grid-cols-[minmax(0,1fr)]">
-          {step === 1 && <StepChain clone={clone} onClone={() => { void clone.paste(); goto(2, "clone-mint"); }} />}
-          {step === 2 && <StepToken clone={clone} />}
-          {step === 3 && <StepMode />}
-          {step === 4 && <StepWallets />}
-          {step === 5 && <StepParams goto={goto} />}
-          {step === 6 && <StepReview goto={goto} />}
+          {step === 1 && <StepToken clone={clone} />}
+          {step === 2 && <StepMode />}
+          {step === 3 && <StepWallets />}
+          {step === 4 && <StepParams goto={goto} />}
+          {step === 5 && <StepReview goto={goto} />}
         </main>
 
         <footer className="sticky bottom-[var(--status-h)] z-20 flex shrink-0 items-center gap-2 bg-bg px-4 py-2">

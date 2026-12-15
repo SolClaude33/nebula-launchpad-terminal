@@ -1,13 +1,18 @@
 "use client";
 
-// Paso 2 · Metadatos editables del token, imagen y clonación por CA.
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+// Paso 1 · Token (Nicol, 2026-12-15: Cadena y Metadatos en un solo paso). Izquierda: los datos del token y el
+// launchpad (modo del pad y destino de las comisiones). Derecha: la imagen con la clonación por CA y la dirección
+// del token (vanity, opcional y plegable). Cabe entero a 1280 × 720.
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { isSolanaAddress } from "@nebula/shared";
 import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
+import { uiZoom } from "@/lib/ui-zoom";
 import { fieldErrors, useDraft, type Draft } from "@/lib/draft";
 import { FieldCard, GroupLabel } from "./ui";
+import { LaunchpadIsle } from "./step-chain";
+import { VanityMint } from "./vanity-mint";
 
 const IMG_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 const VID_TYPES = ["video/mp4", "video/webm"];
@@ -87,47 +92,44 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
   ] as const;
 
   return (
-    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_400px] min-[106rem]:grid-cols-[minmax(0,1fr)_38%]">
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_340px] min-[94rem]:grid-cols-[minmax(0,1fr)_400px] min-[106rem]:grid-cols-[minmax(0,1fr)_440px]">
+      <div className="flex min-w-0 flex-col gap-2">
         {/* ── TOKEN ── */}
-        <section aria-label="Token" className="isle flex flex-col">
+        <section aria-label="Token" className="isle shrink-0">
           <p className="sec-head">Token</p>
-          <div className="launch-body launch-fields flex flex-auto flex-col">
-            <div>
-              <GroupLabel>Identidad</GroupLabel>
-              <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
-                <FieldCard id="name" label="Nombre" hint={<span className="num">{d.name.length}/32</span>} icon={<Tag className="size-[18px]" strokeWidth={2.3} />} on={!!d.name.trim()} error={fe.name}>
-                  <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} aria-describedby={fe.name ? "name-msg" : undefined} placeholder="Mi token" className="fcard-input" />
-                </FieldCard>
-                <FieldCard id="symbol" label="Símbolo" hint="A a Z y 0 a 9" icon={<DollarSign className="size-[18px]" strokeWidth={2.3} />} on={!!d.symbol} error={fe.symbol}>
-                  <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} aria-describedby={fe.symbol ? "symbol-msg" : undefined} placeholder="TICK" className="fcard-input num uppercase" />
-                </FieldCard>
-              </div>
+          <div className="launch-fields flex flex-col gap-3 px-4 pt-1 pb-4">
+            <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3">
+              <FieldCard id="name" label="Nombre" hint={<span className="num">{d.name.length}/32</span>} icon={<Tag className="size-[18px]" strokeWidth={2.3} />} on={!!d.name.trim()} error={fe.name}>
+                <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} aria-describedby={fe.name ? "name-msg" : undefined} placeholder="Mi token" className="fcard-input" />
+              </FieldCard>
+              <FieldCard id="symbol" label="Símbolo" hint="A a Z y 0 a 9" icon={<DollarSign className="size-[18px]" strokeWidth={2.3} />} on={!!d.symbol} error={fe.symbol}>
+                <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} aria-describedby={fe.symbol ? "symbol-msg" : undefined} placeholder="TICK" className="fcard-input num uppercase" />
+              </FieldCard>
             </div>
 
-            <FieldCard id="description" className="launch-description flex flex-auto flex-col" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} on={!!d.description.trim()} error={fe.description}>
-              <textarea id="description" rows={3} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby={fe.description ? "description-msg" : undefined} placeholder="Qué es y por qué existe, en dos frases." className="fcard-input mt-0.5 resize-y !text-[14px] !font-normal leading-relaxed" />
+            <FieldCard id="description" top label="Descripción" hint={<>opcional · <span className="num">{d.description.length}/500</span></>} icon={<BookOpen className="size-[18px]" strokeWidth={2.3} />} on={!!d.description.trim()} error={fe.description}>
+              <textarea id="description" rows={2} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} aria-describedby={fe.description ? "description-msg" : undefined} placeholder="Qué es y por qué existe, en dos frases." className="fcard-input mt-0.5 resize-y !text-[14px] !font-normal leading-relaxed tall:min-h-[4.6em]" />
             </FieldCard>
 
-            <div>
-              <GroupLabel>
-                Enlaces <span className="tracking-normal text-faint normal-case">· opcionales</span>
-              </GroupLabel>
-              <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-                {links.map(([key, text, ph, value, Icon]) => (
-                  <FieldCard key={key} id={key} label={text} icon={<Icon className="size-[18px]" strokeWidth={2.3} />} on={!!value} error={fe[key]}>
-                    <input id={key} value={value} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} aria-describedby={fe[key] ? `${key}-msg` : undefined} placeholder={ph} className="fcard-input !text-[13.5px]" />
-                  </FieldCard>
-                ))}
-              </div>
+            <div role="group" aria-label="Enlaces (opcionales)" className="grid grid-cols-1 gap-3 xl:grid-cols-3">
+              {links.map(([key, text, ph, value, Icon]) => (
+                <FieldCard key={key} id={key} label={text} hint="opcional" icon={<Icon className="size-[18px]" strokeWidth={2.3} />} on={!!value} error={fe[key]}>
+                  <input id={key} value={value} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} aria-describedby={fe[key] ? `${key}-msg` : undefined} placeholder={ph} className="fcard-input !text-[13.5px]" />
+                </FieldCard>
+              ))}
             </div>
           </div>
         </section>
 
-        {/* ── IMAGEN ── */}
-        <section aria-label="Imagen" className="isle flex flex-col">
+        <LaunchpadIsle />
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-2">
+        {/* ── IMAGEN y clonar ── */}
+        <section aria-label="Imagen" className="isle shrink-0">
           <p className="sec-head">Imagen</p>
-          <div className="launch-media flex flex-auto flex-col px-4 pt-2 pb-4">
-            <div className="fcard !items-center !gap-4 !p-[calc(12px+var(--air)/2)]">
+          <div className="px-4 pt-1 pb-4">
+            <div className="fcard !items-center !gap-4 !p-3">
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -139,7 +141,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
                   setDrag(false);
                   onFile(e.dataTransfer.files[0]);
                 }}
-                className={`launch-preview relative shrink-0 overflow-hidden rounded-[var(--radius-md)] border transition-colors ${drag ? "border-pick bg-[color-mix(in_oklab,var(--pick)_8%,transparent)]" : d.image ? "border-line-strong bg-[var(--field)]" : "border-dashed border-line-strong bg-[var(--field)]"}`}
+                className={`relative size-[112px] shrink-0 overflow-hidden rounded-[var(--radius-md)] border transition-colors ${drag ? "border-pick bg-[color-mix(in_oklab,var(--pick)_8%,transparent)]" : d.image ? "border-line-strong bg-[var(--field)]" : "border-dashed border-line-strong bg-[var(--field)]"}`}
               >
                 {d.image ? (
                   !d.image.url ? (
@@ -157,7 +159,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
                   <button onClick={() => fileRef.current?.click()} className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-center text-muted transition-colors hover:text-fg">
                     <Upload className="size-4" aria-hidden />
                     <span className="text-[12px] leading-snug">
-                      Arrastra o <span className="text-accent underline underline-offset-2">elige un archivo</span>
+                      Arrastra o <span className="text-fg underline underline-offset-2">elige un archivo</span>
                     </span>
                   </button>
                 )}
@@ -217,15 +219,53 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
                 </div>
               )}
             </div>
-            <p className="mt-3 text-[12px] leading-relaxed text-muted">La imagen se sube al elegirla; los metadatos, al lanzar. Sin subida terminada no se puede lanzar.</p>
+            <p className="mt-2 hidden text-[12px] leading-relaxed text-muted tall:block">La imagen se sube al elegirla; los metadatos, al lanzar. Sin subida terminada no se puede lanzar.</p>
 
-            <div className="mt-auto pt-[calc(20px+var(--air))]">
+            <div className="mt-3">
               <GroupLabel>Clonar metadatos</GroupLabel>
               <CloneBar clone={clone} />
             </div>
           </div>
         </section>
+
+        <VanityIsle draftId={d.draftId} />
+      </div>
     </div>
+  );
+}
+
+/**
+ * La dirección del token (mint vanity, opcional). Desplegada desde 1920 × 1080; en ventanas más bajas queda
+ * plegada en dos líneas para que el paso quepa entero (también a 1280 × 720). La vista previa grande de la dirección
+ * (`vanity-mint.tsx`) solo aparece desde 1200 px de alto.
+ */
+// ~940 px de CSS de alto (1920 × 1080 con la escala de pantallas grandes) es lo que necesita para caber abierta
+const roomy = () => window.innerHeight / uiZoom() >= 940;
+const onResize = (cb: () => void) => {
+  window.addEventListener("resize", cb);
+  return () => window.removeEventListener("resize", cb);
+};
+
+function VanityIsle({ draftId }: { draftId: string }) {
+  // sigue al alto de la ventana hasta que el operador la abre o la pliega a mano
+  const fits = useSyncExternalStore(onResize, roomy, () => false);
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const open = choice ?? fits;
+  const setOpen = (v: boolean) => setChoice(v);
+  return (
+    <section aria-label="Dirección del token" className="isle flex flex-auto flex-col">
+      <div className="sec-head justify-between">
+        <span>
+          Dirección del token <span className="tracking-normal text-faint normal-case">· opcional</span>
+        </span>
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="vanity-body" className="btn btn-ghost h-7 px-2.5 text-[12px] font-medium text-accent">
+          {open ? "Ocultar" : "Personalizar"}
+        </button>
+      </div>
+      <div id="vanity-body" className="px-4 pt-1 pb-4">
+        {open ? <VanityMint draftId={draftId} /> : <p className="text-[12.5px] leading-snug text-muted">Si no eliges una, se generará al preparar el lanzamiento.<span className="hidden tall:inline"> Puedes buscar una que empiece o termine como quieras, o importar su clave.</span></p>}
+      </div>
+    </section>
   );
 }
 
@@ -250,7 +290,7 @@ function canRead(state: PermissionState) {
   return true;
 }
 
-/** REQ-LAUNCH-005. Cadena y Metadatos comparten la misma lectura y sugerencia. */
+/** REQ-LAUNCH-005. Lectura del portapapeles y sugerencia del paso Token (el único que lee). */
 export function useClone(draftId: string, step: number) {
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
@@ -315,7 +355,7 @@ export function useClone(draftId: string, step: number) {
   });
 
   useEffect(() => {
-    if (step !== 1 && step !== 2) return;
+    if (step !== 1) return;
     let sequence = 0;
     async function read() {
       const turn = ++sequence;
@@ -353,7 +393,7 @@ export function useClone(draftId: string, step: number) {
     pasting.current = true;
     let address = "";
     try {
-      // Se invoca directamente en el clic, también al pasar de Cadena a Metadatos.
+      // Se invoca directamente en el clic: la lectura lleva el gesto del usuario.
       address = clipboardMint(await navigator.clipboard.readText());
     } catch {
       // Sin permiso o sin API, queda disponible la entrada manual.
@@ -416,7 +456,7 @@ function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
         </div>
       ) : <div className="mt-2 flex items-center gap-3">
         <p id="clone-hint" aria-live="polite" className={error ? "flex-1 text-[12px] text-sell" : "flex-1 text-[12px] text-muted"}>
-          {error ?? (busy ? "Cargando metadatos…" : uploading ? "Espera a que termine la subida." : "Al pegar un CA se copian los datos al borrador. Puedes editarlos antes de lanzar.")}
+          {error ?? (busy ? "Cargando metadatos…" : uploading ? "Espera a que termine la subida." : "Se copian al borrador y puedes editarlos.")}
         </p>
         <button type="submit" disabled={!isSolanaAddress(address) || busy || uploading} className="btn h-8 shrink-0 px-3 text-[12.5px]">
           {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Copy className="size-3.5" aria-hidden />} Clonar

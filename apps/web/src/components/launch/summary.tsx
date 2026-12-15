@@ -188,11 +188,11 @@ export function LaunchEstimates() {
           <span className="num shrink-0 text-fg">{q ? `${q.graduationPct.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` : "N/D"}</span>
         </p>
       </div>
-      <dl className="mt-2 grid grid-cols-4 gap-x-3 text-[12.5px]">
+      <dl className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-2 text-[12.5px]">
         {rows.map(([k, v, t], i) => (
-          <div key={k} className="min-w-0">
+          <div key={k} className="shrink-0">
             <dt className="flex items-center gap-1 text-[12px] text-muted">
-              <span className="truncate">{k}</span> <Tip text={t} align={i > 1 ? "right" : "left"} />
+              <span className="whitespace-nowrap">{k}</span> <Tip text={t} align={i > 1 ? "right" : "left"} />
             </dt>
             <dd className="num mt-0.5 text-[14px] font-medium">{v}</dd>
           </div>
@@ -241,7 +241,7 @@ export function useLaunchAction() {
 
   // Con todo listo: mint reservado, ruta del Live y gráfico precargados (el clic ya no espera a nada)
   const armed = blockers.length === 0 && ready && !launched && !chainOff;
-  // se pide cada vez que se llega aquí con todo listo: el mint pudo cambiar en Cadena (vanity) desde la última vez
+  // se pide cada vez que se llega aquí con todo listo: el mint pudo cambiar en Token (vanity) desde la última vez
   useEffect(() => {
     if (armed) void reserve(d.draftId);
   }, [armed, reserve, d.draftId]);
@@ -276,8 +276,8 @@ export function useLaunchAction() {
 }
 
 /** Panel de lanzamiento del último paso: lo que falta, lo que falló al comprobar, programar y el estado del lanzamiento. */
-/** Los cinco pasos que se comprueban antes de lanzar (la numeración de `Issue.step`). */
-const PREFLIGHT = ["Cadena y comisiones", "Metadatos", "Modo", "Wallets", "Parámetros"];
+/** Los cuatro pasos que se comprueban antes de lanzar (la numeración de `Issue.step`). */
+const PREFLIGHT = ["Token y comisiones", "Modo", "Wallets", "Parámetros"];
 
 export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => void }) {
   const d = useDraft((s) => s.draft);
@@ -298,7 +298,7 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
   if (launched) return <div className="isle p-4">{<LaunchResult />}</div>;
   return (
     <div className="isle p-4" aria-live="polite">
-      {/* Prevuelo: los cinco pasos, cada uno con su marca; lo que falta, con su «Corregir» */}
+      {/* Prevuelo: los cuatro pasos, cada uno con su marca; lo que falta, con su «Corregir» */}
       <p className="telemetry mb-2.5">{blockers.length ? `Falta para lanzar · ${blockers.length}` : "Listo para lanzar"}</p>
       <ul className="space-y-1.5">
         {PREFLIGHT.map((name, i) => {
