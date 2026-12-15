@@ -1048,3 +1048,46 @@
     }
   }
 }
+
+/* «Cómo funciona» de Modo: el plan en bucle. Un cabezal recorre el esquema y cada pastilla se enciende al pasar
+   (su retardo `--d` lo pone el componente según su posición). Sin movimiento, el esquema queda estático. */
+@keyframes mode-sweep {
+  0% { left: 0; opacity: 0; }
+  5% { opacity: 1; }
+  84% { opacity: 1; }
+  88% { left: 100%; opacity: 0; }
+  100% { left: 100%; opacity: 0; }
+}
+@keyframes mode-pulse {
+  0% { box-shadow: 0 0 0 0 transparent; filter: brightness(1); }
+  5% { box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 32%, transparent); filter: brightness(1.45); }
+  28% { box-shadow: 0 0 0 0 transparent; filter: brightness(1); }
+  100% { box-shadow: 0 0 0 0 transparent; filter: brightness(1); }
+}
+@layer components {
+  .mode-head {
+    position: absolute;
+    top: -6px;
+    bottom: 18px;
+    z-index: 1;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 2px;
+    background: var(--text);
+    box-shadow: 0 0 12px 1px color-mix(in oklab, var(--text) 45%, transparent);
+    pointer-events: none;
+    animation: mode-sweep 3.6s linear infinite;
+  }
+  .mode-pulse {
+    animation: mode-pulse 3.6s ease-out infinite;
+    animation-delay: var(--d, 0s);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mode-head {
+    display: none;
+  }
+  .mode-pulse {
+    animation: none;
+  }
+}

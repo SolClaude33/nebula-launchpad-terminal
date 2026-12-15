@@ -3,6 +3,7 @@
 // Paso 3 · Modo: tres tarjetas compactas (Quick, Pro, Manual), debajo «Cómo funciona» el modo elegido —un esquema
 // de fichas y un párrafo— y el Launch Guard. A la derecha, el plan de compra en solo lectura con las wallets que ya
 // están asignadas. Los perfiles no van aquí (están en Parámetros y en el menú «Perfiles»).
+import { useEffect, useRef } from "react";
 import { Rocket, Timer, Zap } from "lucide-react";
 import { QUICK_GAP_MS, bundleAmounts, buysAfterCreate, delayTimeline, fmtAfter, planAmounts, toLamports, useDraft } from "@/lib/draft";
 import { fmtLamports } from "@/lib/chain";
@@ -18,11 +19,32 @@ const MODES: { id: ModeId; title: string; tag: string; icon: typeof Rocket }[] =
   { id: "manual", title: "Manual", tag: "Solo la dev", icon: Rocket },
 ];
 
-const chip = "diagram-chip inline-flex items-center rounded-[var(--radius-xs)] border tabular-nums whitespace-nowrap";
+const chip = "diagram-chip mode-pulse inline-flex items-center rounded-[var(--radius-xs)] border tabular-nums whitespace-nowrap";
 
 /** Esquema del modo: fichas en fila, con un corchete bajo lo que va junto. */
+/** Duración del recorrido del cabezal en «Cómo funciona» (la parte visible del ciclo de 3,6 s de `.mode-head`). */
+const SWEEP_S = 3.6 * 0.88;
+
 function HowItWorks({ id }: { id: ModeId }) {
   const m = MODES.find((x) => x.id === id)!;
+  // Cada pastilla se enciende cuando el cabezal pasa por ella: su retardo sale de su posición en el esquema
+  const diagram = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = diagram.current;
+    if (!el) return;
+    const place = () => {
+      const w = el.offsetWidth || 1;
+      for (const c of el.querySelectorAll<HTMLElement>(".mode-pulse")) {
+        let x = c.offsetWidth / 2;
+        for (let n: HTMLElement | null = c; n && n !== el; n = n.offsetParent as HTMLElement | null) x += n.offsetLeft;
+        c.style.setProperty("--d", `${((x / w) * SWEEP_S).toFixed(2)}s`);
+      }
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [id]);
   const Icon = m.icon;
   const group = (label: string, children: React.ReactNode, tone = "border-line-strong") => (
     <div className="flex flex-col items-center gap-1">
@@ -46,7 +68,9 @@ function HowItWorks({ id }: { id: ModeId }) {
         <span className="text-muted">Cómo funciona</span>
       </p>
       <div className="scroll-thin mt-[calc(10px+var(--air)/2)] overflow-x-auto rounded-[var(--radius-sm)] bg-[var(--field)] px-3 pt-[calc(12px+var(--air)*1.5)] pb-[calc(8px+var(--air)*1.5)]">
-        <div className="mx-auto flex w-fit shrink-0 items-start gap-1.5">
+        {/* La animación (solo CSS, en bucle, sin movimiento con prefers-reduced-motion) recorre el plan en orden */}
+        <div key={id} ref={diagram} className="relative mx-auto flex w-fit shrink-0 items-start gap-1.5">
+          <span aria-hidden className="mode-head" />
           {group("una transacción", <span className={`${chip} border-line-strong bg-surface-2 font-medium text-fg`}>Creación + dev buy</span>)}
           {id !== "manual" &&
             group(
