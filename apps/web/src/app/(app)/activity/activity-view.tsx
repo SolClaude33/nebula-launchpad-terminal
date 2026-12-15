@@ -7,6 +7,7 @@ import { ScrollText } from "lucide-react";
 import type { ActivityDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
 import { DiagnosticsButton } from "@/components/settings/diagnostics-button";
+import { useSession } from "@/lib/session";
 
 const FILTERS: [string, string][] = [
   ["", "Todo"],
@@ -26,6 +27,7 @@ const SENSITIVE = /^(wallets\.export|wallets\.delete|funds\.withdraw|vault\.(pas
 const PAGE = 50;
 
 export function ActivityView() {
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
   const [kind, setKind] = useState("");
   const [items, setItems] = useState<ActivityDto[] | null>(null);
   const [more, setMore] = useState(false);
@@ -55,7 +57,7 @@ export function ActivityView() {
           <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Actividad</h1>
           <p className="mt-1 max-w-[620px] text-[13px] text-muted">Registro local de lo que hiciste: exportaciones, retiros, lanzamientos, órdenes y cambios de ajustes. Nunca guarda claves ni secretos.</p>
         </div>
-        <DiagnosticsButton className="shrink-0" />
+        {isAdmin && <DiagnosticsButton className="shrink-0" />}
       </div>
 
       <div role="tablist" aria-label="Filtrar por tipo" className="mt-5 inline-flex flex-wrap gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">

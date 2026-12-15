@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Eye, EyeOff, LogIn } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import type { SessionStatus } from "@nebula/shared";
 import { api, ApiError, safeNext } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -67,12 +67,9 @@ export function LoginScreen() {
 
   return (
     <VaultFrame warp={phase === "done"} leaving={phase === "done"}>
-      <p className="telemetry rise mb-5 flex items-center gap-2" style={{ animationDelay: "60ms" }}>
-        <LogIn className="size-3" aria-hidden /> Acceso solo por invitación
-      </p>
       <Wordmark sub="Entra con el usuario y la contraseña que te dio el administrador." />
 
-      <form onSubmit={submit} className={`rise glass mt-9 w-full rounded-[var(--radius-xl)] p-5 ${phase === "checking" || phase === "done" ? "corona" : ""}`} style={{ animationDelay: "260ms" }}>
+      <form onSubmit={submit} className={`rise glass mt-8 w-full [@media(max-height:800px)]:mt-5 rounded-[var(--radius-xl)] p-5 ${phase === "checking" || phase === "done" ? "corona" : ""}`} style={{ animationDelay: "260ms" }}>
         <label htmlFor="username" className="mb-2 block text-[13px] font-medium">
           Usuario
         </label>
@@ -92,7 +89,7 @@ export function LoginScreen() {
           className="field h-11 rounded-[var(--radius-md)] text-[15px]"
         />
 
-        <label htmlFor="password" className="mt-4 mb-2 block text-[13px] font-medium">
+        <label htmlFor="password" className="mt-3 mb-2 block text-[13px] font-medium">
           Contraseña
         </label>
         <div className={`relative ${phase === "error" ? "animate-[shake_380ms_var(--ease)]" : ""}`} key={message + wait}>
@@ -111,7 +108,6 @@ export function LoginScreen() {
               if (phase === "error") setPhase("idle");
             }}
             onKeyUp={(e) => setCaps(e.getModifierState("CapsLock"))}
-            placeholder="••••••••••••"
             className="field num h-12 rounded-[var(--radius-md)] pr-11 text-base tracking-wide"
           />
           <button type="button" onClick={() => setShow((s) => !s)} aria-label={show ? "Ocultar contraseña" : "Mostrar contraseña"} className="btn-ghost absolute top-1/2 right-1.5 grid size-9 -translate-y-1/2 place-items-center rounded-full text-muted hover:text-fg">
@@ -132,13 +128,13 @@ export function LoginScreen() {
           {phase === "idle" && !locked && caps && <span className="text-warn">Bloq Mayús está activado.</span>}
         </div>
 
-        <button type="submit" disabled={!canSubmit} className="cta mt-4 flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
+        <button type="submit" disabled={!canSubmit} className="cta mt-2 flex h-12 w-full items-center justify-center gap-2 text-[14px] font-semibold">
           {phase === "checking" ? "Entrando…" : "Entrar"}
           {phase !== "checking" && <ArrowRight className="size-4" aria-hidden />}
         </button>
       </form>
 
-      <p className="rise mt-6 max-w-sm text-center text-[12.5px] leading-relaxed text-faint" style={{ animationDelay: "340ms" }}>
+      <p className="rise mt-5 max-w-sm text-center text-[12.5px] leading-relaxed text-faint" style={{ animationDelay: "340ms" }}>
         ¿No tienes cuenta? Pídesela al administrador. Cada intento fallido alarga la espera.
       </p>
     </VaultFrame>

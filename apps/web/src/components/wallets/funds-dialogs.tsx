@@ -313,7 +313,7 @@ export function TransferDialog({ from, own, onClose, onDone }: { from: WalletDto
                 ))}
               </datalist>
               <p className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-warn">
-                <TriangleAlert className="size-3" aria-hidden /> Un retiro exige reconfirmar la contraseña. Las direcciones nuevas se marcan de forma destacada.
+                <TriangleAlert className="size-3" aria-hidden /> Revisa la dirección antes de retirar: las nuevas se marcan de forma destacada y piden confirmarlas.
               </p>
             </div>
           )}

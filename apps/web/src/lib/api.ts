@@ -13,6 +13,16 @@ export class ApiError extends Error {
 
 type Opts = { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; body?: unknown; raw?: boolean };
 
+/**
+ * Cuenta con la que esta pestaña cree estar (la fija `useSession`). Va en cada petición (`x-nox-user`): si otra
+ * pestaña cambió de cuenta, la API responde SESSION_CHANGED sin hacer nada y esta pestaña se recarga, así nunca
+ * envía datos de una cuenta (p. ej. el autoguardado de un borrador) con la cookie de otra.
+ */
+let expectedUser: string | null = null;
+export const setExpectedUser = (id: string | null) => {
+  expectedUser = id;
+};
+
 /** Pantallas sin sesión: no redirigen a sí mismas. */
 const AUTH_PAGES = ["/login", "/account/password"];
 
@@ -20,6 +30,7 @@ const AUTH_PAGES = ["/login", "/account/password"];
 export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
+  if (expectedUser) headers["x-nox-user"] = expectedUser;
   let res: Response;
   try {
     res = await fetch(`/api${path}`, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body), cache: "no-store", credentials: "same-origin" });
@@ -30,7 +41,8 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 500 && !data.code) throw new ApiError(503, "OFFLINE", "El servidor no responde.");
-    if (data.code === "BAD_SESSION") toAuthPage("/login");
+    if (data.code === "SESSION_CHANGED" && typeof window !== "undefined") window.location.reload();
+    else if (data.code === "BAD_SESSION") toAuthPage("/login");
     else if (data.code === "MUST_CHANGE_PASSWORD") toAuthPage("/account/password");
     throw new ApiError(res.status, data.code ?? "ERROR", data.message ?? `Error ${res.status}`, data.retryInSec ?? 0);
   }
@@ -46,5 +58,17 @@ function toAuthPage(page: string) {
   window.location.href = `${page}?next=${encodeURIComponent(next)}`;
 }
 
-/** `next` seguro: solo rutas propias (nunca `//otro-dominio`). */
-export const safeNext = (raw: string | null, fallback = "/") => (raw && raw.startsWith("/") && !raw.startsWith("//") ? raw : fallback);
+/**
+ * `next` seguro: solo rutas propias. Se rechazan `//otro`, barras invertidas y caracteres de control (el analizador
+ * de URL convierte una barra invertida o un tabulador en parte de otro origen) y se comprueba el origen tras normalizar.
+ */
+export function safeNext(raw: string | null, fallback = "/") {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(raw)) return fallback;
+  try {
+    const base = "http://nox.invalid";
+    const u = new URL(raw, base);
+    return u.origin === base ? `${u.pathname}${u.search}${u.hash}` : fallback;
+  } catch {
+    return fallback;
+  }
+}

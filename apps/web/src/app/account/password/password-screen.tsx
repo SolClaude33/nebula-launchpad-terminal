@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Eye, EyeOff, KeyRound, ShieldAlert } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, ShieldAlert } from "lucide-react";
 import { MIN_PASSWORD, type SessionStatus } from "@nebula/shared";
 import { api, ApiError, safeNext } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -67,12 +67,9 @@ export function PasswordScreen() {
 
   return (
     <VaultFrame warp={done} leaving={done}>
-      <p className="telemetry rise mb-5 flex items-center gap-2" style={{ animationDelay: "60ms" }}>
-        <KeyRound className="size-3" aria-hidden /> {user ? `Cuenta ${user.username}` : "Tu cuenta"}
-      </p>
-      <Wordmark sub={forced ? "Antes de entrar, elige tu propia contraseña." : "Cambia la contraseña de tu cuenta."} />
+      <Wordmark compact sub={forced ? `Antes de entrar, elige tu propia contraseña${user ? ` para ${user.username}` : ""}.` : `Cambia la contraseña de ${user ? user.username : "tu cuenta"}.`} />
 
-      <form onSubmit={submit} className="rise glass mt-8 w-full space-y-4 rounded-[var(--radius-xl)] p-5" style={{ animationDelay: "260ms" }}>
+      <form onSubmit={submit} className="rise glass mt-6 w-full space-y-3.5 rounded-[var(--radius-xl)] p-5 [@media(max-height:800px)]:mt-4" style={{ animationDelay: "260ms" }}>
         {user?.passwordResetByAdmin && (
           <p role="status" className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-warn/35 bg-[var(--warn-soft)] p-3 text-[12.5px] leading-relaxed">
             <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
@@ -127,7 +124,7 @@ export function PasswordScreen() {
         </p>
       </form>
 
-      <div className="rise mt-5 flex gap-4 text-[12.5px]" style={{ animationDelay: "340ms" }}>
+      <div className="rise mt-4 flex gap-4 text-[12.5px]" style={{ animationDelay: "340ms" }}>
         {!forced && user && (
           <button type="button" onClick={() => router.push(next)} className="text-accent hover:underline">
             Volver

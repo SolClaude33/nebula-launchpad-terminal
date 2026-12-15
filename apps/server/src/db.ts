@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 export type DB = Database.Database;
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `
   CREATE TABLE vault_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -341,18 +341,35 @@ const MIGRATIONS: string[] = [
   `,
 ];
 
+/** La migración que pasa a cuentas y a la clave maestra del servidor. */
+export const MULTIUSER_MIGRATION = MIGRATIONS.findIndex((m) => m.includes("ALTER TABLE vault_meta ADD COLUMN wrap"));
+
+/** Base de la versión local (bóveda con contraseña): no se migra sola, ni siquiera el esquema. */
+export class LegacyDbError extends Error {
+  code = "LEGACY_VAULT" as const;
+}
+
 export function openDb(dir: string): DB {
   mkdirSync(dir, { recursive: true });
   const db = new Database(join(dir, "nebula.sqlite"));
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.pragma("synchronous = NORMAL");
-  migrate(db);
+  try {
+    migrate(db);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
   return db;
 }
 
 export function migrate(db: DB) {
   const v = db.pragma("user_version", { simple: true }) as number;
+  // Antes de tocar el esquema: una base anterior a las cuentas con una bóveda ya creada está protegida con la
+  // contraseña del operador. Se rechaza sin aplicar ninguna migración (la base queda tal cual estaba).
+  if (v > 0 && v <= MULTIUSER_MIGRATION && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_meta'").get() && db.prepare("SELECT 1 FROM vault_meta LIMIT 1").get())
+    throw new LegacyDbError("Esta base es de la versión local, con una bóveda protegida con contraseña. Migrala con scripts/migrate-multiuser.mjs antes de arrancar el servidor; no se ha cambiado nada.");
   for (let i = v; i < MIGRATIONS.length; i++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[i]);

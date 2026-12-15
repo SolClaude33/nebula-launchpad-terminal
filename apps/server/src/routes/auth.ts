@@ -33,7 +33,8 @@ export const authRoutes =
     const status = (req: FastifyRequest): SessionStatus => ({
       profile: ctx.profile,
       user: ctx.auth.user(req.user!.id)!,
-      paused: pausedList(ctx.db()),
+      // con la contraseña temporal no se enseña nada de la cuenta todavía
+      paused: req.user!.mustChangePassword ? [] : pausedList(ctx.db()),
     });
 
     app.post("/login", async (req, reply) => {

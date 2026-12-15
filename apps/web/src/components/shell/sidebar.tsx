@@ -105,7 +105,7 @@ export function Sidebar() {
     <aside aria-label="Navegación principal" className="shell-anim fixed top-2 bottom-2 left-2 z-40 flex flex-col overflow-hidden rounded-[var(--radius-xl)] border border-line bg-surface-1" style={{ width: "calc(var(--sidebar-w) - 12px)" }}>
       <div className={`flex h-12 shrink-0 items-center ${collapsed ? "justify-center" : "justify-between pr-2 pl-3.5"}`}>
         <Link href="/" aria-label={collapsed ? `${BRAND} · inicio` : undefined} title="Inicio" className="flex items-center gap-2 text-fg">
-          {collapsed ? <BrandMark size={24} bare className="shrink-0" /> : <BrandWordmark className="text-[21px]" tag="local" />}
+          {collapsed ? <BrandMark size={24} bare className="shrink-0" /> : <BrandWordmark className="text-[21px]" tag="beta" />}
         </Link>
         {!collapsed && (
           <button onClick={toggle} className="btn-ghost grid size-8 place-items-center rounded-full" aria-label="Plegar barra lateral">
@@ -171,7 +171,7 @@ export function Sidebar() {
           <Rocket className="size-4 shrink-0" />
           {!collapsed && LAUNCH.label}
         </Link>
-        {!collapsed && <p className="mt-2 text-center text-[10.5px] text-faint">v0.3 · solo en este equipo</p>}
+        {!collapsed && <p className="mt-2 text-center text-[10.5px] text-faint">v0.4 · acceso por invitación</p>}
       </div>
     </aside>
   );

@@ -7,7 +7,7 @@ import { allowedHosts, allowedOrigins, publicOrigin, SESSION_COOKIE, type Profil
 import { openDb, type DB } from "./db";
 import { Vault, VaultError, sodiumReady } from "./signer";
 import { pauseRunningTasks } from "./tasks";
-import { authRoutes } from "./routes/auth";
+import { authRoutes, setSessionCookie } from "./routes/auth";
 import { Auth, AuthError } from "./auth";
 import { walletRoutes } from "./routes/wallets";
 import { settingsRoutes } from "./routes/settings";
@@ -314,6 +314,13 @@ export async function buildApp(opts: BuildOpts) {
     if (!s) return reply.code(401).send({ code: "BAD_SESSION", message: "Inicia sesión para continuar." });
     req.user = s.user;
     req.sessionId = s.idHash;
+    // La pestaña dice con qué cuenta cree estar (x-nox-user): si otra pestaña cambió de cuenta, esta no envía nada
+    // con la cookie nueva y se recarga.
+    const expected = req.headers["x-nox-user"];
+    if (typeof expected === "string" && expected !== s.user.id) return reply.code(409).send({ code: "SESSION_CHANGED", message: "La sesión cambió en otra pestaña." });
+    // Caducidad deslizante: al renovarla en la base se renueva también la cookie (una ruta que la cambie, como
+    // logout o el cambio de contraseña, la sustituye después).
+    if (s.renewed) setSessionCookie(reply, readCookie(req.headers.cookie, SESSION_COOKIE)!, ctx.secureCookies);
     if (s.user.mustChangePassword && !MUST_CHANGE_ROUTES.has(route)) return reply.code(403).send({ code: "MUST_CHANGE_PASSWORD", message: "Cambia la contraseña temporal para continuar." });
   });
 
@@ -327,7 +334,7 @@ export async function buildApp(opts: BuildOpts) {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof VaultError) {
-      const status = { NOT_INITIALIZED: 409, LOCKED: 423, NO_KEY: 409, BAD_MASTER_KEY: 500, LEGACY_VAULT: 500 }[err.code];
+      const status = { NOT_INITIALIZED: 409, LOCKED: 423, NO_KEY: 409, BAD_MASTER_KEY: 500, LEGACY_VAULT: 500, INCONSISTENT: 500 }[err.code];
       return reply.code(status).send({ code: err.code, message: err.message });
     }
     if (err instanceof AuthError) {

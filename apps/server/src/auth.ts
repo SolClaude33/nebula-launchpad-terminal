@@ -1,20 +1,27 @@
 // Cuentas y sesiones (docs/MULTIUSUARIO.md, bloque 1).
 // - Solo por invitación: las cuentas las crea el admin; no hay registro público.
-// - Contraseñas con Argon2id (crypto_pwhash_str de libsodium). Nunca se guardan ni se registran en claro.
+// - Contraseñas con Argon2id (`crypto.argon2` de Node: asíncrono, corre en el pool de libuv y no frena el hilo
+//   de los motores; como mucho HASH_CONCURRENCY a la vez). Nunca se guardan ni se registran en claro.
 // - Sesión: token aleatorio de 32 bytes en una cookie HttpOnly; en la base solo su SHA-256.
 // - Retardo creciente por usuario y por IP, comprobado ANTES de calcular Argon2 (no se puede saturar la CPU).
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import sodium from "libsodium-wrappers-sumo";
-import { MIN_PASSWORD, USERNAME_RE, type SessionUser, type UserRole } from "@nebula/shared";
+import { argon2, createHash, randomBytes, randomUUID, timingSafeEqual, type Argon2Parameters } from "node:crypto";
+import { MAX_PASSWORD, MIN_PASSWORD, USERNAME_RE, type SessionUser, type UserRole } from "@nebula/shared";
 import type { DB } from "./db";
 import { audit } from "./db";
-import { sodiumReady } from "./signer";
 
 export const SESSION_TTL_MS = 30 * 24 * 3600_000;
 /** La caducidad deslizante se renueva como mucho una vez por minuto (no se escribe en cada petición). */
 const SLIDE_EVERY_MS = 60_000;
 const BACKOFF_SEC = [0, 1, 2, 4, 8, 16, 30, 60];
 const IP_FREE_FAILS = 10;
+/** Un contador de fallos sin fallos nuevos durante este tiempo (desde que acabó su espera) vuelve a cero. */
+const THROTTLE_DECAY_MS = 15 * 60_000;
+/** Argon2 a la vez (64 MiB cada uno) y cola máxima: con más, se responde «espera» sin calcular nada. */
+const HASH_CONCURRENCY = 2;
+const HASH_QUEUE_MAX = 32;
+
+const argon2Async = (p: Argon2Parameters) => new Promise<Buffer>((res, rej) => argon2("argon2id", p, (e, k) => (e ? rej(e) : res(k))));
+const b64 = (b: Buffer) => b.toString("base64").replace(/=+$/, "");
 
 export class AuthError extends Error {
   constructor(
@@ -45,6 +52,8 @@ export function requireAdmin(user: SessionUser | null) {
 export class Auth {
   private dummyHash: string | null = null;
   private now: () => number;
+  private hashing = 0;
+  private waiting: (() => void)[] = [];
 
   constructor(
     private getDb: () => DB,
@@ -57,25 +66,50 @@ export class Auth {
     return this.getDb();
   }
 
+  /** Coste de Argon2id: memoria en KiB. "fast" solo en el perfil de pruebas. */
   private cost() {
-    return this.opts.cost === "fast"
-      ? { ops: sodium.crypto_pwhash_OPSLIMIT_MIN, mem: sodium.crypto_pwhash_MEMLIMIT_MIN }
-      : { ops: 3, mem: 64 * 1024 * 1024 };
+    return this.opts.cost === "fast" ? { m: 64, t: 1 } : { m: 64 * 1024, t: 3 };
   }
 
+  /** Limita los Argon2 simultáneos; con la cola llena no se calcula nada y se pide esperar. */
+  private async withHashSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.hashing >= HASH_CONCURRENCY) {
+      if (this.waiting.length >= HASH_QUEUE_MAX) throw new AuthError("RETRY_LATER", "El servidor está ocupado. Espera 1 s.", 1);
+      await new Promise<void>((r) => this.waiting.push(r));
+    }
+    this.hashing++;
+    try {
+      return await fn();
+    } finally {
+      this.hashing--;
+      this.waiting.shift()?.();
+    }
+  }
+
+  private async derive(password: string, salt: Buffer, m: number, t: number) {
+    return this.withHashSlot(() => argon2Async({ message: Buffer.from(password, "utf8"), nonce: salt, parallelism: 1, tagLength: 32, memory: m, passes: t }));
+  }
+
+  /** Formato PHC: $argon2id$v=19$m=…,t=…,p=1$<sal>$<hash>. */
   async hashPassword(password: string) {
-    await sodiumReady();
-    const c = this.cost();
-    return sodium.crypto_pwhash_str(password, c.ops, c.mem);
+    const { m, t } = this.cost();
+    const salt = randomBytes(16);
+    const tag = await this.derive(password, salt, m, t);
+    return `$argon2id$v=19$m=${m},t=${t},p=1$${b64(salt)}$${b64(tag)}`;
   }
 
   private async verifyHash(hash: string, password: string) {
-    await sodiumReady();
-    try {
-      return sodium.crypto_pwhash_str_verify(hash, password);
-    } catch {
-      return false;
-    }
+    const p = /^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=1\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(hash);
+    if (!p) return false;
+    const want = Buffer.from(p[4], "base64");
+    const got = await this.derive(password, Buffer.from(p[3], "base64"), Number(p[1]), Number(p[2]));
+    return got.length === want.length && timingSafeEqual(got, want);
+  }
+
+  /** Mismas reglas al crear una cuenta, al arrancar con el admin inicial y al cambiar la contraseña. */
+  private checkPassword(password: string, who = "La contraseña") {
+    if (password.length < MIN_PASSWORD) throw new AuthError("WEAK_PASSWORD", `${who} necesita al menos ${MIN_PASSWORD} caracteres.`);
+    if (password.length > MAX_PASSWORD) throw new AuthError("WEAK_PASSWORD", `${who} admite como mucho ${MAX_PASSWORD} caracteres.`);
   }
 
   hasUsers() {
@@ -85,7 +119,7 @@ export class Auth {
   async createUser(input: { username: string; password: string; role: UserRole; mustChangePassword: boolean }, actorId: string | null): Promise<SessionUser> {
     const username = input.username.trim().toLowerCase();
     if (!USERNAME_RE.test(username)) throw new AuthError("BAD_USERNAME", "Usuario: 3 a 32 caracteres, minúsculas, dígitos, punto, guion o guion bajo.");
-    if (input.password.length < MIN_PASSWORD) throw new AuthError("WEAK_PASSWORD", `La contraseña necesita al menos ${MIN_PASSWORD} caracteres.`);
+    this.checkPassword(input.password);
     const hash = await this.hashPassword(input.password);
     const id = randomUUID();
     const now = this.now();
@@ -107,10 +141,10 @@ export class Auth {
    */
   async bootstrapAdmin(username: string, password: string, mustChangePassword: boolean) {
     if (this.hasUsers()) return false;
-    const hash = await this.hashPassword(password);
     const name = username.trim().toLowerCase();
     if (!USERNAME_RE.test(name)) throw new AuthError("BAD_USERNAME", "NOX_ADMIN_USERNAME no es un usuario válido.");
-    if (password.length < MIN_PASSWORD) throw new AuthError("WEAK_PASSWORD", `NOX_ADMIN_PASSWORD necesita al menos ${MIN_PASSWORD} caracteres.`);
+    this.checkPassword(password, "NOX_ADMIN_PASSWORD");
+    const hash = await this.hashPassword(password);
     const now = this.now();
     const created = this.db.transaction(() => {
       if (this.db.prepare("SELECT 1 FROM app_user LIMIT 1").get()) return false;
@@ -138,8 +172,9 @@ export class Auth {
    * pueden compartir IP) y después crece igual: frena a quien prueba muchos usuarios desde la misma IP.
    */
   private fail(key: string) {
-    const r = this.db.prepare("SELECT fails FROM auth_throttle WHERE key = ?").get(key) as { fails: number } | undefined;
-    const fails = (r?.fails ?? 0) + 1;
+    const r = this.db.prepare("SELECT fails, next_at FROM auth_throttle WHERE key = ?").get(key) as { fails: number; next_at: number } | undefined;
+    const stale = r && this.now() - r.next_at > THROTTLE_DECAY_MS;
+    const fails = (r && !stale ? r.fails : 0) + 1;
     const step = key.startsWith("ip:") ? fails - IP_FREE_FAILS : fails;
     const wait = step <= 0 ? 0 : BACKOFF_SEC[Math.min(step, BACKOFF_SEC.length - 1)];
     this.db
@@ -162,13 +197,16 @@ export class Auth {
     if (wait > 0) throw new AuthError("RETRY_LATER", `Demasiados intentos. Espera ${wait} s.`, wait);
     const row = this.db.prepare("SELECT * FROM app_user WHERE username = ?").get(username) as UserRow | undefined;
     this.dummyHash ??= await this.hashPassword(randomBytes(16).toString("hex"));
-    const ok = await this.verifyHash(row?.pw_hash ?? this.dummyHash, password);
-    if (!row || !ok || row.disabled) {
+    const ok = password.length <= MAX_PASSWORD && (await this.verifyHash(row?.pw_hash ?? this.dummyHash, password));
+    // tras el hash (que espera su turno) se vuelve a leer la cuenta: pudo desactivarse o cambiar de contraseña
+    const now = row ? (this.db.prepare("SELECT * FROM app_user WHERE id = ?").get(row.id) as UserRow | undefined) : undefined;
+    if (!row || !ok || !now || now.disabled || now.pw_hash !== row.pw_hash) {
       const next = Math.max(...keys.map((k) => this.fail(k)));
       audit(this.db, row?.id ?? null, "auth.fail", `Login fallido para ${username.slice(0, 32)}`);
       throw new AuthError("BAD_CREDENTIALS", "Usuario o contraseña incorrectos.", next);
     }
-    for (const k of keys) this.clear(k);
+    // el éxito solo limpia el contador de esa cuenta; el de la IP caduca solo (puede venir de otras cuentas)
+    this.clear(`u:${username}`);
     this.db.prepare("UPDATE app_user SET last_login_at = ? WHERE id = ?").run(this.now(), row.id);
     audit(this.db, row.id, "auth.login", `Login de ${row.username}`);
     return { token: this.issueSession(row.id, meta), user: toUser(row) };
@@ -183,8 +221,11 @@ export class Auth {
     return token;
   }
 
-  /** Sesión válida (no caducada y de una cuenta activa) o null. Renueva la caducidad como mucho una vez por minuto. */
-  session(token: string | undefined): { user: SessionUser; idHash: string } | null {
+  /**
+   * Sesión válida (no caducada y de una cuenta activa) o null. Renueva la caducidad como mucho una vez por minuto;
+   * `renewed` indica que hay que renovar también la cookie (si no, el navegador la tiraría a los 30 días).
+   */
+  session(token: string | undefined): { user: SessionUser; idHash: string; renewed: boolean } | null {
     if (!token || token.length > 128) return null;
     const idHash = sha256(token);
     const r = this.db
@@ -192,8 +233,9 @@ export class Auth {
       .get(idHash) as (UserRow & { last_used_at: number; expires_at: number }) | undefined;
     const now = this.now();
     if (!r || r.expires_at <= now || r.disabled) return null;
-    if (now - r.last_used_at > SLIDE_EVERY_MS) this.db.prepare("UPDATE app_session SET last_used_at = ?, expires_at = ? WHERE id_hash = ?").run(now, now + SESSION_TTL_MS, idHash);
-    return { user: toUser(r), idHash };
+    const renewed = now - r.last_used_at > SLIDE_EVERY_MS;
+    if (renewed) this.db.prepare("UPDATE app_session SET last_used_at = ?, expires_at = ? WHERE id_hash = ?").run(now, now + SESSION_TTL_MS, idHash);
+    return { user: toUser(r), idHash, renewed };
   }
 
   logout(idHash: string) {
@@ -219,7 +261,7 @@ export class Auth {
       throw new AuthError("BAD_PASSWORD", "La contraseña actual no es correcta.", w);
     }
     this.clear(key);
-    if (next.length < MIN_PASSWORD) throw new AuthError("WEAK_PASSWORD", `La contraseña necesita al menos ${MIN_PASSWORD} caracteres.`);
+    this.checkPassword(next);
     if (next === current) throw new AuthError("WEAK_PASSWORD", "La nueva contraseña tiene que ser distinta de la actual.");
     const hash = await this.hashPassword(next);
     const token = this.db.transaction(() => {

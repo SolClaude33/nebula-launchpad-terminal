@@ -36,6 +36,9 @@ describe("§7.3 · copias automáticas diarias", () => {
     const dir = tmpDir();
     const a = await buildTestApp({ profile: "test", dataDir: dir, logToStdout: false, chainMode: "mock" });
     const w = (await a.app.inject({ method: "POST", url: "/api/wallets", headers: { host: HOST, origin: ORIGIN, cookie: a.ctx.cookie, "content-type": "application/json" }, payload: JSON.stringify({ count: 2 }) })).json().wallets as { address: string }[];
+    const exportKeys = async (x: typeof a, ids: string[]) => (await x.app.inject({ method: "POST", url: "/api/wallets/export", headers: { host: HOST, origin: ORIGIN, cookie: x.ctx.cookie, "content-type": "application/json" }, payload: JSON.stringify({ ids }) })).json().keys.map((k: { secretKey: string }) => k.secretKey).sort();
+    const ids = (w as unknown as { id: string }[]).map((x) => x.id);
+    const keysBefore = await exportKeys(a, ids);
     const made = (await a.ctx.backups.run(true))!;
     await a.app.close();
     const restoreDir = tmpDir();
@@ -45,6 +48,8 @@ describe("§7.3 · copias automáticas diarias", () => {
     const b = await buildTestApp({ profile: "test", dataDir: restoreDir, masterKey: TEST_MASTER_KEY, logToStdout: false, chainMode: "mock" });
     const restored = (await b.app.inject({ method: "GET", url: "/api/wallets", headers: { host: HOST, origin: ORIGIN, cookie: b.ctx.cookie } })).json().wallets.map((x: { address: string }) => x.address);
     expect(restored).toEqual(expect.arrayContaining(w.map((x) => x.address)));
+    // no solo las direcciones: se descifran exactamente las mismas claves privadas
+    expect(await exportKeys(b, ids)).toEqual(keysBefore);
     await b.app.close();
   });
 });

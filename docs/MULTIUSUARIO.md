@@ -111,6 +111,27 @@ Codex revisó el plan contra el código (solo lectura): 6 bloqueantes y 5 import
 10. **Sesión** (`app.ts:244-262`, `apps/web/src/proxy.ts:34-37`, `apps/web/src/lib/draft.ts:452-473,501-505`): Origin exacto también en el login; la IP del cliente solo de cabeceras del proxy de Railway; el límite de intentos antes de calcular Argon2; con contraseña temporal la API solo permite cambiarla o salir; la sesión se rota tras cambiarla; `Cache-Control: no-store` en respuestas con secretos. Test: cambiar de usuario A→B en dos pestañas cancela el autoguardado del borrador y no lo mezcla.
 11. **Producción** (`apps/server/package.json:8,18,28-31`, `apps/web/package.json:8`, `packages/shared/src/node.ts:6-15`): conservar `tsx` en producción o compilar la API; comprobar `better-sqlite3` en Linux y cambiar `sodium-native` por `libsodium-wrappers-sumo` si da problemas; Next en `$PORT` con una réplica; prueba de que los datos persisten en `/data/mainnet` tras redeploy; alta del admin inicial atómica, sin credenciales de desarrollo fuera de `test`.
 
+## Revisión de Codex del código del bloque 1 (2026-12-14, ronda 1)
+
+Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
+- Arreglados en `multiusuario`, con tests en `apps/server/test/auth-hardening.test.ts`:
+  - 1: nunca una DEK nueva si hay claves en `wallet`, `mint_key` o `setting_secret`; se crea en una transacción.
+  - 2: cada petición lleva `x-nox-user`; si la cuenta cambió en otra pestaña, la API responde `SESSION_CHANGED` y la pestaña se recarga. El borrador local antiguo ya no se importa.
+  - 3: una base local antigua se rechaza antes de tocar el esquema.
+  - 5: el éxito no limpia los fallos de la IP y los contadores caducan a los 15 min.
+  - 6: Argon2id con `crypto.argon2` de Node, que es asíncrono y no frena a los motores; como mucho 2 a la vez y cola de 32.
+  - 8: `safeNext` rechaza barras invertidas y caracteres de control.
+  - 9: no se sale sin confirmar el cierre de sesión.
+  - 10: la cookie se renueva al deslizar la caducidad.
+  - 11: con la contraseña temporal no se enseña lo pausado.
+  - 12: los mismos límites de longitud al crear cuentas, al arrancar y en el login.
+  - 13: base64 canónico y la clave maestra borrada al parar.
+  - 14: textos y diagnóstico solo para el admin.
+- En el worker de Railway (bloque 5): 4 (X-Forwarded-For), 7 (Origin y https en modo público) y 15 (presupuesto de JS).
+- Pendiente:
+  - El E2E de dos pestañas con dos cuentas espera al panel de admin (bloque 4), porque hasta entonces no se pueden crear cuentas desde la interfaz. La API ya está cubierta por test.
+  - La restauración fuera de línea tiene que vaciar `app_session` antes de reabrir; irá en el script de restauración y migración.
+
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.
 - Ver la private key sin reconfirmar: quien robe una sesión abierta puede llevarse las claves de ese usuario.

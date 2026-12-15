@@ -449,15 +449,12 @@ export function reviveSells(raw: unknown): Draft["sells"] {
 /** Lo que se guarda: la vista previa solo si es una imagen pequeña (un vídeo se vuelve a elegir). */
 const persistable = (d: Draft) => ({ ...d, image: d.image && d.image.url.length < 1_500_000 ? d.image : d.image ? { ...d.image, url: "" } : undefined });
 
+/**
+ * El borrador que la versión local guardaba en el navegador no se importa: no tiene dueño y, con cuentas, iría a
+ * parar a quien abriera el asistente primero en ese navegador. Solo se borra.
+ */
 async function migrateLegacy() {
-  let raw: string | null = null;
   try {
-    raw = localStorage.getItem(LEGACY_KEY);
-  } catch {}
-  if (!raw) return;
-  try {
-    const parsed = JSON.parse(raw) as Partial<Draft>;
-    if (parsed.draftId) await api(`/drafts/${parsed.draftId}`, { method: "PUT", body: parsed });
     localStorage.removeItem(LEGACY_KEY);
   } catch {}
 }

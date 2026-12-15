@@ -27,6 +27,7 @@ export const allowedOrigins = (pub = publicOrigin()) => (pub ? [...ALLOWED_ORIGI
 export const SESSION_COOKIE = "nox_session";
 
 export const MIN_PASSWORD = 12;
+export const MAX_PASSWORD = 256;
 
 // ── Cuentas y sesión ───────────────────────────────
 export const USERNAME_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;
@@ -59,8 +60,8 @@ export const SessionStatus = z.object({
 });
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
-export const LoginBody = z.object({ username: z.string().trim().toLowerCase().min(1).max(64), password: z.string().min(1).max(256) });
-export const ChangeOwnPasswordBody = z.object({ currentPassword: z.string().min(1).max(256), newPassword: z.string().min(MIN_PASSWORD).max(256) });
+export const LoginBody = z.object({ username: z.string().trim().toLowerCase().min(1).max(64), password: z.string().min(1).max(MAX_PASSWORD) });
+export const ChangeOwnPasswordBody = z.object({ currentPassword: z.string().min(1).max(MAX_PASSWORD), newPassword: z.string().min(MIN_PASSWORD).max(MAX_PASSWORD) });
 
 // ── Wallets ───────────────────────────────────────
 export const ROLE_RE = /^[a-z0-9_]{1,32}$/;

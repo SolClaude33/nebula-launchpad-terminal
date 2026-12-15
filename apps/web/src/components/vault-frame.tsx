@@ -59,14 +59,15 @@ export function VaultFrame({ children, warp = false, leaving = false }: { childr
   );
 }
 
-export function Wordmark({ sub }: { sub: string }) {
+/** `compact`: el logotipo más pequeño y sin el lema, para formularios largos (cambio de contraseña). */
+export function Wordmark({ sub, compact = false }: { sub: string; compact?: boolean }) {
   return (
     <>
       <div className="rise flex flex-col items-center" style={{ animationDelay: "120ms" }}>
-        <h1 className="text-[104px]">
+        <h1 className={compact ? "text-[72px] [@media(max-height:800px)]:text-[56px]" : "text-[104px] [@media(max-height:800px)]:text-[76px]"}>
           <BrandWordmark halo />
         </h1>
-        <p className="mt-5 text-[12.5px] font-medium text-faint">Lanza · compra en el bloque · sal a tu hora</p>
+        {!compact && <p className="mt-5 text-[12.5px] font-medium text-faint [@media(max-height:800px)]:mt-3">Lanza · compra en el bloque · sal a tu hora</p>}
       </div>
       <p className="rise mt-3 max-w-[360px] text-center text-[17px] leading-[1.35] tracking-[-0.022em] text-muted" style={{ animationDelay: "180ms" }}>
         {sub}

@@ -12,7 +12,7 @@ const VAULT_VERSION = 2;
 
 export class VaultError extends Error {
   constructor(
-    public code: "NOT_INITIALIZED" | "LOCKED" | "NO_KEY" | "BAD_MASTER_KEY" | "LEGACY_VAULT",
+    public code: "NOT_INITIALIZED" | "LOCKED" | "NO_KEY" | "BAD_MASTER_KEY" | "LEGACY_VAULT" | "INCONSISTENT",
     message: string,
     public retryInSec = 0,
   ) {
@@ -73,8 +73,11 @@ const MASTER_AAD = "vault:dek:master:v1";
 export function parseMasterKey(raw: string | undefined | null): Buffer | null {
   const v = (raw ?? "").trim();
   if (!v) return null;
-  const b = /^[0-9a-fA-F]{64}$/.test(v) ? Buffer.from(v, "hex") : Buffer.from(v, "base64");
-  return b.length === 32 ? b : null;
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return Buffer.from(v, "hex");
+  // base64 canónico (con su relleno): Buffer.from ignora la basura del final, así que se exige que vuelva a dar lo mismo
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(v)) return null;
+  const b = Buffer.from(v, "base64");
+  return b.length === 32 && b.toString("base64") === v ? b : null;
 }
 
 /**
@@ -131,9 +134,16 @@ export class Vault {
     if (!meta) {
       dek = randomBytes(32);
       const now = Date.now();
-      this.db
-        .prepare("INSERT INTO vault_meta(id, version, kdf, salt, wrapped_dek, created_at, updated_at, wrap) VALUES(1, ?, ?, ?, ?, ?, ?, 'master')")
-        .run(VAULT_VERSION, JSON.stringify({ alg: "master", aad: MASTER_AAD }), Buffer.alloc(0), seal(master, MASTER_AAD, dek), now, now);
+      // Solo en una base virgen. Si ya hay claves cifradas sin su DEK, crear otra dejaría las anteriores ilegibles
+      // y mezclaría dos generaciones de cifrado: se aborta sin escribir nada.
+      this.db.transaction(() => {
+        const leftovers = ["wallet", "mint_key", "setting_secret"].filter((t) => this.db.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get());
+        if (leftovers.length) throw new VaultError("INCONSISTENT", `La base tiene claves cifradas (${leftovers.join(", ")}) pero no la DEK que las abre. No se crea otra: restaura la base o su vault_meta.`);
+        if (this.db.prepare("SELECT 1 FROM vault_meta WHERE id = 1").get()) throw new VaultError("INCONSISTENT", "Otra instancia creó la bóveda a la vez. Reinicia el servidor.");
+        this.db
+          .prepare("INSERT INTO vault_meta(id, version, kdf, salt, wrapped_dek, created_at, updated_at, wrap) VALUES(1, ?, ?, ?, ?, ?, ?, 'master')")
+          .run(VAULT_VERSION, JSON.stringify({ alg: "master", aad: MASTER_AAD }), Buffer.alloc(0), seal(master, MASTER_AAD, dek), now, now);
+      })();
     } else if (meta.wrap !== "master") {
       throw new VaultError("LEGACY_VAULT", "Esta base tiene una bóveda local protegida con contraseña. Migrala con scripts/migrate-multiuser.mjs antes de arrancar el servidor.");
     } else {
@@ -143,10 +153,11 @@ export class Vault {
         throw new VaultError("BAD_MASTER_KEY", "NOX_MASTER_KEY no abre la bóveda de esta base. Revisa la variable; no se ha cambiado nada.");
       }
     }
-    // copia antes de borrar la anterior: en `reopen`, `master` ES la anterior
-    const copy = Buffer.from(master);
-    if (this.master !== master) this.master?.fill(0);
-    this.master = copy;
+    // En `reopen`, `master` ES la guardada: se conserva tal cual. Si no, se guarda una copia y se borra la anterior.
+    if (this.master !== master) {
+      this.master?.fill(0);
+      this.master = Buffer.from(master);
+    }
     this.dek?.fill(0);
     this.dek = dek;
     this.emitUnlock();
@@ -166,8 +177,11 @@ export class Vault {
     if (was) for (const l of this.listeners) l(reason);
   }
 
+  /** Cierre definitivo: además de la DEK, borra de la memoria la clave maestra. */
   stop() {
     this.lock("shutdown");
+    this.master?.fill(0);
+    this.master = null;
   }
 
   private requireDek(): Buffer {
