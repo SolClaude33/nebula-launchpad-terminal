@@ -70,7 +70,7 @@ function PaletteBody() {
       { id: "p-auto", group: "Ir a", label: "Automatizaciones", keywords: "dca limite trailing ladder", icon: Bot, run: go("/automations") },
       { id: "p-activity", group: "Ir a", label: "Actividad", keywords: "registro logs", icon: ScrollText, run: go("/activity") },
       { id: "p-tracker", group: "Ir a", label: "Tracker", keywords: "seguimiento watchlist", icon: Radar, run: go("/tracker") },
-      { id: "p-settings", group: "Ir a", label: "Ajustes", keywords: "rpc helius pinata slippage", icon: Settings, run: go("/settings") },
+      { id: "p-settings", group: "Ir a", label: "Ajustes", keywords: "rpc shyft helius pinata jito slippage", icon: Settings, run: go("/settings") },
       ...(isAdmin ? [{ id: "p-admin", group: "Ir a" as const, label: "Administración", keywords: "admin usuarios cuentas contraseña registro", icon: UsersRound, run: go("/admin") }] : []),
       {
         id: "a-logout",

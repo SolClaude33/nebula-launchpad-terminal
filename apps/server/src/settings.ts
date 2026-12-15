@@ -85,7 +85,7 @@ export const hasSecret = (db: DB, name: SecretName) => !!db.prepare("SELECT 1 FR
 const KEY_PARAMS = /^(api[-_]?key|apikey|key|token|access[-_]?token|auth)$/i;
 
 /**
- * Separa la credencial de una URL de RPC pegada tal cual (Helius `?api-key=…`, QuickNode/Triton con un token
+ * Separa la credencial de una URL de RPC pegada tal cual (Helius `?api-key=…`, Shyft `?api_key=…`, QuickNode/Triton con un token
  * en la ruta). Devuelve la URL con {key} y la credencial, o la URL intacta si no lleva ninguna.
  */
 export function splitRpcKey(url: string): { url: string; key: string | null } {

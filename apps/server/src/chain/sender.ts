@@ -260,10 +260,10 @@ export class SolanaSender implements TxSender {
     return out;
   }
 
-  async send(tx: PreparedTx, { idempotencyKey, owner, gen, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; owner: string; gen: number; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
+  async send(tx: PreparedTx, { idempotencyKey, owner, gen, guard, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; owner: string; gen: number; guard?: () => boolean; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
     // Multiusuario: la generación es la de cuando se autorizó el trabajo (la pasa quien lo autorizó). Si la cuenta se
     // desactiva mientras esperamos (cupo, blockhash, simulación, reintentos), no sale nada aunque la reactiven.
-    const alive = () => isActive(this.db(), owner, gen);
+    const alive = () => isActive(this.db(), owner, gen) && (guard?.() ?? true);
     const prev = this.ownRow(idempotencyKey, owner);
     if (prev?.status === "CONFIRMED") return { status: "confirmed", signature: prev.signature!, reused: true, feeLamports: prev.fee_lamports != null ? BigInt(prev.fee_lamports) : undefined, tipLamports: BigInt(prev.tip_lamports ?? 0) };
     if (prev?.status === "FAILED" && prev.signature && (await this.statusOf(prev.signature).catch(() => "unknown" as const)) === "confirmed") {
@@ -309,8 +309,9 @@ export class SolanaSender implements TxSender {
         return { status: "simulated", unitsConsumed: sim.value.unitsConsumed ?? undefined, logs: sim.value.logs ?? undefined, tipLamports: built.tipLamports, ...(watch ? { postLamports: BigInt(acc?.lamports ?? 0) } : {}) };
       }
 
-      // Multiusuario: una cuenta desactivada no emite nada (tampoco lo preparado de antemano)
+      // Multiusuario: una cuenta desactivada no emite nada (tampoco lo preparado de antemano), ni quien perdió el permiso
       assertActive(this.db(), owner, gen);
+      if (guard && !guard()) throw new VaultError("ACCOUNT_DISABLED", "La cuenta ya no tiene permiso para esto: no se envía nada.");
       // Registrar antes de emitir: si el proceso muere aquí, la conciliación sabrá qué firma buscar
       const now = Date.now();
       const reg = this.db()
@@ -521,7 +522,7 @@ export class SolanaSender implements TxSender {
       if (e instanceof VaultError) throw e;
       return { status: "failed", code: "SIMULATION_FAILED", message: String((e as Error).message ?? e) };
     }
-    // El bundle entero y en orden con `simulateBundle` (Helius lo ofrece; es lo que comprueba Jito). Si falla, no se
+    // El bundle entero y en orden con `simulateBundle` (Helius lo ofrece y Shyft lo anuncia, por comprobar en mainnet; es lo que comprueba Jito). Si falla, no se
     // envía nada y se dice qué transacción y por qué. Si el RPC no lo ofrece, solo se simula la creación: las compras
     // aún no tienen curva y una simulación suelta daría un fallo falso.
     const whole = this.opts.simulateBundle === false ? ({ kind: "unsupported", reason: "desactivado" } as const) : await this.simulateBundle(built.map((b) => b.vtx));

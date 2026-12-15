@@ -22,7 +22,7 @@ export const isTransientRpcError = (e: unknown) => TRANSIENT_ERR.test(String((e 
 type Slot = { ep: Endpoint; conn: Connection; healthy: boolean; latencyMs: number | null };
 
 /**
- * REVIEW-F1 P1-4: límites del proveedor (p. ej. Helius Free: 10 peticiones/s y sendTransaction a 1/s).
+ * REVIEW-F1 P1-4: límites del proveedor (p. ej. Helius Free: 10 peticiones/s y sendTransaction a 1/s; Shyft Build: 100 peticiones/s).
  * 0 o ausente = sin límite. `cost` cuenta las peticiones de un lote JSON-RPC.
  */
 export type RpcLimits = { rps?: number; sendRps?: number };

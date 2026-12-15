@@ -21,8 +21,24 @@ const ACT_LABEL = "max-[90rem]:sr-only";
 
 type Pending = { kind: "reset" | "disable" | "enable" | "role"; user: AdminUser };
 
+/**
+ * Solo monta el panel con una cuenta admin. Si le quitan el rol, el panel se desmonta y su estado (la temporal
+ * recién dada incluida) se pierde: al devolverle el rol no reaparece nada.
+ */
 export function AdminView() {
   const me = useSession((s) => s.status?.user);
+  if (!me) return null;
+  if (me.role !== "admin")
+    return (
+      <div className="mx-auto max-w-[980px] p-6">
+        <h1 className="font-display text-[22px] tracking-[-0.01em]">Administración</h1>
+        <p className="mt-2 text-[13px] text-muted">Solo el administrador puede ver esta página.</p>
+      </div>
+    );
+  return <AdminPanel key={me.id} meId={me.id} />;
+}
+
+function AdminPanel({ meId }: { meId: string }) {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [system, setSystem] = useState<AdminSystem | null>(null);
   const [audit, setAudit] = useState<AuditEntry[] | null>(null);
@@ -45,20 +61,11 @@ export function AdminView() {
   }, []);
 
   useEffect(() => {
-    if (me?.role !== "admin") return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- carga inicial desde la API
     void load();
     const id = setInterval(() => void api<AdminSystem>("/admin/system").then(setSystem, () => {}), 10_000);
     return () => clearInterval(id);
-  }, [me?.role, load]);
-
-  if (me && me.role !== "admin")
-    return (
-      <div className="mx-auto max-w-[980px] p-6">
-        <h1 className="font-display text-[22px] tracking-[-0.01em]">Administración</h1>
-        <p className="mt-2 text-[13px] text-muted">Solo el administrador puede ver esta página.</p>
-      </div>
-    );
+  }, [load]);
 
   const run = async (p: Pending) => {
     const { user } = p;
@@ -111,7 +118,7 @@ export function AdminView() {
       {error && <p className="mt-4 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px] text-sell">{error}</p>}
 
       <LoadSection system={system} />
-      <UsersSection users={users} meId={me?.id} onAction={setPending} />
+      <UsersSection users={users} meId={meId} onAction={setPending} />
       <AuditSection audit={audit} />
 
       {creating && (

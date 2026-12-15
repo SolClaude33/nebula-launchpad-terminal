@@ -53,6 +53,9 @@ export function requireAdmin(user: SessionUser | null) {
   if (user?.role !== "admin") throw Object.assign(new Error("Solo el administrador puede hacer esto."), { statusCode: 403 });
 }
 
+/** El admin perdió el permiso (o la sesión) mientras se atendía su petición: no se hizo nada. */
+const lostAdmin = () => Object.assign(new Error("Ya no tienes permisos de administrador: no se hizo nada."), { statusCode: 403, code: "NOT_ADMIN" });
+
 export class Auth {
   private dummyHash: string | null = null;
   private now: () => number;
@@ -120,7 +123,27 @@ export class Auth {
     return !!this.db.prepare("SELECT 1 FROM app_user LIMIT 1").get();
   }
 
-  async createUser(input: { username: string; password: string; role: UserRole; mustChangePassword: boolean }, actorId: string | null): Promise<SessionUser> {
+  /** ¿Sigue siendo un admin activo? Se mira antes de cada envío de un trabajo de admin (la tabla de direcciones). */
+  isActiveAdmin(userId: string) {
+    const r = this.db.prepare("SELECT role, disabled FROM app_user WHERE id = ?").get(userId) as { role: UserRole; disabled: number } | undefined;
+    return !!r && r.role === "admin" && !r.disabled;
+  }
+
+  /** La sesión con la que se pidió sigue abierta y su cuenta sigue siendo un admin activo (se lee ahora, no la foto del inicio). */
+  adminSessionAlive(idHash: string | null | undefined) {
+    if (!idHash) return false;
+    const r = this.db
+      .prepare("SELECT u.role, u.disabled FROM app_session s JOIN app_user u ON u.id = s.user_id WHERE s.id_hash = ? AND s.expires_at > ?")
+      .get(idHash, this.now()) as { role: UserRole; disabled: number } | undefined;
+    return !!r && r.role === "admin" && !r.disabled;
+  }
+
+  assertAdminSession(idHash: string | null | undefined) {
+    if (!this.adminSessionAlive(idHash)) throw lostAdmin();
+  }
+
+  /** `still`: se mira dentro de la transacción, tras el hash (el admin pudo perder el rol o la sesión mientras). */
+  async createUser(input: { username: string; password: string; role: UserRole; mustChangePassword: boolean }, actorId: string | null, still?: () => boolean): Promise<SessionUser> {
     const username = input.username.trim().toLowerCase();
     if (!USERNAME_RE.test(username)) throw new AuthError("BAD_USERNAME", "Usuario: 3 a 32 caracteres, minúsculas, dígitos, punto, guion o guion bajo.");
     this.checkPassword(input.password);
@@ -128,14 +151,18 @@ export class Auth {
     const id = randomUUID();
     const now = this.now();
     try {
-      this.db
-        .prepare("INSERT INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)")
-        .run(id, username, hash, input.role, input.mustChangePassword ? 1 : 0, now, now);
+      // el alta y su registro van juntos: o quedan los dos o ninguno
+      this.db.transaction(() => {
+        if (still && !still()) throw lostAdmin();
+        this.db
+          .prepare("INSERT INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)")
+          .run(id, username, hash, input.role, input.mustChangePassword ? 1 : 0, now, now);
+        audit(this.db, actorId, "user.create", `Cuenta ${username} (${roleName(input.role)})`);
+      })();
     } catch (e) {
       if (String((e as Error).message).includes("UNIQUE")) throw new AuthError("USERNAME_TAKEN", "Ese usuario ya existe.");
       throw e;
     }
-    audit(this.db, actorId, "user.create", `Cuenta ${username} (${roleName(input.role)})`);
     return this.user(id)!;
   }
 
@@ -155,9 +182,9 @@ export class Auth {
       this.db
         .prepare("INSERT INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, ?, ?, 'admin', ?, ?, ?)")
         .run(randomUUID(), name, hash, mustChangePassword ? 1 : 0, now, now);
+      audit(this.db, null, "user.bootstrap", `Admin inicial ${name}`);
       return true;
     })();
-    if (created) audit(this.db, null, "user.bootstrap", `Admin inicial ${name}`);
     return created;
   }
 
@@ -267,8 +294,8 @@ export class Auth {
       if (disabled) this.revokeAll(userId);
       // reactivada: los intentos de cuando estaba desactivada no la frenan
       else this.clear(`u:${row.username}`);
+      audit(this.db, actorId, disabled ? "user.disable" : "user.enable", `Cuenta ${row.username} ${disabled ? "desactivada" : "reactivada"}`);
     })();
-    audit(this.db, actorId, disabled ? "user.disable" : "user.enable", `Cuenta ${row.username} ${disabled ? "desactivada" : "reactivada"}`);
     return this.user(userId)!;
   }
 
@@ -277,20 +304,22 @@ export class Auth {
    * entrar, con el aviso «restablecida por el administrador», y todas sus sesiones cerradas. La propia no: esa se
    * cambia con la actual en Mi cuenta (si no, un admin se saltaría esa comprobación). Devuelve la temporal una vez.
    */
-  async resetPassword(userId: string, actorId: string) {
+  async resetPassword(userId: string, actorId: string, still?: () => boolean) {
     if (userId === actorId) throw new AuthError("NOT_ALLOWED", "Tu propia contraseña se cambia en Mi cuenta, con la actual.");
     const row = this.db.prepare("SELECT * FROM app_user WHERE id = ?").get(userId) as UserRow | undefined;
     if (!row) throw new AuthError("NOT_FOUND", "La cuenta no existe.");
     const password = tempPassword();
     const hash = await this.hashPassword(password);
     this.db.transaction(() => {
+      // durante el hash el admin pudo perder el rol o la sesión: entonces no se cambia nada
+      if (still && !still()) throw lostAdmin();
       this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 1, password_reset_by_admin = 1, updated_at = ? WHERE id = ?").run(hash, this.now(), userId);
       this.revokeAll(userId);
       // la temporal vale ya: sin la espera de intentos fallidos anteriores de esa cuenta
       this.clear(`u:${row.username}`);
       this.clear(`pw:${userId}`);
+      audit(this.db, actorId, "user.reset", `Contraseña de ${row.username} restablecida (temporal nueva, sesiones cerradas)`);
     })();
-    audit(this.db, actorId, "user.reset", `Contraseña de ${row.username} restablecida (temporal nueva, sesiones cerradas)`);
     return { password, user: this.user(userId)! };
   }
 
@@ -309,8 +338,8 @@ export class Auth {
         if (others.n === 0) throw new AuthError("NOT_ALLOWED", "Tiene que quedar al menos un admin activo.");
       }
       this.db.prepare("UPDATE app_user SET role = ?, updated_at = ? WHERE id = ?").run(role, this.now(), userId);
+      audit(this.db, actorId, "user.role", `Cuenta ${row.username}: rol ${roleName(row.role)} → ${roleName(role)}`);
     })();
-    audit(this.db, actorId, "user.role", `Cuenta ${row.username}: rol ${roleName(row.role)} → ${roleName(role)}`);
     return this.user(userId)!;
   }
 
@@ -340,9 +369,9 @@ export class Auth {
       const changed = this.db.prepare("UPDATE app_user SET pw_hash = ?, must_change_password = 0, password_reset_by_admin = 0, updated_at = ? WHERE id = ? AND disabled = 0 AND pw_hash = ?").run(hash, this.now(), userId, row.pw_hash);
       if (!changed.changes || generation(userId) !== gen) throw new AuthError("NOT_ALLOWED", "La cuenta cambió mientras se guardaba la contraseña. Vuelve a entrar.");
       this.revokeAll(userId);
+      audit(this.db, userId, "user.password", `Contraseña cambiada por ${row.username}`);
       return this.issueSession(userId, meta);
     })();
-    audit(this.db, userId, "user.password", `Contraseña cambiada por ${row.username}`);
     return { token, user: this.user(userId)! };
   }
 }

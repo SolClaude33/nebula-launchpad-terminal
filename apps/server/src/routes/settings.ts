@@ -40,7 +40,11 @@ export const settingsRoutes =
       // global recibe 403 y no se guarda nada
       const prefs = Object.fromEntries(Object.entries(body).filter(([k]) => isUserSetting(k)));
       const { ipfsKey, rpcKey, rpcBackupKey, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
-      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined) requireAdmin(me);
+      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined) {
+        requireAdmin(me);
+        // la foto de la sesión es de cuando llegó la petición: tras leer el cuerpo se vuelve a mirar en la base
+        ctx.auth.assertAdminSession(req.sessionId);
+      }
       const secrets: [SecretName, string | undefined][] = [
         ["ipfsKey", ipfsKey?.trim()],
         ["rpcKey", rpcKey?.trim()],
@@ -96,6 +100,7 @@ export const settingsRoutes =
     app.post("/settings/ipfs/test", async (req) => {
       // Pinata es global: solo el admin la prueba (ni siquiera se dice a otra cuenta si hay una clave guardada)
       requireAdmin(req.user);
+      ctx.auth.assertAdminSession(req.sessionId);
       const { key } = z.object({ key: z.string().max(2000).optional() }).parse(req.body ?? {});
       return testIpfsKey(ctx, key?.trim() || undefined);
     });
@@ -104,6 +109,7 @@ export const settingsRoutes =
     // Multiusuario: el diagnóstico lleva datos de todas las cuentas; solo el admin (se reducirá a agregados en el bloque 2)
     app.get("/diagnostics", async (req, reply) => {
       requireAdmin(req.user);
+      ctx.auth.assertAdminSession(req.sessionId);
       const name = `nebula-diagnostico-${ctx.profile}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
       return reply.header("content-type", "application/json; charset=utf-8").header("content-disposition", `attachment; filename="${name}"`).send(diagnostics(ctx, req.user!.id));
     });

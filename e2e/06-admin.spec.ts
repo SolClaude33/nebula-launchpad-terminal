@@ -121,23 +121,47 @@ test("E2E-25 · el admin crea una cuenta, esa solo ve lo suyo; desactivarla la s
 test("E2E-25 · dos pestañas: cambiar de cuenta en una recarga la otra y lo que se escribió en ella no acaba en la otra cuenta", async ({ browser }) => {
   // un borrador nuevo, aún sin guardar: su primer autoguardado con la cookie de otra cuenta lo crearía en esa cuenta
   const tab1 = await newPage(browser);
+  await tab1.clock.install();
   await loginUi(tab1, "/launch/new?new=1&step=2");
   await expect(tab1.locator("#name")).toBeVisible();
   const a = await api();
 
-  // en otra pestaña del mismo navegador se cambia a la otra cuenta
-  const tab2 = await tab1.context().newPage();
-  await logoutUi(tab2);
-  await login(tab2, B_USER, B_PW);
-  await tab2.waitForURL((u) => u.pathname === "/", { timeout: 30_000 });
-
-  // la primera pestaña sigue creyendo ser el admin: su autoguardado no se envía y se recarga ya como la otra cuenta
+  // se escribe como el admin y el autoguardado queda pendiente (reloj parado) ANTES de cambiar de cuenta
+  await tab1.clock.pauseAt(new Date(Date.now() + 1_000));
   const name = `Escrito como A ${Date.now() % 10_000}`;
-  const saved = tab1.waitForResponse((r) => /\/api\/drafts\//.test(new URL(r.url()).pathname) && r.request().method() === "PUT");
   await tab1.locator("#name").fill(name);
-  expect((await saved).status()).toBe(409);
+  // la pestaña se recarga en cuanto una petición suya recibe el 409: se guarda su cuerpo antes, en sessionStorage
+  await tab1.evaluate(() => {
+    const orig = window.fetch.bind(window);
+    window.fetch = (...args: Parameters<typeof fetch>) =>
+      orig(...args).then((res) => {
+        if (res.status === 409) void res.clone().text().then((t) => sessionStorage.setItem("e2e-409", t));
+        return res;
+      });
+  });
+  const puts: number[] = [];
+  tab1.on("response", (r) => {
+    if (/\/api\/drafts\//.test(new URL(r.url()).pathname) && r.request().method() === "PUT") puts.push(r.status());
+  });
+
+  // en el mismo navegador (mismas cookies) se cambia a la otra cuenta. Por la API del contexto y no por otra
+  // pestaña: el reloj parado es de todo el contexto y la otra pestaña no podría terminar su login.
+  const browserReq = tab1.context().request;
+  expect((await browserReq.post("/api/auth/logout", { headers: ORIGIN, data: {} })).status()).toBeLessThan(300);
+  const switched = await browserReq.post("/api/auth/login", { headers: ORIGIN, data: { username: B_USER, password: B_PW } });
+  expect(switched.status(), await switched.text()).toBe(200);
+
+  // ahora vence el autoguardado. La pestaña sigue creyendo ser el admin: su autoguardado (o la primera petición que
+  // salga) recibe SESSION_CHANGED sin que se haga nada, y se recarga ya como la otra cuenta
+  await tab1.clock.runFor(600).catch(() => {}); // puede recargarse mientras tanto
+  await tab1.clock.resume().catch(() => {});
   await expect(tab1.getByRole("link", { name: new RegExp(`Cuenta: ${B_USER}`) })).toBeVisible({ timeout: 20_000 });
-  expect(JSON.stringify(await (await tab2.request.get("/api/drafts")).json())).not.toContain(name);
+  expect(await tab1.evaluate(() => sessionStorage.getItem("e2e-409"))).toContain('"code":"SESSION_CHANGED"');
+  // ningún autoguardado con lo escrito como el admin salió bien
+  expect(puts.filter((st) => st < 300)).toEqual([]);
+  const bDrafts = await browserReq.get("/api/drafts");
+  expect(bDrafts.status()).toBe(200);
+  expect(JSON.stringify(await bDrafts.json())).not.toContain(name);
   expect(JSON.stringify(await json(a, "GET", "/drafts"))).not.toContain(name);
   await tab1.context().close();
 });

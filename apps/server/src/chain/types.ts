@@ -204,6 +204,11 @@ export interface TxSender {
        * reactivan) mientras el trabajo esperaba (lecturas, construcción, cupo), este envío ya no sale.
        */
       gen: number;
+      /**
+       * Permiso extra que se mira justo antes de cada emisión y reenvío, igual que la generación (p. ej. la tabla de
+       * direcciones: que quien la pidió siga siendo admin). Falso = no sale nada.
+       */
+      guard?: () => boolean;
       simulateOnly?: boolean;
       watch?: string;
       /** fuerza la propina (0n = sin propina); si no se pasa, la decide Jito */ tipLamports?: bigint;
@@ -261,13 +266,13 @@ export type LaunchAltManager = {
   /** ¿está lista la tabla de direcciones para crear tokens? (no envía nada) */
   status(): Promise<{ ready: boolean; address: string | null; keys: number; rentLamports: bigint }>;
   /** la crea si falta; la paga `payer` (una sola vez por perfil y versión del programa) */
-  ensure(owner: string, payer: string, gen: number): Promise<{ address: string; created: boolean }>;
+  ensure(owner: string, payer: string, gen: number, guard: () => boolean): Promise<{ address: string; created: boolean }>;
   /** Cierre en dos pasos para recuperar su rent: desactivar y, ~512 slots después, cerrar. `null` si no hay */
   closing(): Promise<AltCloseInfo>;
   /** desactiva la tabla actual (la firma su autoridad); la siguiente creación de token creará otra */
-  deactivate(owner: string, gen: number): Promise<SendResult>;
+  deactivate(owner: string, gen: number, guard: () => boolean): Promise<SendResult>;
   /** cierra la tabla desactivada y manda su rent a `recipient` (paga la fee la autoridad) */
-  close(owner: string, recipient: string, gen: number): Promise<SendResult>;
+  close(owner: string, recipient: string, gen: number, guard: () => boolean): Promise<SendResult>;
 };
 
 export type AltCloseInfo = {

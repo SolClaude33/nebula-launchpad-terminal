@@ -6,6 +6,7 @@
 import type { DB } from "../db";
 import { notFound } from "../owner";
 import { assertActive } from "../active";
+import { VaultError } from "../signer";
 import type { ChainEnv, ChainEvent, ChainReader, CurveQuote, LaunchQuote, LaunchpadAdapter, MessageSigner, PreparedTx, RawTx, SendErrorCode, SendResult, TokenInfo, TransferBuilder, TxSender } from "./types";
 import { RENT_EXEMPT_MIN_DEFAULT, transferCuLimit, txFee } from "./fees";
 import { chunkTransfers } from "./transfers";
@@ -442,10 +443,11 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
   };
 
   const sender: TxSender = {
-    send: async (tx: PreparedTx, { idempotencyKey, owner, gen, simulateOnly, watch, tipLamports: tipOverride }) => {
+    send: async (tx: PreparedTx, { idempotencyKey, owner, gen, guard, simulateOnly, watch, tipLamports: tipOverride }) => {
       // como el sender real: si la cuenta se desactivó desde que se autorizó el trabajo, no sale nada
       if (ledger.sendDelayMs) await new Promise((r) => setTimeout(r, ledger.sendDelayMs));
       if (db && !simulateOnly) assertActive(db(), owner, gen);
+      if (!simulateOnly && guard && !guard()) throw new VaultError("ACCOUNT_DISABLED", "La cuenta ya no tiene permiso para esto: no se envía nada.");
       ownKey(idempotencyKey, owner);
       const prev = ledger.sent.get(idempotencyKey);
       if (prev && prev.status === "confirmed") return { ...prev, reused: true };

@@ -18,9 +18,16 @@ const Id = z.object({ id: z.string().min(1).max(64) });
 export const adminRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
   async (app) => {
-    app.addHook("preHandler", async (req) => requireAdmin(req.user ?? null));
+    // La foto de la sesión es de cuando llegó la petición: tras leer el cuerpo se vuelve a mirar en la base que la
+    // sesión sigue abierta y su cuenta sigue siendo admin activo. Lo que espera un hash lo vuelve a mirar dentro de
+    // su transacción (`still`). Desactivar y cambiar el rol no esperan nada entre esta comprobación y el cambio.
+    app.addHook("preHandler", async (req) => {
+      requireAdmin(req.user ?? null);
+      ctx.auth.assertAdminSession(req.sessionId);
+    });
 
     const me = (req: { user?: { id: string } | null }) => req.user!.id;
+    const still = (req: { sessionId: string | null }) => () => ctx.auth.adminSessionAlive(req.sessionId);
     const found = (id: string) => {
       const u = adminUser(ctx.db(), id);
       if (!u) throw notFound("La cuenta no existe.");
@@ -32,13 +39,13 @@ export const adminRoutes =
     app.post("/admin/users", async (req): Promise<TempPasswordResult> => {
       const { username, role } = CreateUserBody.parse(req.body);
       const password = tempPassword();
-      const u = await ctx.auth.createUser({ username, password, role, mustChangePassword: true }, me(req));
+      const u = await ctx.auth.createUser({ username, password, role, mustChangePassword: true }, me(req), still(req));
       return { user: found(u.id), password };
     });
 
     app.post("/admin/users/:id/reset-password", async (req): Promise<TempPasswordResult> => {
       const { id } = Id.parse(req.params);
-      const { password } = await ctx.auth.resetPassword(id, me(req));
+      const { password } = await ctx.auth.resetPassword(id, me(req), still(req));
       return { user: found(id), password };
     });
 

@@ -40,9 +40,9 @@ export const launchRoutes =
     });
 
     app.post("/launches/alt", async (req) => {
-      requireAdmin(req.user);
+      ctx.auth.assertAdminSession(req.sessionId);
       const { payerWalletId } = z.object({ payerWalletId: z.string() }).parse(req.body);
-      return ctx.launches.ensureAlt(uid(req), payerWalletId);
+      return ctx.launches.ensureAlt(uid(req), payerWalletId, () => ctx.auth.isActiveAdmin(uid(req)));
     });
     // REQ-LAUNCH-006: mint vanity del borrador (generar en local con hilos aparte, o importar la clave)
     const Draft = z.object({ draftId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/) });
@@ -59,15 +59,16 @@ export const launchRoutes =
     // La tabla es global (solo cuentas fijas del programa): solo el administrador la ve, la desactiva y la cierra
     app.get("/launches/alt", async (req) => {
       requireAdmin(req.user);
+      ctx.auth.assertAdminSession(req.sessionId);
       return ctx.launches.altInfo(uid(req));
     });
     app.post("/launches/alt/deactivate", async (req) => {
-      requireAdmin(req.user);
-      return ctx.launches.deactivateAlt(uid(req));
+      ctx.auth.assertAdminSession(req.sessionId);
+      return ctx.launches.deactivateAlt(uid(req), () => ctx.auth.isActiveAdmin(uid(req)));
     });
     app.post("/launches/alt/close", async (req) => {
-      requireAdmin(req.user);
-      return ctx.launches.closeAlt(uid(req), z.object({ recipientId: z.string() }).parse(req.body).recipientId);
+      ctx.auth.assertAdminSession(req.sessionId);
+      return ctx.launches.closeAlt(uid(req), z.object({ recipientId: z.string() }).parse(req.body).recipientId, () => ctx.auth.isActiveAdmin(uid(req)));
     });
 
     // El mint del borrador, reservado antes de lanzar: el asistente abre el Live de ese mint en el mismo clic

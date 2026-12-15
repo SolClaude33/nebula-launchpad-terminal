@@ -104,6 +104,14 @@ describe("REQ-SET-002 · clave del RPC dentro de la bóveda", () => {
     const st = (await call("GET", "/api/chain/status")).json;
     expect(st.mode).toBe("rpc");
     expect(JSON.stringify(st)).not.toContain(SECRET);
+    // Shyft (docs/SHYFT.md): la clave va en `api_key`; se separa y se recompone igual
+    const sh = splitRpcKey(`https://rpc.shyft.to?api_key=${SECRET}`);
+    expect(sh).toEqual({ url: "https://rpc.shyft.to/?api_key={key}", key: SECRET });
+    expect(resolveRpcUrl(sh.url, sh.key)).toBe(`https://rpc.shyft.to/?api_key=${SECRET}`);
+    const shPut = await call("PUT", "/api/settings", { rpcPrimaryHttp: `https://rpc.shyft.to?api_key=${SECRET}`, rpcPrimaryWs: `wss://rpc.shyft.to?api_key=${SECRET}` });
+    expect(shPut.status, JSON.stringify(shPut.json)).toBe(200);
+    expect(shPut.json).toMatchObject({ rpcPrimaryHttp: "https://rpc.shyft.to/?api_key={key}", rpcPrimaryWs: "wss://rpc.shyft.to/?api_key={key}", rpcKeySet: true });
+    expect(JSON.stringify(shPut.json)).not.toContain(SECRET);
     built.ctx.vault.lock("manual");
     const locked = (await call("GET", "/api/chain/status")).json;
     expect(locked.mode).toBe("off");
