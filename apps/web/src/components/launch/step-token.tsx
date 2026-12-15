@@ -1,12 +1,12 @@
 "use client";
 
 // Paso 2 · Metadatos editables del token, imagen y clonación por CA.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { isSolanaAddress } from "@nebula/shared";
-import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload } from "lucide-react";
+import { AtSign, BookOpen, ClipboardPaste, CloudUpload, Copy, DollarSign, Globe, ImageIcon, Loader2, RotateCcw, Send, Tag, Trash2, Upload, X } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import { fieldErrors, useDraft } from "@/lib/draft";
+import { fieldErrors, useDraft, type Draft } from "@/lib/draft";
 import { FieldCard, GroupLabel } from "./ui";
 
 const IMG_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -239,10 +239,26 @@ function clipboardMint(text: string) {
   return isSolanaAddress(address) ? address : "";
 }
 
-/** REQ-LAUNCH-005. Cadena y Metadatos comparten la misma acción de pegado. */
-export function useClone(draftId: string) {
+function hasMetadata(d: Draft) {
+  return !!(d.name || d.symbol || d.description || d.image || Object.values(d.links).some(Boolean));
+}
+
+// Solo se persiste si ya se pidió permiso en esta pestaña. El CA queda en memoria del asistente.
+function canRead(state: PermissionState) {
+  if (state !== "prompt") return state === "granted";
+  const key = "nebula.clone.clipboardPrompt";
+  if (sessionStorage.getItem(key)) return false;
+  sessionStorage.setItem(key, "1");
+  return true;
+}
+
+/** REQ-LAUNCH-005. Cadena y Metadatos comparten la misma lectura y sugerencia. */
+export function useClone(draftId: string, step: number) {
   const input = useRef<HTMLInputElement>(null);
   const request = useRef(0);
+  const lastRead = useRef("");
+  const pasting = useRef(false);
+  const [suggestion, suggest] = useState("");
   const [mint, setMint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -251,16 +267,20 @@ export function useClone(draftId: string) {
 
   function edit(value: string) {
     request.current++;
+    pasting.current = false;
+    suggest("");
     setMint(value);
     setError(null);
     setBusy(false);
   }
 
-  async function run(address: string) {
+  async function run(address: string, source: "manual" | "automatic" | "suggestion" = "manual") {
     if (!isSolanaAddress(address)) return;
     const { draft: d, set } = useDraft.getState();
     if (d.draftId !== draftId || d.upload.status === "uploading") return;
-    if ((d.name || d.symbol || d.description || d.image || Object.values(d.links).some(Boolean)) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
+    if (source === "manual" && hasMetadata(d) && !confirm("Clonar sustituye el nombre, el símbolo, la descripción, los enlaces y la imagen del borrador. ¿Continuar?")) return;
+    edit(address);
+    lastRead.current = address;
     const id = ++request.current;
     setBusy(true);
     setError(null);
@@ -268,6 +288,7 @@ export function useClone(draftId: string) {
       const c = await api<CloneResult>("/launches/clone", { method: "POST", body: { mint: address } });
       if (id !== request.current) return;
       if (useDraft.getState().draft !== d) {
+        if (source === "automatic") return suggest(address);
         setError("El borrador cambió. Vuelve a clonar si quieres sustituir los metadatos.");
         return;
       }
@@ -286,14 +307,52 @@ export function useClone(draftId: string) {
     }
   }
 
+  const detected = useEffectEvent((address: string) => {
+    if (!address || address === lastRead.current || pasting.current) return;
+    const { draft, hydrated } = useDraft.getState();
+    if (!hydrated || draft.draftId !== draftId) return;
+    lastRead.current = address;
+    if (busy || hasMetadata(draft) || draft.upload.status === "uploading") suggest(address);
+    else void run(address, "automatic");
+  });
+
+  useEffect(() => {
+    if (step !== 1 && step !== 2) return;
+    let sequence = 0;
+    async function read() {
+      const turn = ++sequence;
+      const id = request.current;
+      const active = () => turn === sequence && id === request.current && !pasting.current && document.hasFocus() && !document.hidden;
+      try {
+        if (!active() || !navigator.clipboard?.readText || !navigator.permissions?.query) return;
+        const permission = await navigator.permissions.query({ name: "clipboard-read" as PermissionName });
+        if (!active() || !canRead(permission.state)) return;
+        const address = clipboardMint(await navigator.clipboard.readText());
+        if (active()) detected(address);
+      } catch {
+        // Sin permiso, almacenamiento o lectura sin gesto, se conserva el pegado manual.
+      }
+    }
+    void read();
+    window.addEventListener("focus", read);
+    return () => {
+      sequence++;
+      window.removeEventListener("focus", read);
+    };
+  }, [draftId, step]);
+
   function accept(address: string) {
     edit(address);
     input.current?.focus();
-    if (address) void run(address);
+    if (address) {
+      lastRead.current = address;
+      void run(address);
+    }
   }
 
   async function paste() {
     const id = ++request.current;
+    pasting.current = true;
     let address = "";
     try {
       // Se invoca directamente en el clic, también al pasar de Cadena a Metadatos.
@@ -304,7 +363,22 @@ export function useClone(draftId: string) {
     if (id === request.current) accept(address);
   }
 
-  return { mint, busy, error, input, edit, run, paste, accept, clear: () => edit("") };
+  return { mint, busy, error, input, edit, run, paste, accept, suggestion, dismiss: () => suggest(""), clear: () => edit("") };
+}
+
+export function CloneSuggestion({ clone }: { clone: ReturnType<typeof useClone> }) {
+  const uploading = useDraft((s) => s.draft.upload.status === "uploading");
+  const ca = clone.suggestion;
+  return (
+    <div className="flex items-center gap-1" aria-live="polite">
+      <button type="button" className="btn h-8 px-3 text-[12.5px] text-accent" disabled={clone.busy || uploading} title="Sustituir los metadatos del borrador por los de este token" onClick={() => void clone.run(ca, "suggestion")}>
+        <Copy className="size-3.5" aria-hidden /> Clonar {ca.slice(0, 5)}…{ca.slice(-5)}
+      </button>
+      <button type="button" className="btn btn-ghost size-8" aria-label="Descartar sugerencia" onClick={clone.dismiss}>
+        <X className="size-4" aria-hidden />
+      </button>
+    </div>
+  );
 }
 
 function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
@@ -337,14 +411,19 @@ function CloneBar({ clone }: { clone: ReturnType<typeof useClone> }) {
           aria-describedby="clone-hint"
         />
       </div>
-      <div className="mt-2 flex items-center gap-3">
+      {clone.suggestion ? (
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p id="clone-hint" className="text-[12px] text-muted">Sustituir metadatos</p>
+          <CloneSuggestion clone={clone} />
+        </div>
+      ) : <div className="mt-2 flex items-center gap-3">
         <p id="clone-hint" aria-live="polite" className={error ? "flex-1 text-[12px] text-sell" : "flex-1 text-[12px] text-muted"}>
           {error ?? (busy ? "Cargando metadatos…" : uploading ? "Espera a que termine la subida." : "Al pegar un CA se copian los datos al borrador. Puedes editarlos antes de lanzar.")}
         </p>
         <button type="submit" disabled={!isSolanaAddress(address) || busy || uploading} className="btn h-8 shrink-0 px-3 text-[12.5px]">
           {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Copy className="size-3.5" aria-hidden />} Clonar
         </button>
-      </div>
+      </div>}
     </form>
   );
 }

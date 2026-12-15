@@ -21,7 +21,7 @@ test.beforeAll(async () => {
   shared.set({ devL: dev });
 });
 
-test("REQ-LAUNCH-005 · Clonar y Pegar leen el CA con permiso y rellenan los metadatos una sola vez", async ({ page, context }, info) => {
+test("REQ-LAUNCH-005 · con permiso, Cadena clona sola y Metadatos no repite el CA", async ({ page, context }, info) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
   await page.setViewportSize({ width: 1920, height: 1080 });
   const a = await loginApi();
@@ -36,9 +36,13 @@ test("REQ-LAUNCH-005 · Clonar y Pegar leen el CA con permiso y rellenan los met
   page.on("request", (req) => {
     if (req.url().endsWith("/api/launches/clone")) requests.push(req.postDataJSON());
   });
-  await loginUi(page, "/launch/new?new=1");
+  shared.set({ cloneMint: mint });
+  await loginUi(page);
   await page.evaluate((ca) => navigator.clipboard.writeText(`  ${ca}\n`), mint);
-  await page.getByRole("button", { name: "Clonar sus metadatos" }).click();
+  await page.goto("/launch/new?new=1");
+  await expect(page.getByText(/Metadatos de \$AURA copiados/)).toBeVisible();
+  await step(page, "Metadatos");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   const field = page.locator("#clone-mint");
   await expect(field).toHaveValue(mint);
   await expect(page.locator("#name")).toHaveValue("Aurora");
@@ -49,22 +53,57 @@ test("REQ-LAUNCH-005 · Clonar y Pegar leen el CA con permiso y rellenan los met
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBe(720);
   await page.screenshot({ path: info.outputPath("metadatos-1280.png") });
-  await page.goto("/launch/new?new=1");
-  await step(page, "Metadatos");
-  await expect(field).toHaveValue("");
-  await page.getByRole("button", { name: "Pegar", exact: true }).click();
-  await expect(field).toHaveValue(mint);
-  await expect(page.locator("#name")).toHaveValue("Aurora");
-  expect(requests).toEqual([{ mint }, { mint }]);
+  await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
+  expect(requests).toEqual([{ mint }]);
 });
 
-test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y enfocado", async ({ page }) => {
+test("REQ-LAUNCH-005 · al recuperar el foco con datos solo sugiere, respeta el descarte y permite clonar con un clic", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4317" });
+  await loginUi(page);
+  const { cloneMint: mint } = shared.get();
+  const copyAndFocus = (ca: string) => page.evaluate(async (text) => {
+    await navigator.clipboard.writeText(text);
+    window.dispatchEvent(new Event("focus"));
+  }, ca);
   let requests = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/api/launches/clone")) requests++;
   });
-  await loginUi(page, "/launch/new?new=1");
-  await page.evaluate(() => {
+  await copyAndFocus("A".repeat(88));
+  await page.goto("/launch/new?new=1&step=2");
+  const name = page.locator("#name");
+  await name.fill("Mi borrador");
+  await copyAndFocus("11111111111111111111111111111111");
+  await expect(page.getByRole("button", { name: "Clonar 11111…11111" })).toBeVisible();
+  await page.getByRole("button", { name: "Descartar sugerencia" }).click();
+  await step(page, "Cadena");
+  await copyAndFocus("11111111111111111111111111111111");
+  await step(page, "Metadatos");
+  await expect(page.locator("#clone-mint")).toHaveValue("");
+  await expect(name).toHaveValue("Mi borrador");
+  await expect(page.getByRole("button", { name: "Descartar sugerencia" })).toBeHidden();
+  await step(page, "Modo");
+  await copyAndFocus(mint);
+  await step(page, "Cadena");
+  const suggestion = page.getByRole("button", { name: `Clonar ${mint.slice(0, 5)}…${mint.slice(-5)}` });
+  await expect(suggestion).toBeVisible();
+  await step(page, "Metadatos");
+  await expect(name).toHaveValue("Mi borrador");
+  expect(requests).toBe(0);
+  await suggestion.click();
+  await expect(name).toHaveValue("Aurora");
+  expect(requests).toBe(1);
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+});
+
+test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y enfocado", async ({ page, context }) => {
+  await context.grantPermissions([], { origin: "http://127.0.0.1:4317" });
+  let requests = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/launches/clone")) requests++;
+  });
+  await loginUi(page);
+  await page.addInitScript(() => {
     let reads = 0;
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: async () => {
       document.documentElement.dataset.reads = String(++reads);
@@ -72,7 +111,10 @@ test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y en
       return "A".repeat(88);
     } } });
   });
+  await page.goto("/launch/new?new=1");
   await step(page, "Metadatos");
+  expect(await page.evaluate(async () => (await navigator.permissions.query({ name: "clipboard-read" as PermissionName })).state)).toBe("denied");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator("html")).not.toHaveAttribute("data-reads");
   await step(page, "Cadena");
   await page.getByRole("button", { name: "Clonar sus metadatos" }).click();

@@ -9,6 +9,7 @@ import { useDraft } from "@/lib/draft";
 import { SolanaGlyph } from "@/components/shell/topbar";
 import { GroupLabel, PickCard } from "./ui";
 import { VanityMint } from "./vanity-mint";
+import { CloneSuggestion, type useClone } from "./step-token";
 
 /** La pastilla de Pump.fun, dibujada (sin logotipo ajeno). */
 function PumpGlyph({ className }: { className?: string }) {
@@ -22,7 +23,7 @@ function PumpGlyph({ className }: { className?: string }) {
   );
 }
 
-export function StepChain({ onClone }: { onClone: () => void }) {
+export function StepChain({ clone, onClone }: { clone: ReturnType<typeof useClone>; onClone: () => void }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   return (
@@ -71,11 +72,11 @@ export function StepChain({ onClone }: { onClone: () => void }) {
           <div className="space-y-4 px-6 py-4">
             <VanityMint draftId={d.draftId} />
             <div className="border-t border-line pt-4">
-              <p className="mb-2 text-[13px] font-medium text-muted">¿Partes de un token que ya existe?</p>
-              <button type="button" onClick={onClone} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Lee el CA del portapapeles y copia los metadatos al borrador. No lanza nada.">
+              <p className="mb-2 text-[13px] font-medium text-muted">{clone.suggestion ? "Sustituir metadatos del borrador" : "¿Partes de un token que ya existe?"}</p>
+              {clone.suggestion ? <CloneSuggestion clone={clone} /> : <button type="button" onClick={onClone} disabled={clone.busy} className="btn h-9 gap-2 px-3.5 text-[12.5px]" title="Lee el CA del portapapeles y copia los metadatos al borrador. No lanza nada.">
                 <Copy className="size-3.5" aria-hidden /> Clonar sus metadatos
-              </button>
-              <p className="mt-2 text-[12px] text-faint">Usa el CA del portapapeles si das permiso.</p>
+              </button>}
+              <p aria-live="polite" className="mt-2 text-[12px] text-faint">{clone.error ?? (clone.busy ? "Cargando metadatos…" : "Con permiso, detectamos el CA al entrar aquí o en Metadatos y al volver a la ventana.")}</p>
             </div>
           </div>
         </section>

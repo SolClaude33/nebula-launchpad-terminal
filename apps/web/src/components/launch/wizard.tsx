@@ -52,7 +52,7 @@ export function LaunchWizard() {
   // ?step=6: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
   const stepParam = Number(params.get("step"));
   const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 && stepParam <= STEPS.length ? stepParam : 1);
-  const clone = useClone(d.draftId);
+  const clone = useClone(d.draftId, hydrated ? step : 0);
   const { blockers: pendings } = usePendings();
 
   useEffect(() => {
@@ -99,7 +99,7 @@ export function LaunchWizard() {
   }, [router]);
 
   const goto = (s: number, field?: string) => {
-    if (s !== 2) clone.clear();
+    if (s > 2) clone.clear();
     setStep(Math.min(STEPS.length, Math.max(1, s)));
     window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     if (field)
@@ -154,7 +154,7 @@ export function LaunchWizard() {
         <LaunchHeader step={step} meta={STEP_META[step - 1]} names={STEPS} goto={goto} />
 
         <main key={step} className="flex-1">
-          {step === 1 && <StepChain onClone={() => { void clone.paste(); goto(2, "clone-mint"); }} />}
+          {step === 1 && <StepChain clone={clone} onClone={() => { void clone.paste(); goto(2, "clone-mint"); }} />}
           {step === 2 && <StepToken clone={clone} />}
           {step === 3 && <StepMode />}
           {step === 4 && <StepWallets />}
