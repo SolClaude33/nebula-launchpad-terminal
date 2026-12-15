@@ -15,6 +15,7 @@ import { runOrder } from "@/lib/trade";
 import { useJitoTip } from "@/lib/chain";
 import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
 import { BUY_SLIP, SELL_PCTS, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
+import { useSession } from "@/lib/session";
 
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
@@ -31,13 +32,14 @@ export function WalletsPanel() {
   const presets = useBuyPresets((s) => s.values);
   const setPreset = useBuyPresets((s) => s.set);
   const loadPresets = useBuyPresets((s) => s.load);
+  const uid = useSession((s) => s.status?.user.id);
   const tip = useJitoTip();
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
   useEffect(() => {
-    loadPresets();
-  }, [loadPresets]);
+    loadPresets(uid);
+  }, [loadPresets, uid]);
   if (!position) return <div className="skeleton m-3 h-24" aria-busy="true" />;
   if (position.items.length === 0) return <p className="p-8 text-center text-[13px] text-muted">No tienes wallets activas. Créalas en Wallets.</p>;
 

@@ -11,6 +11,7 @@ import { runOrder } from "@/lib/trade";
 import { ACTIVE, useAutomations } from "@/lib/automations";
 import { BUY_SLIP, QUICK_SELL_PCTS, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { usePickedWallets } from "./wallet-checklist";
+import { useSession } from "@/lib/session";
 
 export function QuickPanel() {
   const { selected } = usePickedWallets();
@@ -18,10 +19,11 @@ export function QuickPanel() {
   const mint = useLive((s) => s.mint);
   const presets = useBuyPresets((s) => s.values);
   const loadPresets = useBuyPresets((s) => s.load);
+  const uid = useSession((s) => s.status?.user.id);
   const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => {
-    loadPresets();
-  }, [loadPresets]);
+    loadPresets(uid);
+  }, [loadPresets, uid]);
 
   const holding = selected.filter((w) => w.tokens > 0n);
   const dev = selected.some((w) => w.role === "dev");

@@ -77,6 +77,11 @@ describe("Datos de antes del multiusuario", () => {
     db.prepare("INSERT INTO kv(key, value) VALUES('paused', ?)").run(JSON.stringify([{ id: "o-old", kind: "orden", label: "Orden vieja" }]));
     db.prepare("INSERT INTO kv(key, value) VALUES('launchMint:d-old', 'MintViejo'), ('vanityMint:d-old', 'VanityViejo')").run();
     const admin = first.ctx.uid;
+    // datos ya con dueño (otra cuenta) y un segundo admin, más nuevo: nada de eso cambia de manos
+    const bruno = await first.ctx.auth.createUser({ username: "bruno", password: "otra-clave-larga-123", role: "user", mustChangePassword: false }, admin);
+    await first.ctx.auth.createUser({ username: "admin2", password: "otra-clave-larga-456", role: "admin", mustChangePassword: false }, admin);
+    db.prepare("INSERT INTO task(id, type, label, status, config, created_at, updated_at, user_id) VALUES('t-bruno', 'dca', 'DCA de Bruno', 'IDLE', '{}', 0, 0, ?)").run(bruno.id);
+    db.prepare("INSERT INTO kv(key, value) VALUES(?, 'MintDeBruno')").run(`launchMint:${bruno.id}:d-bruno`);
     await first.app.close();
 
     const again = track(await makeApp(dir));
@@ -92,6 +97,8 @@ describe("Datos de antes del multiusuario", () => {
     expect(paused.map((p) => p.id).sort()).toEqual(["o-old", "t-old"]);
     const drafts = (await again.call("GET", "/api/drafts")).json.items as { id: string }[];
     expect(drafts.map((d) => d.id)).toContain("d-old");
+    expect(db2.prepare("SELECT user_id AS u FROM task WHERE id = 't-bruno'").get()).toEqual({ u: bruno.id });
+    expect(kvGet(db2, `launchMint:${bruno.id}:d-bruno`)).toBe("MintDeBruno");
     // segundo paso: nada que mover
     expect(assignOrphans(db2)).toBe(0);
   });

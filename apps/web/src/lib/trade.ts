@@ -7,6 +7,8 @@ import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { fmtSol, fmtTokens } from "@/lib/format";
 import { lamToSol, refreshLive, toTokens, useLive } from "@/lib/live";
+import { useSession } from "@/lib/session";
+import { userKey } from "@/lib/local-prefs";
 
 export type Side = "buy" | "sell";
 export type OrderItem = { ord: number; walletId: string; label: string; address: string; status: "PENDING" | "OK" | "FAILED" | "SKIPPED"; amount: string | null; result: string | null; signature: string | null; reason: string | null };
@@ -87,6 +89,8 @@ export function useTradeQuote(req: { side: Side; walletIds: string[]; lamportsEa
 
 /** Selección de wallets por carpeta; la wallet dev queda fuera salvo que se incluya de forma explícita. */
 export function useWalletPicker(storeKey: string) {
+  const uid = useSession((s) => s.status?.user.id);
+  const key = userKey(uid, storeKey);
   const wallets = useLive((s) => s.wallets);
   const folders = useLive((s) => s.folders);
   const position = useLive((s) => s.position);
@@ -94,19 +98,22 @@ export function useWalletPicker(storeKey: string) {
   const [scope, setScopeState] = useState<string>("all");
   const [includeDev, setIncludeDev] = useState(false);
   useEffect(() => {
+    if (!key) return;
     try {
-      const v = localStorage.getItem(storeKey);
+      const v = localStorage.getItem(key);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar
       if (v) setScopeState(v);
     } catch {}
-  }, [storeKey]);
+  }, [key]);
   const setScope = (v: string) => {
     setScopeState(v);
+    if (!key) return;
     try {
-      localStorage.setItem(storeKey, v);
+      localStorage.setItem(key, v);
     } catch {}
   };
-  const validScope = scope === "all" || scope === "picked" || folders.some((f) => f.id === scope) ? scope : "all";
+  // una carpeta que ya no existe (o de otra cuenta) nunca se convierte en «todas»: queda en solo las marcadas
+  const validScope = scope === "all" || scope === "picked" || folders.some((f) => f.id === scope) ? scope : "picked";
   const pos = useMemo(() => new Map((position?.items ?? []).map((p) => [p.walletId, p])), [position]);
   const selected = useMemo(() => {
     // «Marcadas»: exactamente las marcadas en el panel (incluida la dev si se marcó a mano)

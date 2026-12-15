@@ -8,6 +8,8 @@ import { fmtSol, fmtTokens } from "@/lib/format";
 import { LiveNumber } from "@/components/live-number";
 import { useJitoTip } from "@/lib/chain";
 import { uiZoom } from "@/lib/ui-zoom";
+import { useSession } from "@/lib/session";
+import { userKey } from "@/lib/local-prefs";
 
 type Layout = "qwerty" | "azerty" | "qwertz";
 const KEYS: Record<Layout, { buy: string[]; sell: string[] }> = {
@@ -17,8 +19,8 @@ const KEYS: Record<Layout, { buy: string[]; sell: string[] }> = {
 };
 const BUY_AMOUNTS = [0.05, 0.1, 0.25, 0.5];
 const SELL_PCTS = [25, 50, 75, 100];
-// v2: minimizado por defecto para no tapar el gráfico ni los trades (las preferencias anteriores se ignoran una vez)
-const STORE = "nebula.instant.v2";
+// Por cuenta (`userKey`): quien entra en este navegador no hereda el teclado ni la posición de otra persona
+const STORE = "instant.v2";
 
 type Prefs = { x: number; y: number; opacity: number; blur: number; layout: Layout; min: boolean };
 const DEFAULTS: Prefs = { x: -1, y: -1, opacity: 0.82, blur: 18, layout: "qwerty", min: true };
@@ -39,34 +41,31 @@ export function InstantTrade() {
   const pos = { tokens: rows.reduce((a, p) => a + Number(p.tokens), 0), pnl: lamToSol(rows.reduce((a, p) => a + p.valueLamports - p.costLamports, 0)) };
   const blocked = info?.venue === "migrating";
   const tip = useJitoTip();
+  const uid = useSession((s) => s.status?.user.id);
+  const storeKey = userKey(uid, STORE);
 
-  // Cargar preferencias guardadas en local
+  // Cargar las preferencias de esta cuenta guardadas en este navegador
   useEffect(() => {
+    if (!storeKey) return;
     try {
-      const raw = localStorage.getItem(STORE);
+      const raw = localStorage.getItem(storeKey);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar para no romper la hidratación
-      if (raw) setPrefs({ ...DEFAULTS, ...JSON.parse(raw) });
-      else {
-        // Migración desde la clave anterior: se conservan teclado (los atajos dependen de él), opacidad y desenfoque;
-        // posición y minimizado vuelven a los valores nuevos para no tapar el gráfico.
-        const old = JSON.parse(localStorage.getItem("nebula.instant") ?? "null") as Partial<Prefs> | null;
-        if (old) {
-          const keep = { ...DEFAULTS, ...(old.layout ? { layout: old.layout } : {}), ...(old.opacity ? { opacity: old.opacity } : {}), ...(old.blur !== undefined ? { blur: old.blur } : {}) };
-          setPrefs(keep);
-          localStorage.setItem(STORE, JSON.stringify(keep));
-        }
-      }
+      setPrefs(raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS);
     } catch {}
-  }, []);
-  const save = useCallback((p: Partial<Prefs>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...p };
-      try {
-        localStorage.setItem(STORE, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  }, []);
+  }, [storeKey]);
+  const save = useCallback(
+    (p: Partial<Prefs>) => {
+      setPrefs((prev) => {
+        const next = { ...prev, ...p };
+        if (storeKey)
+          try {
+            localStorage.setItem(storeKey, JSON.stringify(next));
+          } catch {}
+        return next;
+      });
+    },
+    [storeKey],
+  );
 
   const clamp = useCallback((x: number, y: number, min = false) => {
     const el = ref.current;
