@@ -374,7 +374,7 @@ export function CloneSuggestion({ clone }: { clone: ReturnType<typeof useClone> 
       <button type="button" className="btn h-8 px-3 text-[12.5px] text-accent" disabled={clone.busy || uploading} title="Sustituir los metadatos del borrador por los de este token" onClick={() => void clone.run(ca, "suggestion")}>
         <Copy className="size-3.5" aria-hidden /> Clonar {ca.slice(0, 5)}…{ca.slice(-5)}
       </button>
-      <button type="button" className="btn btn-ghost size-8" aria-label="Descartar sugerencia" onClick={clone.dismiss}>
+      <button type="button" className="btn btn-ghost size-8 shrink-0 p-0" aria-label="Descartar sugerencia" onClick={clone.dismiss}>
         <X className="size-4" aria-hidden />
       </button>
     </div>
