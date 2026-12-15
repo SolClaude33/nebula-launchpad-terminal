@@ -3,11 +3,12 @@
 // Paso 6 · Revisar y lanzar: el token tal cual se verá (imagen incluida) con su estimación, el plan, la línea de
 // tiempo de solo lectura, el panel de un solo botón (sin dry-run aparte) y lo que cuesta. Cabe sin scroll de página
 // desde 1920 × 1080; a 1280 × 720 el panel con la lista y «Lanzar» queda arriba a la derecha, sin desplazarse.
+import { useState } from "react";
 import { ExternalLink, ImageOff, Pencil } from "lucide-react";
 import { bundleAmounts, buysAfterCreate, delayTimeline, fmtAfter, fmtMc, fmtMs, planAmounts, sellList, sellOf, sellOk, toLamports, useDraft } from "@/lib/draft";
 import { fmtLamports } from "@/lib/chain";
 import { useLaunchData } from "./use-launch-data";
-import { LaunchTimeline } from "./launch-timeline";
+import { PlanChart, PlanStack, PlanViewSwitch, type PlanView } from "./plan-chart";
 import { LaunchCostBreakdown, LaunchEstimates, LaunchPanel } from "./summary";
 
 const MODE = { quick: "Quick", pro: "Pro", manual: "Manual" } as const;
@@ -138,7 +139,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
           </section>
         </div>
 
-        <LaunchTimeline readOnly fill />
+        <PlanArea />
       </div>
 
       {/* ── Derecha: lanzar y lo que cuesta (sin scroll propio: las burbujas de ayuda del coste no se recortan) */}
@@ -146,6 +147,18 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
         <LaunchPanel goto={goto} />
         <LaunchCostBreakdown />
       </div>
+    </div>
+  );
+}
+
+/** Revisar: el plan como línea de tiempo (con el gráfico en lo que sobre debajo) o como gráfico a toda la altura. */
+function PlanArea() {
+  const [view, setView] = useState<PlanView>("timeline");
+  const switcher = <PlanViewSwitch view={view} onChange={setView} />;
+  return (
+    // h-0 + flex-auto: ocupa el alto que queda en la columna sin alargar la página
+    <div className="flex h-0 min-h-[290px] flex-auto flex-col">
+      {view === "chart" ? <PlanChart fill switcher={switcher} /> : <PlanStack readOnly switcher={switcher} />}
     </div>
   );
 }

@@ -447,21 +447,10 @@
 .tl-track {
   height: 60px;
 }
-/* Pistas que crecen con el alto disponible (Parámetros y Revisar), con tope */
-.tl-lane-fill {
-  flex: 1 0 60px;
-  max-height: 96px;
-}
-.tl-lane-fill .tl-track {
-  height: auto;
-  min-height: 60px;
-}
-/* Con `fill` las pistas parten de 52 px (caben más wallets) y crecen hasta 96 px si sobra alto */
-.tl-compact .tl-lane-fill {
-  flex-basis: 52px;
-}
-.tl-compact .tl-lane-fill .tl-track {
-  min-height: 52px;
+/* Con `fill` (Parámetros y Revisar) las pistas miden 56 px fijos: con pocas wallets la línea de tiempo queda compacta
+   y con muchas hace scroll propio */
+.tl-compact .tl-track {
+  height: 56px;
 }
 .tl-compact .tl-block {
   top: 6px;
@@ -1035,5 +1024,27 @@
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+/* Debajo de la línea de tiempo, el gráfico del plan ocupa lo que sobra; si sobra poco, no se pinta */
+@layer components {
+  .plan-sim-fill {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 0;
+    container-type: size;
+  }
+  .plan-sim-inner {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  @container (max-height: 219px) {
+    .plan-sim-inner {
+      display: none;
+    }
   }
 }

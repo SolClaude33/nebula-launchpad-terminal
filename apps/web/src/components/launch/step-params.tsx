@@ -1,8 +1,8 @@
 "use client";
 
-// Paso 5 · Parámetros. Arriba, en dos columnas, Montos y Perfil; debajo el Plan, que se ve como línea de tiempo o
-// como tabla (montos, esperas y ventas de cada wallet), y al pie el Saldo. Antes: el perfil (cargar o guardar la configuración), dev buy, slippage, el plan wallet por wallet
-// —cuánto compra, cuándo entra y cuándo vende (por tiempo o por market cap)—, la línea de tiempo y el saldo.
+// Paso 4 · Parámetros. Arriba, en dos columnas, Compra y Perfil; debajo el Plan, que se ve como línea de tiempo (con el
+// gráfico simulado en lo que sobre debajo), como gráfico o como tabla (montos, esperas y ventas de cada wallet), y al
+// pie el Saldo.
 import { useState } from "react";
 import { ArrowDown, ArrowUp, CheckCircle2, Landmark } from "lucide-react";
 import { MAX_DELAY_MS, MAX_SELL_MS, QUICK_GAP_MS, amountText, bundleAmounts, buysAfterCreate, delayOf, delayTimeline, fieldErrors, fmtMc, fmtMs, fundingNeeds, num, patchSell, planAmounts, sellOf, sellOk, sellRaw, toLamports, useDraft, type SellDraft } from "@/lib/draft";
@@ -10,7 +10,7 @@ import { fmtLamports, useBundleTip, useJitoTip } from "@/lib/chain";
 import { DisperseDialog } from "@/components/wallets/funds-dialogs";
 import { Field, Suffix } from "./ui";
 import { useLaunchData } from "./use-launch-data";
-import { LaunchTimeline } from "./launch-timeline";
+import { PlanChart, PlanStack, PlanViewSwitch, type PlanView } from "./plan-chart";
 import { useLaunchCosts } from "./summary";
 import { ProfileBar } from "./profile-bar";
 
@@ -25,7 +25,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
   const bundleTip = useBundleTip();
   const cost = useLaunchCosts();
   const [funding, setFunding] = useState(false);
-  const [view, setView] = useState<"timeline" | "table">("timeline");
+  const [view, setView] = useState<PlanView>("timeline");
   const [allDelay, setAllDelay] = useState("500");
   const [allSell, setAllSell] = useState<{ by: "time" | "mc"; ms: string; mcK: string; pct: string }>({ by: "time", ms: "30000", mcK: "50", pct: "100" });
   const buys = buysAfterCreate(d);
@@ -220,25 +220,20 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
       </div>
 
       {/* ── El plan: como línea de tiempo o como tabla ── */}
-      <section aria-label="Plan" className="isle flex flex-auto flex-col">
+      {/* En línea de tiempo y gráfico, h-0 + flex-auto: el Plan ocupa hasta el Saldo sin alargar la página (la línea de
+          tiempo hace scroll propio); la tabla sí alarga la página */}
+      <section aria-label="Plan" className={`isle flex flex-auto flex-col ${view === "table" ? "" : "h-0 min-h-[380px]"}`}>
         <div className={`${head} justify-between`}>
           <span>
             Plan <span className="tracking-normal text-faint normal-case">· {block.length + snipes.length} wallets{sellCount ? ` · ${sellCount} venta${sellCount === 1 ? "" : "s"} programada${sellCount === 1 ? "" : "s"}` : ""}</span>
           </span>
-          <div role="radiogroup" aria-label="Vista del plan" className="seg tracking-normal normal-case">
-            <button type="button" role="radio" aria-checked={view === "timeline"} onClick={() => setView("timeline")} className="h-6 px-2.5 font-sans text-[11.5px]">
-              Línea de tiempo
-            </button>
-            <button type="button" role="radio" aria-checked={view === "table"} onClick={() => setView("table")} className="h-6 px-2.5 font-sans text-[11.5px]">
-              Tabla · montos, esperas y ventas
-            </button>
-          </div>
+          <PlanViewSwitch view={view} onChange={setView} table />
         </div>
-        <div className="flex flex-auto flex-col px-4 pt-1 pb-2">
+        <div className="flex min-h-0 flex-auto flex-col px-4 pt-1 pb-2">
           {planError && (
             <p className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] px-3 py-1.5 text-[12px] text-sell">
               {planError}
-              {view === "timeline" && (
+              {view !== "table" && (
                 <button onClick={() => setView("table")} className="underline underline-offset-2">
                   Corregir en la tabla
                 </button>
@@ -246,7 +241,9 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
             </p>
           )}
           {view === "timeline" ? (
-            <LaunchTimeline fill />
+            <PlanStack />
+          ) : view === "chart" ? (
+            <PlanChart fill />
           ) : (
             <section aria-label="Cada wallet">
           {(pro && plan.length > 0) || (buys && sellers.length > 0) ? (

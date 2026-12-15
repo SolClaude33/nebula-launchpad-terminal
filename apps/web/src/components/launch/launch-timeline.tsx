@@ -15,7 +15,7 @@
 // La dev también puede llevar una (Nicol, 2026-11-12): su pista tiene su «+ Venta» y su final arrastrable, y nunca
 // viene activada por defecto.
 // «Reproducir» recorre la pista con un cabezal y enciende cada compra y cada venta al llegar a su momento.
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { GripVertical, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { MAX_DELAY_MS, MAX_SELL_MS, QUICK_GAP_MS, bundleAmounts, buysAfterCreate, delayOf, delayTimeline, fmtAfter, fmtMc, fmtMs, patchSell, planAmounts, sellOf, sellOk, sellRaw, toLamports, useDraft, type SellDraft } from "@/lib/draft";
 import { useChain } from "@/lib/chain";
@@ -72,11 +72,12 @@ const TONE: Record<Tone, { color: string; name: string }> = {
 };
 
 /**
- * `fill`: la línea de tiempo ocupa el alto que le da su contenedor (flex). Editable (Parámetros), las pistas crecen
- * de 52 px hasta 96 px y lo que sobra queda debajo; de solo lectura (Revisar), las pistas hacen scroll propio con el
- * eje fijo arriba, dentro del mismo contenedor para que ambos midan lo mismo con o sin barra de scroll.
+ * `fill` (Parámetros y Revisar): pistas de alto fijo (56 px), sin estirarse. La línea de tiempo mide lo que piden sus
+ * wallets hasta el alto que le deja su contenedor (flex) y, a partir de ahí, las pistas hacen scroll propio con el
+ * eje fijo arriba (dentro del mismo contenedor, para que ambos midan lo mismo con o sin barra de scroll). Lo que
+ * sobra debajo lo usa quien la contiene (el gráfico del plan, `PlanStack`). `switcher`: el selector de vistas.
  */
-export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: boolean; fill?: boolean }) {
+export function LaunchTimeline({ readOnly = false, fill = false, switcher }: { readOnly?: boolean; fill?: boolean; switcher?: ReactNode }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const { byId } = useLaunchData();
@@ -373,7 +374,7 @@ export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: 
 
     return (
       <Fragment key={key}>
-        <div className={`${GRID} ${fill ? "tl-lane-fill" : ""}`}>
+        <div className={GRID}>
           <div className="flex min-w-0 items-center gap-2.5 py-1 pr-3 pl-4">
             <span aria-hidden className="tile role-badge size-[28px] text-[11px] font-bold" style={{ "--tc": color } as React.CSSProperties}>
               {badge}
@@ -460,11 +461,12 @@ export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: 
   const legend = [...(["dev", "bundle", "snipe"] as const).map((t) => ({ name: TONE[t].name, color: TONE[t].color })), { name: "Venta", color: "var(--sell)" }];
 
   return (
-    <section aria-labelledby={titleId} className={`isle ${fill ? "tl-compact flex min-h-0 flex-auto flex-col" : ""}`}>
+    <section aria-labelledby={titleId} className={`isle ${fill ? "tl-compact flex min-h-[290px] flex-col" : ""}`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
         <h3 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em]">
           Línea de tiempo
         </h3>
+        {switcher}
         {!readOnly && (
           <span className="text-[12.5px] text-muted">
             {!buys ? "Manual: solo la creación con el dev buy. «+ Venta» programa la venta de la dev." : pro ? "Arrastra el inicio de un bloque para mover su compra y el final para mover su venta (o ← →)." : "En Quick las compras salen una tras otra (tiempos orientativos). «+ Venta» programa la venta de esa wallet."}
@@ -482,9 +484,9 @@ export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: 
         </span>
       </div>
 
-      <div className={fill ? (readOnly ? "scroll-thin relative flex h-0 min-h-[200px] flex-auto flex-col overflow-y-auto" : "flex flex-auto flex-col") : ""}>
+      <div className={fill ? "scroll-thin relative flex min-h-[180px] shrink flex-col overflow-y-auto" : ""}>
         {/* Eje: tramo de compras y, si hay ventas más allá, tramo de ventas con otra escala */}
-        <div className={`${GRID} ${fill && readOnly ? "sticky top-0 z-[6] shrink-0 bg-[var(--surface-1)]" : ""}`}>
+        <div className={`${GRID} ${fill ? "sticky top-0 z-[6] shrink-0 bg-[var(--surface-1)]" : ""}`}>
           <p className="flex items-end px-4 pb-1.5 text-[11px] font-semibold text-faint">Wallet</p>
           <div ref={track} className="relative h-10 border-b border-line-strong">
             {play > 0 && <span key={play} aria-hidden className="tl-head" />}
@@ -514,7 +516,7 @@ export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: 
           {hasCol && <p className="flex items-end justify-center pb-1.5 text-[11px] font-semibold text-faint">{readOnly ? "Por market cap" : "Venta de cada wallet"}</p>}
         </div>
 
-        <div className={`relative ${fill ? "flex flex-auto flex-col" : ""}`}>
+        <div className="relative">
           {/* Cabezal y cambio de escala entre compras y ventas */}
           <div aria-hidden className={`${GRID} pointer-events-none absolute inset-0`}>
             <span />
@@ -528,7 +530,7 @@ export function LaunchTimeline({ readOnly = false, fill = false }: { readOnly?: 
               )}
             </span>
           </div>
-          <div className={`relative ${fill ? "flex flex-auto flex-col" : ""}`}>
+          <div className="relative">
             {lanes}
             {buys && plan.length === 0 && bundle.length === 0 && <p className="shrink-0 px-4 py-3 text-center text-[13px] text-muted">Aún no hay wallets en el bundle ni en el snipe. Asígnalas en el paso Wallets.</p>}
           </div>
