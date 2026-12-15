@@ -1,8 +1,28 @@
-# Traspaso: estado de Nébula (2026-11-07)
+# Traspaso: estado de Nox (2026-12-15)
 
-Documento para retomar el trabajo en otra sesión. El contexto general está en `AGENTS.md` y en la spec `REQUERIMIENTOS.md`. El historial detallado está en la nota de Obsidian `Projects/Nebula launchpad terminal.md`.
+Documento para retomar el trabajo en otra sesión. El contexto general está en `AGENTS.md` y en la spec `REQUERIMIENTOS.md` (v0.3). El plan y el historial del multiusuario están en `docs/MULTIUSUARIO.md`; el despliegue, en `docs/HOSTING.md`. El historial detallado está en la nota de Obsidian `Projects/Nebula launchpad terminal.md`.
 
-## Estado: F1 y F2 cerradas (2026-11-07). F2 en `docs/F2.md`: ladder y trailing, presets, tracker y Ctrl+K, Helius Developer y Jito; Telegram, descubrimiento y otros launchpads descartados por Nicol.
+## Estado: multiusuario por invitación, listo en local (2026-12-15)
+
+Nox dejó de ser una herramienta de un solo operador: es un servidor con cuentas por invitación pensado para Railway (decisión de Nicol del 2026-12-14). Todo está en la rama local `multiusuario` (worktree de Orca `multiusuario`), en commits locales y sin push.
+
+- **Bloque 1, cuentas y sesiones:** login con usuario y contraseña, cookie `nox_session` (en la base solo su SHA-256), cambio obligatorio de la contraseña temporal, clave maestra del servidor (`NOX_MASTER_KEY`) en lugar de la bóveda con contraseña, y sin «Bloquear».
+- **Bloques 2 y 3, aislamiento y motores por cuenta:** `user_id` en todas las tablas con dueño (un id ajeno da 404; `scripts/check-owner-sql.mjs` exige `// owner:` en cada consulta sin filtro), ajustes globales solo del admin, y cada motor (órdenes, lanzamientos, ventas programadas, automatizaciones, vanity, sender y Jito) atado a la generación de la cuenta: desactivarla corta lo que espera y no emite nada más.
+- **Bloque 4, panel de administrador** (`/admin`): crear cuentas con temporal que se ve una vez, restablecer, desactivar y reactivar, cambiar el rol (siempre queda un admin activo), carga del sistema y registro del sistema (`audit_log`).
+- **Bloque 5, Railway:** `railway.json`, `scripts/start-prod.mjs` y el healthcheck, preparados en local. **Nicol cambió de cuenta de Railway el 2026-12-15**: el proyecto, el volumen y las variables hay que rehacerlos en la cuenta nueva (`docs/HOSTING.md`).
+- **Bloque 6, documentación:** `AGENTS.md`, `REQUERIMIENTOS.md` v0.3 (REQ-ACC), este traspaso y `docs/SMOKE-MAINNET.md` para el servidor.
+- **Revisiones de Codex:** bloques 1 a 3 en tres rondas y bloque 4 en dos (detalle en `docs/MULTIUSUARIO.md`). Cada arreglo de una revisión lleva un test que falla sin él (matriz de mutaciones).
+- **RPC:** Shyft Build en lugar de Helius (`docs/SHYFT.md`). Es configuración en Ajustes; los retoques de código pendientes están en su §2.
+
+### Próximo paso del multiusuario
+
+1. Con autorización de Nicol: rehacer el servicio en la cuenta nueva de Railway y el primer despliegue (`docs/HOSTING.md`).
+2. La prueba de humo en el servidor (`docs/SMOKE-MAINNET.md`), incluida la segunda cuenta.
+3. Opcionales: UUID de Jito, el preset `shyftBuild` cuando se vea en el panel el cupo real de envíos/s, y migrar los datos locales de Nicol (`docs/MULTIUSUARIO.md`, «Migración de los datos actuales»).
+
+## Antecedentes: F1 y F2 (un solo operador, 2026-11-07)
+
+### Estado: F1 y F2 cerradas (2026-11-07). F2 en `docs/F2.md`: ladder y trailing, presets, tracker y Ctrl+K, Helius Developer y Jito; Telegram, descubrimiento y otros launchpads descartados por Nicol.
 
 F1: los 24 E2E en verde en el perfil `test` y prueba de humo en mainnet con $BOB (lanzamiento Pro, compras y reclamo verificados en cadena; no hubo venta desde Nébula). Jito pasa a F2. Nicol piensa contratar Helius Developer (5 envíos/s y conexiones con stake).
 
@@ -165,17 +185,14 @@ Nicol lanzó $BOB (mint `BD2sP62o5227iMQVdAnxVdQA99onA4DSTZJh82prqTac`, modo Pro
 - **REQ-WAL-009**: /wallets → panel «Actividad» al elegir una wallet (trades, tokens, compras, ventas, P&L realizado por coste medio propio, fees, Jito, rent, entradas y salidas). Solo datos locales. Test: cuadra con el Δ SOL real de cada holder (mock y Surfpool).
 - **Migraciones 14 y 15** comprobadas sobre una copia de la base de mainnet.
 
-## Próximo paso
+## Próximo paso (antes del multiusuario, histórico)
 
-F1 y F2 cerradas, también sus restos «Should». Quedan las pruebas en mainnet de Nicol: Jito, reclamo con recarga, recuperar rent y, si deja de lanzar, cerrar la tabla de direcciones.
-
-**Cambio de RPC a Shyft (2026-12-13, sin aplicar):** Nicol se quedó sin Helius y quiere usar Shyft. Plan elegido: Build. Pasos, límites y comprobaciones en `docs/SHYFT.md`.
-
-**Hosting (2026-12-13, decidido A2, sin aplicar):** un VPS propio por operador con login fuerte (passkey/TOTP), TLS y la API solo en loopback; Vercel no puede alojar el servidor. Plan por bloques en `docs/HOSTING.md`; falta que Nicol elija proveedor, región y dominio.
+F1 y F2 cerradas, también sus restos «Should». Quedaban las pruebas en mainnet de Nicol: Jito, reclamo con recarga, recuperar rent y, si deja de lanzar, cerrar la tabla de direcciones. Desde el 2026-12-15 van en la prueba de humo del servidor (arriba, «Próximo paso del multiusuario»).
 
 ## Decisiones pendientes de Nicol
 
-- ~~Jito~~ y ~~Q-05~~: **resueltas el 2026-11-06**. Jito queda para F2, y el RPC de mainnet es **Helius** (la checklist está adaptada al plan Free y sus límites).
+- ~~Jito~~ y ~~Q-05~~: **resueltas el 2026-11-06** (Jito en F2, RPC Helius). El 2026-12-13 Nicol cambió el RPC a **Shyft Build** (`docs/SHYFT.md`).
+- **Cupo de envíos/s de Shyft:** verlo en el panel para fijar el preset y los límites.
 - ~~Borrar automatizaciones en estados finales~~ y ~~«solo Jito»~~: **resueltas el 2026-11-07** (se mantiene lo actual; sin «solo Jito» de momento).
 - **Q-01** (nombre) y **Q-06** (USDC): no bloquean.
 
@@ -192,14 +209,15 @@ F1 y F2 cerradas, también sus restos «Should». Quedan las pruebas en mainnet 
 
 ## Cómo trabajar
 
-- **Arrancar:** `pnpm dev`. Validador: `pnpm surfpool`.
+- **Arrancar:** `pnpm dev` (perfil `test`; si la base no tiene cuentas crea el admin de desarrollo `admin` / `nox-dev-password`). Validador: `pnpm surfpool`.
 - **Pruebas:**
   - `pnpm test` (hermético).
   - `pnpm test:chain` (contra Surfpool).
-  - `pnpm test:e2e` (interfaz; deja libres 4317 y 4318 y arranca Surfpool si hace falta).
+  - `pnpm test:e2e` (interfaz; deja libres 4317, 4318 y 4390 y arranca Surfpool si hace falta; mejor arrancarlo antes y esperar a `getHealth`).
+  - `node scripts/check-owner-sql.mjs` (toda consulta sobre tablas con dueño filtra por `user_id` o lleva `// owner:`).
   - `node scripts/js-budget.mjs` tras `pnpm build`.
-- **Mainnet:** `pnpm mainnet` (construye y arranca con `NEBULA_PROFILE=mainnet`). La checklist está en `docs/SMOKE-MAINNET.md`.
-- **Verificar en el navegador sin tocar `~/.nebula`:** añade temporalmente al `.claude/launch.json` de la carpeta padre una configuración con `NEBULA_DATA_DIR` apuntando a una carpeta temporal, y quítala al terminar.
-- **Al terminar:** para Surfpool y los servidores. En Windows comprueba que quedan libres los puertos 4317, 4318, 4390, 8899 y 8900.
+- **Verificar:** skill `.claude/skills/launchpad-verify` (perfil `test`, `NEBULA_DATA_DIR` temporal, contraseñas desechables, capturas a 1920×1080 y 1280×720).
+- **Producción:** `pnpm start:prod` (lo que arranca Railway) necesita `NOX_MASTER_KEY`, `NOX_PUBLIC_ORIGIN` y, en una base vacía, el admin inicial. `pnpm mainnet` sigue existiendo para local con las mismas variables. La checklist está en `docs/SMOKE-MAINNET.md`.
+- **Al terminar:** para Surfpool y los servidores (comprueba antes la línea de comandos de cada proceso: los worktrees comparten puertos). En Windows comprueba que quedan libres los puertos 4317, 4318, 4390, 8899 y 8900.
 - **Exclusiones (§2.3):** nada que haga pasar actividad coordinada por orgánica.
 - **Publicación:** sin push ni despliegue hasta que Nicol lo pida.

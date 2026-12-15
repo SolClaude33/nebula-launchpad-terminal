@@ -1,6 +1,6 @@
 # Nox multiusuario (plan)
 
-Estado: **bloques 1 a 5 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada. Faltan la revisión de Codex del bloque 4, los docs (6) y el despliegue. Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+Estado: **bloques 1 a 6 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada y la del bloque 4 va por la ronda 2. Falta el despliegue: Nicol cambió de cuenta de Railway y hay que rehacer el servicio en la nueva (`docs/HOSTING.md`). Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
 
 ## Decisiones de Nicol (2026-12-14)
 
@@ -129,11 +129,11 @@ Sobre `c2ce8e4`: 2 bloqueantes, 10 importantes y 3 menores. Estado:
 - En el worker de Railway (bloque 5): 4 (X-Forwarded-For), 7 (Origin y https en modo público) y 15 (presupuesto de JS).
 - Pendiente:
   - ~~El E2E de dos pestañas con dos cuentas espera al panel de admin.~~ Hecho en el bloque 4 (`e2e/06-admin.spec.ts`).
-  - La restauración fuera de línea tiene que vaciar `app_session` antes de reabrir; irá en el script de restauración y migración.
+  - ~~La restauración fuera de línea tiene que vaciar `app_session` antes de reabrir.~~ Hecho en `4c3e870` (las copias ya no llevan sesiones).
 
 ## Bloques 2 y 3 (2026-12-15)
 
-Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (388 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts` y los de `test/accounts.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13 en la segunda pasada. La primera dio 11/13 con Surfpool ya respondiendo, así que no es el arranque en frío documentado: E2E-25 (venta programada de la dev rechazada por el mínimo exento de rent) y E2E-11 (lanzamiento PAUSED con una compra en SENT). No se reprodujeron en dos pasadas más; quedan sin explicar.
+Commits `533fe80` en adelante. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test` (388 tests, incluidos los 161 de aislamiento de Codex en `test/isolation.test.ts` y los de `test/accounts.test.ts`), `pnpm check:owner` sin consultas sin dueño y E2E 13/13 en la segunda pasada. La primera dio 11/13 con Surfpool ya respondiendo, así que no es el arranque en frío documentado: E2E-25 (venta programada de la dev rechazada por el mínimo exento de rent) y E2E-11 (lanzamiento PAUSED con una compra en SENT). No se reprodujeron en dos pasadas más. **Explicado el 2026-12-15:** E2E-11 volvió a fallar igual y el log de la API dice «RPC inalcanzable» (tiempo agotado de Surfpool trayendo cuentas del fork de mainnet): la compra queda pendiente y el lanzamiento se pausa, que es lo correcto; el siguiente spec (06) choca entonces con el aviso de pausas. Repetidos 01 + 04 + 06, 8/8.
 
 - **Datos por cuenta:** todas las tablas con dueño llevan `user_id`. Las rutas y los motores filtran por él. Un id ajeno o inexistente da el mismo 404 (`NOT_FOUND`), también al borrar. `owner.ts` centraliza el acceso: `uid`, `ownedWallets`, `ownAddresses` y `notFound`. `scripts/check-owner-sql.mjs` (dentro de `pnpm test`) marca cualquier consulta sobre una tabla con dueño que no filtre por `user_id` ni lleve un comentario `// owner:` justificándolo.
 - **Ids elegidos por el cliente (desviación del punto 3 de la revisión, aprobada por Nicol el 2026-12-15):** se mantienen el borrador, el preset, la orden, la tarea y el envío de tokens, porque la web los genera para tener idempotencia. En su lugar:
@@ -206,6 +206,18 @@ Checks en Claude: `pnpm typecheck` y `pnpm lint` limpios; `pnpm test` 441 pasan 
 - **Web:** `/admin` (Sistema › Administración, solo visible para el admin; también en Ctrl+K): carga del servidor, tabla de cuentas con sus acciones y confirmación, diálogo de alta y aviso de la temporal (solo en el estado del componente; se olvida al cerrarlo) y registro con filtros. Los ajustes globales siguen en Ajustes. A 1280 × 720 la tabla cabe sin scroll horizontal (por debajo de 90rem los botones van solo con icono).
 - **Tests:** `test/admin.test.ts` (8) y 4 casos de cobertura en `isolation.test.ts`; 10 mutaciones de las guardas, todas fallan sin su arreglo. E2E-25 (`e2e/06-admin.spec.ts`): alta, entrar con la temporal, aislamiento, desactivar, restablecer con aviso; dos pestañas (un borrador nuevo sin guardar no se crea en la otra cuenta: comprobado quitando la cabecera `x-nox-user`, el test falla); montos del Live por cuenta en el mismo navegador. `/admin` entra en el axe de E2E-24.
 - Checks: typecheck, lint y `check:owner` limpios; `pnpm test` 453 pasan y 9 omitidos; `pnpm test:e2e` 16/16 en una pasada; capturas a 1920 × 1080 y 1280 × 720 en el navegador de Orca, consola y red limpias.
+
+## Revisión de Codex del bloque 4, ronda 1 (2026-12-15)
+
+Sin visto bueno: la autorización del admin se tomaba al llegar la petición y valía para todo lo que venía después.
+
+- **B1 · permiso caducado.** El preHandler de `/admin/*` vuelve a mirar en la base, tras leer el cuerpo, que la sesión sigue abierta y su cuenta sigue siendo admin activo (`auth.assertAdminSession`); alta y restablecer lo vuelven a mirar dentro de su transacción, tras el hash (`still`). Lo mismo en las rutas globales de Ajustes, `/settings/ipfs/test`, `/diagnostics` y las de la tabla de direcciones. Si falla: 403 `NOT_ADMIN` y nada cambia.
+- **I1 · registro fuera de la transacción.** El `audit_log` va dentro de la misma transacción que el cambio (alta, alta inicial, restablecer, desactivar y reactivar, rol y cambio de la propia contraseña): si no se puede registrar, no cambia nada.
+- **I2 · la tabla de direcciones tras perder el rol.** `ensure`, `deactivate` y `close` llevan una guarda de admin (`isActiveAdmin`) hasta el sender, que la mira antes de registrar el envío, en cada intento y en los reenvíos (sin tocar la generación de la cuenta, que sigue siendo suya). También el mock.
+- **M1 · la temporal reaparecía** al quitar y devolver el rol: el panel es un componente aparte (`AdminPanel`, con `key` de la cuenta) que se desmonta al perder el rol y se lleva su estado.
+- **M2 · E2E de dos pestañas.** Con el reloj de Playwright parado, se escribe y el autoguardado queda pendiente; después se cambia de cuenta en el mismo navegador (por la API del contexto: el reloj es de todo el contexto y otra pestaña no terminaría su login). La pestaña recibe un 409 `SESSION_CHANGED` (a veces en el autoguardado, a veces en otra petición que sale antes: las dos valen), ningún PUT del borrador sale bien, se recarga como la otra cuenta, que lee sus borradores con 200, y lo escrito no está en ninguna de las dos. Quitando la comprobación `x-nox-user` del servidor, el test falla.
+- **Tests:** `test/review-b4.test.ts` (9 casos: hash detenido con `gate` mientras se quita el rol o se cierra la sesión, cuerpo que llega en dos trozos, `audit_log` renombrado, ALT por las tres rutas con el sender real y la guarda en el sender real y en el mock). Matriz de 12 mutaciones: todas fallan sin su arreglo.
+- **Restos de los bloques 2 y 3,** en el mismo archivo: reanudar una orden en pausa y enviar o quemar tokens, desactivando y reactivando la cuenta mientras se arma la transacción: no sale nada (3 casos; dos mutaciones que toman la generación al enviar en vez de al autorizar los hacen fallar). Los casos de Shyft (`?api_key=`) en `settings.test.ts`.
 
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.

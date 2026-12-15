@@ -2,34 +2,26 @@
 
 Checklist manual con montos mínimos. **La ejecuta Nicol**: Claude no envía transacciones de mainnet. Al terminar, Nicol devuelve los datos de la sección «Qué devolver» y Claude los verifica solo en lectura.
 
-Criterio de salida de F1 (§12): la prueba de humo tiene que pasar. Hay que hacer cuatro operaciones: lanzar con un dev buy mínimo, comprar, vender y reclamar.
+La primera pasada (F1, 2026-11-07, con $BOB) se hizo en local con Helius y una bóveda con contraseña. **Desde el multiusuario (2026-12-15) la prueba se hace en el servidor de Railway**, con cuentas, la clave maestra y Shyft: esta versión de la checklist es para eso. Hay que hacer cuatro operaciones: lanzar con un dev buy mínimo, comprar, vender y reclamar; y comprobar que una segunda cuenta no ve nada de la primera.
 
 ## 0. Antes de empezar
 
-- **RPC de mainnet: Helius** (decisión Q-05 del 2026-11-06; documentación consultada ese mismo día).
-  - Crea una cuenta en `https://dashboard.helius.dev/signup` y copia tu clave en `https://dashboard.helius.dev/api-keys`.
-  - **La clave nunca va por el chat, ni a notas ni a `.env`.** Se pega solo en Ajustes de Nébula.
-  - URL HTTP: `https://mainnet.helius-rpc.com/?api-key=TU_CLAVE`.
-  - URL WebSocket: `wss://mainnet.helius-rpc.com/?api-key=TU_CLAVE`.
-  - Nébula separa la clave sola: las URL quedan con `?api-key={key}` y la clave se guarda cifrada en la bóveda. La clave solo la usa la API local (Node); nunca llega al navegador.
-  - **El plan Free basta para esta prueba**, con estos límites:
-    - 10 peticiones/s de RPC.
-    - `sendTransaction` a 1/s.
-    - `getProgramAccounts` a 5/s.
-    - 5 conexiones WebSocket.
-    - 1 M de créditos al mes.
-  - En Ajustes, pulsa **«Usar el preset Helius Free (8 y 1)»**. Así Nébula limita a 8 peticiones/s y 1 envío/s y no choca con el límite. Si aun así llega un 429 al enviar, reenvía la misma transacción firmada (nunca duplica).
-  - Helius corta un WebSocket inactivo a los 10 minutos. Si se cae, el Live sigue sondeando firmas cada 2 s.
-  - **Respaldo (opcional):** el RPC público `https://api.mainnet-beta.solana.com`, con WS `wss://api.mainnet-beta.solana.com`. Está muy limitado, pero vale para el failover.
-  - Helius también ofrece «Sender» para enviar transacciones, pero exige una propina por transacción. Nébula **no lo usa** en F1: Jito y las propinas quedan para F2.
+- **Servidor.** El servicio de Railway está creado en la cuenta nueva y desplegado con autorización de Nicol (`docs/HOSTING.md`, «Cambio de cuenta de Railway»), con `NOX_MASTER_KEY`, `NOX_PUBLIC_ORIGIN` y el admin inicial (`NOX_ADMIN_USERNAME` y `NOX_ADMIN_PASSWORD`). No desplegar durante la prueba: cada despliegue reinicia los motores.
+- **RPC de mainnet: Shyft Build** (Nicol, 2026-12-13; detalle en `docs/SHYFT.md`).
+  - **La clave nunca va por el chat, ni a notas, ni a variables de Railway.** Se pega solo en Ajustes, que la guarda cifrada en el servidor y no la devuelve.
+  - URL HTTP: `https://rpc.shyft.to?api_key=TU_CLAVE`. URL WebSocket: la `wss://` **copiada tal cual del panel de Shyft**.
+  - Nox separa la clave sola: las URL quedan con `?api_key={key}`. La clave solo la usa la API (Node); nunca llega al navegador.
+  - Límites: peticiones/s **80** (100 del plan menos margen). Envíos/s: **el valor del panel de Shyft** menos margen; la tabla pública no se leyó clara, así que no fijarlo sin verlo. Si llega un 429 al enviar, se reenvía la misma transacción firmada (nunca duplica).
+  - **Respaldo (opcional):** el RPC público `https://api.mainnet-beta.solana.com`, con WS `wss://api.mainnet-beta.solana.com`. Muy limitado, pero vale para el failover.
 - **Pinata.**
   - Crea una clave (JWT) con permiso de subida de archivos (`files: write`).
   - Los metadatos se suben como **públicos**. La URI se forma con la pasarela de Ajustes (por defecto `https://ipfs.io/ipfs/`).
-- **Presupuesto.** Lleva unos **0,15 SOL** al funder. Se reparten así (valores orientativos; el resumen y el dry-run dan las cifras exactas):
+- **Jito (opcional).** Sin UUID, el cupo del Block Engine es de 1 envío/s por IP y la IP de Railway es compartida. Para esta prueba puede quedar apagado.
+- **Presupuesto.** Lleva unos **0,15 SOL** al funder. Se reparten así (valores orientativos; el resumen y la comprobación previa dan las cifras exactas):
 
   | Concepto | SOL |
   |---|---|
-  | Tabla de direcciones de Nébula (rent, una sola vez, la paga la wallet dev) | ≈ 0,0044 |
+  | Tabla de direcciones de Nox (rent, una sola vez para todo el servidor, la paga la wallet que elija el admin) | ≈ 0,0044 |
   | Creación del token: cuentas del mint y de la curva, fees y priority fee | ≈ 0,02–0,03 |
   | Dev buy mínimo | 0,01 |
   | Compra de prueba | 0,005 |
@@ -37,32 +29,32 @@ Criterio de salida de F1 (§12): la prueba de humo tiene que pasar. Hay que hace
   | Colchón para fees, comisiones de Pump.fun y slippage | resto |
 
 - **Comisiones de creador.** Con este volumen tan pequeño, lo reclamable puede ser menor que la fee del reclamo. La vista previa enseña el **neto**: si sale negativo, no se reclama y se anota.
-- No uses wallets con fondos importantes. Crea wallets nuevas en la bóveda de mainnet.
+- No uses wallets con fondos importantes. Crea wallets nuevas en la cuenta de mainnet.
 
-## 1. Arranque en el perfil mainnet
+## 1. Primer acceso (admin)
 
-- [ ] Requisitos: Node 24 y pnpm 10.23 (los del `packageManager`). La primera vez, o tras un `git pull`, ejecuta `pnpm install` en la raíz.
-- [ ] En la raíz del repo: `pnpm mainnet`. Construye la web y arranca la API y la web con `NEBULA_PROFILE=mainnet`. Los datos van a `~/.nebula/mainnet`, separados de los de pruebas.
-  - En la terminal tiene que salir `Nébula API lista` con `"profile":"mainnet"` (API en `127.0.0.1:4318`) y `✓ Ready` de Next (web en `127.0.0.1:4317`).
-  - El aviso `bigint: Failed to load bindings, pure JS will be used` es inocuo: una dependencia de web3.js usa su versión en JS.
-  - Para cerrar la app: Ctrl+C en esa terminal. Si ya está construida, `pnpm mainnet --no-build` arranca sin volver a construir.
-  - Comprobado el 2026-11-07 (`pnpm build` + `pnpm start` con `NEBULA_PROFILE=mainnet` y una carpeta de datos temporal): `/setup` carga sin errores de consola ni de CSP.
-- [ ] Abre `http://127.0.0.1:4317`. Aparece `/setup` (bóveda nueva) y **no** sale el banner «PERFIL DE PRUEBAS».
-- [ ] Crea la contraseña maestra (12 caracteres o más) y guárdala en tu gestor de contraseñas.
+- [ ] Abre el dominio del servicio (`NOX_PUBLIC_ORIGIN`). Te lleva a `/login` y **no** sale el banner «PERFIL DE PRUEBAS».
+- [ ] Entra con el admin inicial. La app te obliga a cambiar la contraseña: pon una nueva (12 caracteres o más) y guárdala en tu gestor de contraseñas.
+- [ ] Comprueba que entras con la nueva y que la barra superior dice tu cuenta. Después, en una ventana sin operaciones, quita `NOX_ADMIN_USERNAME` y `NOX_ADMIN_PASSWORD` de Railway.
+- [ ] `/admin` carga: tu cuenta como admin, la carga del sistema a cero y el registro con tu acceso.
+- En local (sin Railway) sigue existiendo `pnpm mainnet`, pero necesita las mismas variables (`NOX_MASTER_KEY` y el admin inicial) y deja los datos en `~/.nebula/mainnet`.
 
-## 2. Ajustes (`/settings`)
+## 2. Ajustes globales (`/settings`, como admin)
 
-- [ ] **RPC principal (Helius).**
-  - En «Principal · HTTP» pega `https://mainnet.helius-rpc.com/?api-key=…` y en «Principal · WebSocket» pega `wss://mainnet.helius-rpc.com/?api-key=…`, con tu clave en ambas. Guarda.
-  - Tras guardar, las URL muestran `?api-key={key}` y la clave aparece como «cifrada».
-  - El chip de arriba muestra `mainnet.helius-rpc.com` y la latencia en verde.
-  - Si el chip dice «Falta la clave del RPC principal», pégala en el campo «Clave del RPC principal».
-  - En el mismo bloque, pulsa **«Usar el preset Helius Free (8 y 1)»** (peticiones/s = 8, envíos/s = 1) y guarda.
+El RPC, IPFS, la tabla de direcciones, Jito (activado y endpoint), el snipe anticipado y el diagnóstico son globales y solo los ve el admin. Cada cuenta ajusta sus slippages, priority fee y propinas.
+
+- [ ] **RPC principal (Shyft).**
+  - En «Principal · HTTP» pega `https://rpc.shyft.to?api_key=…` y en «Principal · WebSocket» la URL del panel, con tu clave. Guarda.
+  - Tras guardar, las URL muestran `?api_key={key}` y la clave aparece como «cifrada».
+  - El chip de la barra de estado muestra `rpc.shyft.to` y la latencia en verde, y sale el precio de SOL.
+  - Si dice «Falta la clave del RPC principal», pégala en el campo «Clave del RPC principal».
+  - Peticiones/s = 80 y envíos/s = el valor del panel menos margen. Guarda.
 - [ ] Opcional: respaldo con el RPC público (HTTP y WS de arriba). Sin clave.
-- [ ] **Jito** aparece como «próximamente · F2». No hay nada que configurar.
 - [ ] **IPFS.** Pega el JWT de Pinata y pulsa **Probar** («Pinata acepta la clave»). Después, Guardar.
-- [ ] Revisa el slippage (15 % en compra, 5 % en venta) y la priority fee (0,0001 SOL por defecto).
-- [ ] Opcional: **Bloquear** y desbloquear. Con la bóveda bloqueada, el RPC con clave se desconecta; al desbloquear, vuelve.
+- [ ] **Jito.** Apagado para esta prueba, o encendido con el Block Engine por defecto y la propina mínima.
+- [ ] Revisa tus slippages (15 % en compra, 5 % en venta) y la priority fee (0,0001 SOL por defecto).
+- [ ] La **tabla de direcciones** se crea en el paso 3, cuando ya haya una wallet con SOL.
+- Ya no hay «Bloquear» ni bóveda que desbloquear: con la clave maestra las claves están disponibles mientras el servidor corre.
 
 ## 3. Fondos (`/wallets`, `/funder`)
 
@@ -71,20 +63,18 @@ Criterio de salida de F1 (§12): la prueba de humo tiene que pasar. Hay que hace
 - [ ] Desde el funder, transfiere 0,08 SOL a la wallet dev y 0,02 SOL a la holder.
   - La vista previa desglosa la fee de red.
   - **Anota la fee mostrada.**
+- [ ] **Tabla de direcciones** (Ajustes, solo admin): créala pagando con el funder y anota su coste. Es una para todo el servidor; las demás cuentas la usan sin pagarla.
 
 ## 4. Lanzamiento Manual con dev buy mínimo (`/launch/new`)
 
-- [ ] **Paso 1.** Nombre, símbolo, descripción e imagen (PNG pequeña). La subida a Pinata termina sin errores.
-- [ ] **Paso 2.**
-  - Wallet dev, modo **Classic** y **Creator Fees**.
-  - Marca la casilla del aviso irreversible.
-  - Dev buy de **0,01 SOL** y slippage del 15 %.
-  - Modo de lanzamiento **Manual**.
-- [ ] **Paso 4.** Dry-run.
-  - La primera vez pide crear la **tabla de direcciones**. Créala y anota su coste.
-  - Vuelve a hacer el dry-run: tiene que salir **en verde**.
-- [ ] **Lanzar.** Se ve «Confirmación pendiente» y después **DONE**.
-- [ ] **Anota** el mint y la firma de creación.
+- [ ] **Cadena.** Solana y Pump.fun, modo **Classic** y destino de las comisiones a la wallet dev; marca la confirmación del aviso irreversible.
+- [ ] **Metadatos.** Nombre, símbolo, descripción e imagen (PNG pequeña). La subida a Pinata termina sin errores.
+- [ ] **Modo.** **Manual** (solo la dev).
+- [ ] **Wallets.** La wallet dev y un dev buy de **0,01 SOL**.
+- [ ] **Parámetros.** Slippage del 15 %.
+- [ ] **Revisar y lanzar.** Los cinco pasos en verde. Si falta la tabla de direcciones, vuelve al paso 3.
+- [ ] **Lanzar.** Se abre el Live del token con «Lanzando…» y después «Creando…», y queda operable.
+- [ ] **Anota** el mint y la firma de creación (en Lanzamientos o en el registro).
 - [ ] Abre el token en pump.fun desde otro navegador. Tienen que coincidir el nombre, el símbolo y la imagen (la imagen puede tardar unos minutos en propagarse por IPFS).
 
 ## 5. Comprar (Live Workspace, `/t/<mint>`)
@@ -112,18 +102,26 @@ Criterio de salida de F1 (§12): la prueba de humo tiene que pasar. Hay que hace
 
 ## 8. Cierre
 
-- [ ] Recolecta el SOL que quede en las wallets con MAX hacia el funder y retíralo a tu wallet externa. El retiro pide la contraseña y avisa si la dirección es nueva.
-- [ ] En Ajustes, usa **Exportar diagnóstico**. Antes de enviarlo, ábrelo y comprueba que no lleva claves.
+- [ ] Recolecta el SOL que quede en las wallets con MAX hacia el funder y retíralo a tu wallet externa. El retiro ya no pide la contraseña (la sesión identifica la cuenta), pero sigue avisando si la dirección es nueva: revisa la dirección dos veces.
+- [ ] En Ajustes (solo admin), usa **Exportar diagnóstico**. Antes de enviarlo, ábrelo y comprueba que no lleva la clave de Shyft, el JWT de Pinata ni ninguna clave privada.
 - [ ] En el Dashboard (`/`), el P&L del lanzamiento cuadra con lo que gastaste y recibiste, fees incluidas.
+
+## 9. Segunda cuenta
+
+- [ ] En `/admin`, **Nueva cuenta** (rol usuario). Copia la contraseña temporal: solo se ve una vez.
+- [ ] En otro navegador (o una ventana privada), entra con ella: solo deja cambiarla. Cámbiala.
+- [ ] Esa cuenta ve el Dashboard, Wallets y Lanzamientos vacíos, no ve `/admin` ni los ajustes globales, y abrir por URL el Live o el lanzamiento del admin no enseña sus wallets ni sus órdenes.
+- [ ] Desactívala desde `/admin`: en su siguiente clic vuelve a `/login` y no puede entrar. El registro del sistema lo anota.
 
 ## Qué devolver a Claude
 
-Solo datos públicos. **Nunca** las claves de RPC o Pinata, la contraseña ni el archivo de la bóveda.
+Solo datos públicos. **Nunca** las claves de RPC o Pinata, las contraseñas, las temporales, la clave maestra ni la base de datos.
 
 1. El mint y las firmas: tabla de direcciones, creación, compra, venta(s), reclamo (si lo hubo), transferencias y retiro.
 2. Los costes que mostró cada vista previa: transferencia, compra, venta y reclamo.
 3. El archivo de diagnóstico (opcional).
-4. Cualquier error o texto raro que aparezca, con una captura.
+4. Si la segunda cuenta vio algo de la primera: qué y dónde, con una captura.
+5. Cualquier error o texto raro que aparezca, con una captura.
 
 ## Qué verifica Claude (solo lectura)
 

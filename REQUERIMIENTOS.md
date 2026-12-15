@@ -1,14 +1,21 @@
-# Requerimientos: herramienta local para lanzar y operar tokens
+# Requerimientos: herramienta privada para lanzar y operar tokens
 
 | Campo | Valor |
 |---|---|
 | Nombre de trabajo | **Nébula** (provisional) |
-| Versión del documento | 0.2, borrador para revisión e2e |
+| Versión del documento | 0.3 (multiusuario por invitación, 2026-12-15); la 0.2 era de un solo operador en local |
 | Fecha | 2026-11-06 |
-| Estado | Planificación. No hay código. |
-| Tipo | **Herramienta privada, de un solo operador, que corre entera en local.** Sin registro, sin cuentas y sin servidor remoto propio. |
+| Estado | F1 y F2 cerradas (2026-11-07). Multiusuario hecho en la rama `multiusuario` (bloques 1 a 5, `docs/MULTIUSUARIO.md`), pendiente de desplegar. |
+| Tipo | **Herramienta privada y multiusuario por invitación**: un solo servidor (Railway) con cuentas que crea el admin. Sin registro público. Cada cuenta ve y usa solo sus wallets. |
 | MVP | **Solo Pump.fun en Solana** |
 
+
+### Cambios respecto a la v0.2 (2026-12-15, decisión de Nicol; detalle en `docs/MULTIUSUARIO.md`)
+- Vuelven las **cuentas**, solo por invitación: el admin las crea desde `/admin` con una contraseña temporal. No hay registro público, colaboración ni permisos entre cuentas.
+- La bóveda con contraseña maestra se sustituye por una **clave maestra del servidor** (`NOX_MASTER_KEY`): la bóveda está siempre abierta mientras el servidor corre y el login de cada cuenta no toca las claves. Riesgo aceptado: el servidor es custodio de todas las claves.
+- El backend sigue escuchando solo en `127.0.0.1`; la web (Next) es la única puerta pública, con HTTPS en Railway.
+- Ajustes divididos en **globales** (solo el admin: RPC, Pinata, Jito, snipe anticipado) y **de cada cuenta** (slippage, priority fee, propinas, tema y teclado).
+- La sección 6.1 (VAULT) pasa a ser ACC (cuentas y acceso). Las demás secciones valen por cuenta: donde dice «el operador», léase «la cuenta».
 
 ### Cambios respecto a la v0.1
 - Se eliminan registro, login, sesiones, multiusuario, colaboración, referidos, cashback, comisiones de plataforma, niveles, suscripción, perfil, API pública y página de estado.
@@ -27,7 +34,7 @@
 
 ## 1. Visión y objetivos
 
-Nébula es una aplicación de escritorio para uso propio que corre en `localhost`. Permite hacer todo el ciclo de un token de Pump.fun desde un solo lugar: crear el token, gestionar muchas wallets propias, financiarlas, operar el token en vivo, automatizar la gestión de la posición, reclamar las comisiones de creador y medir resultados. El frontend tiene que ser muy cuidado: más bonito, más rápido y más claro que las herramientas de referencia.
+Nox (antes Nébula) es una aplicación web privada para un grupo pequeño de operadores invitados, servida por un solo servidor (en la v0.2 corría en `localhost` para un único operador). Permite hacer todo el ciclo de un token de Pump.fun desde un solo lugar: crear el token, gestionar muchas wallets propias, financiarlas, operar el token en vivo, automatizar la gestión de la posición, reclamar las comisiones de creador y medir resultados. El frontend tiene que ser muy cuidado: más bonito, más rápido y más claro que las herramientas de referencia.
 
 **Objetivos medibles**
 1. Desde arrancar la app (`pnpm start`) hasta tener un token lanzado con wallets financiadas pasan 5 minutos o menos (medido en E2E-01 a E2E-04).
@@ -63,7 +70,7 @@ Registro y login, cuentas y multiusuario, colaboración y permisos, referidos y 
 
 ## 3. Usuario
 
-Hay un único **operador**, el dueño de la máquina. No existen cuentas, roles ni permisos. La única barrera de acceso es la contraseña maestra de la bóveda (REQ-VAULT).
+Hay **cuentas** con dos roles: **admin** (Nicol; gestiona cuentas y ajustes globales, y además opera con sus propias wallets) y **usuario** (opera solo con sus wallets). Cada cuenta es un «operador» en el resto del documento. Ninguna cuenta ve ni usa las wallets, borradores, órdenes o datos de otra; tampoco el admin desde la interfaz (REQ-ACC).
 
 ---
 
@@ -99,12 +106,12 @@ Cada adaptador implementa estas funciones:
 
 ---
 
-## 5. Arquitectura local
+## 5. Arquitectura
 
 ### 5.1 Principios
-- Se arranca con un solo comando (`pnpm start`), sin Docker obligatorio ni servicios externos propios.
-- El servidor escucha **solo en `127.0.0.1`**. Nunca en `0.0.0.0`.
-- Los únicos servicios externos son los imprescindibles: el RPC de Solana, Jito para bundles y IPFS para los metadatos. Las claves de esos servicios las pone el operador en Ajustes.
+- Se arranca con un solo comando (`pnpm dev` en local; `pnpm start:prod` en el servidor), sin Docker obligatorio ni servicios externos propios.
+- La API escucha **solo en `127.0.0.1`**. En el servidor solo la web se abre en `0.0.0.0:$PORT`, tras el HTTPS de Railway, y reenvía `/api/*` a la API.
+- Los únicos servicios externos son los imprescindibles: el RPC de Solana, Jito para bundles y IPFS para los metadatos. Las claves de esos servicios las pone el admin en Ajustes (globales).
 - No hay telemetría ni analítica de terceros.
 
 ### 5.2 Stack
@@ -115,7 +122,7 @@ Cada adaptador implementa estas funciones:
 | Backend local | Proceso Node (Fastify) en el mismo monorepo, con REST y WebSocket en `127.0.0.1` y validación con zod | Tipos compartidos con el frontend. Las claves nunca pasan al navegador. |
 | Base de datos | **SQLite** (better-sqlite3 con Drizzle), en modo WAL | Un solo archivo, sin servidor, fácil de respaldar. |
 | Colas y tareas | Scheduler propio dentro del proceso, con su estado persistido en SQLite | Los lanzamientos programados y las automatizaciones sobreviven a un reinicio. No hace falta Redis. |
-| **Bóveda** | Archivo cifrado con AES-256-GCM. La clave se deriva de la contraseña maestra con Argon2id (libsodium) | Las claves están cifradas en disco y solo se descifran en la memoria del backend. |
+| **Bóveda** | Claves cifradas en SQLite con AES-256-GCM (AAD por fila); la DEK va envuelta con la clave maestra del servidor (`NOX_MASTER_KEY`) | Las claves están cifradas en disco y solo se descifran en la memoria del backend, para la cuenta dueña de cada wallet. |
 | Solana | @solana/kit, SDK o IDL de Pump.fun y PumpSwap, Jito bundles para create más dev buy | Baja latencia y atomicidad. |
 | Datos en vivo | WebSocket del RPC (Helius o Triton recomendados) y, opcionalmente, Yellowstone gRPC | Trades y saldos en tiempo real. |
 | IPFS | Pinata (o la subida de metadatos que exponga Pump.fun) | Pump.fun exige una URI de metadatos. |
@@ -129,7 +136,20 @@ Cada adaptador implementa estas funciones:
 
 ## 6. Requerimientos funcionales
 
-### 6.1 VAULT: bóveda y acceso local
+### 6.1 ACC: cuentas y acceso (v0.3; sustituye a VAULT)
+| ID | P | Requerimiento | Criterios de aceptación | ref |
+|---|---|---|---|---|
+| REQ-ACC-001 | M | Login con usuario y contraseña (Argon2id); sesión en una cookie HttpOnly | Mismo mensaje exista o no el usuario; retardo creciente por usuario y por IP antes de calcular Argon2; Origin exacto también en el login. | nuevo |
+| REQ-ACC-002 | M | Solo por invitación: el admin crea cuentas con una contraseña temporal que se muestra una sola vez | Con la temporal la API solo permite cambiarla o salir. La temporal no aparece en logs ni en el registro del sistema. | nuevo |
+| REQ-ACC-003 | M | Aislamiento: cada wallet, clave, borrador, lanzamiento, orden, tarea, reclamo, preset y registro es de una sola cuenta | Un id ajeno responde 404 igual que uno inexistente; las listas no incluyen nada ajeno; el motor no firma con una wallet de otra cuenta aunque el id llegue en el cuerpo. Tests de aislamiento por ruta. | nuevo |
+| REQ-ACC-004 | M | Panel de admin: listar cuentas (sin direcciones ni saldos), restablecer contraseña, desactivar y reactivar, cambiar rol, carga del sistema y registro del sistema | Restablecer cierra sus sesiones y la cuenta ve un aviso al entrar. Desactivar pausa todos sus motores y no se reanuda nada solo. Siempre queda un admin activo. | nuevo |
+| REQ-ACC-005 | M | Cambiar la propia contraseña pidiendo la actual | Cierra las demás sesiones y rota la de esta pestaña. | nuevo |
+| REQ-ACC-006 | M | Cambiar de cuenta en otra pestaña no mezcla datos | La pestaña antigua no envía nada con la cookie nueva (`SESSION_CHANGED`) y se recarga. | nuevo |
+| REQ-ACC-007 | S | Límites por cuenta para repartir el RPC y la CPU | 1 lanzamiento en curso, 3 órdenes manuales a la vez y 1 búsqueda vanity por cuenta (2 en todo el servidor). | nuevo |
+
+Los requisitos VAULT de la v0.2 quedan así: 001 y 002 sustituidos por ACC-001 y ACC-002; 003 retirado (no hay bloqueo: al reiniciar el servidor o desactivar una cuenta, lo RUNNING pasa a PAUSED y su dueño confirma qué reanudar); 004 retirado (la sesión identifica a la cuenta; riesgo aceptado); 005 sustituido por copias automáticas del volumen y restauración fuera de línea; 006 sustituido por ACC-005.
+
+### 6.1 (v0.2, histórico) VAULT: bóveda y acceso local
 | ID | P | Requerimiento | Criterios de aceptación | ref |
 |---|---|---|---|---|
 | REQ-VAULT-001 | M | El primer arranque pide crear una contraseña maestra (12 caracteres como mínimo, con un medidor de fortaleza) y avisa de que **no se puede recuperar** | Sin contraseña no se crea ninguna wallet. El aviso exige una casilla de "Entiendo". | nuevo |
@@ -253,14 +273,14 @@ No hay comisión de plataforma, pero sí costes de red y del pad que el operador
 
 ## 7. Requerimientos no funcionales
 
-### 7.1 Seguridad local (crítico)
+### 7.1 Seguridad (crítico)
 Aunque la herramienta sea privada, guarda claves con dinero real. Todo lo de esta sección es obligatorio (M).
 
 | ID | Requerimiento |
 |---|---|
-| NFR-SEC-001 | Las claves se cifran con AES-256-GCM y la clave de cifrado se deriva de la contraseña maestra con Argon2id (parámetros mínimos: 64 MB y 3 iteraciones). La contraseña nunca se guarda. |
+| NFR-SEC-001 | Las claves se cifran con AES-256-GCM y la DEK va envuelta con la clave maestra del servidor (32 bytes, validada al arrancar; sin ella no arranca nada y nunca se regenera sola). Las contraseñas de las cuentas se guardan con Argon2id (64 MB y 3 iteraciones) y no tocan la DEK. |
 | NFR-SEC-002 | Las claves descifradas solo existen en la memoria del módulo `signer`. Nunca se envían al navegador, salvo en el flujo de exportación (REQ-WAL-006). |
-| NFR-SEC-003 | El backend escucha solo en `127.0.0.1`, exige un token de sesión aleatorio generado al arrancar (para que otras webs abiertas en el navegador no puedan llamarlo) y valida `Origin` y `Host` contra DNS rebinding. |
+| NFR-SEC-003 | La API escucha solo en `127.0.0.1` y exige la cookie de sesión de una cuenta activa. La web valida `Host` y `Origin` contra el origen público configurado (o loopback en local), con CSP con nonce. La IP del cliente solo se toma de la cabecera del proxy de Railway. |
 | NFR-SEC-004 | Ninguna clave, contraseña ni secreto de Ajustes aparece en logs, mensajes de error ni archivos de diagnóstico. Un test automático lo comprueba. |
 | NFR-SEC-005 | CSP estricta en la interfaz y sin scripts de terceros en tiempo de ejecución. |
 | NFR-SEC-006 | Dependencias fijadas con lockfile, `pnpm audit` en cada cambio y revisión manual de cualquier dependencia nueva que toque claves o firmas (riesgo de cadena de suministro). |

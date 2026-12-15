@@ -1,6 +1,6 @@
 # Cambio de RPC: de Helius a Shyft
 
-Estado: **plan, sin aplicar** (2026-12-13). Nicol se quedó sin Helius y prefiere Shyft (recomendado por otros devs). Este documento dice qué cambia, qué no, en qué orden hacerlo y cómo comprobarlo. Nada de esto está hecho todavía.
+Estado: **plan; retoques de código hechos en parte el 2026-12-15** (rama `multiusuario`: `shyft` en Ctrl+K, tests de `splitRpcKey` y del PUT con `?api_key=`, y comentarios del servidor). Falta el preset `shyftBuild`, que espera al cupo real de envíos/s del panel, y la comprobación en mainnet. Plan del 2026-12-13. Nicol se quedó sin Helius y prefiere Shyft (recomendado por otros devs). Este documento dice qué cambia, qué no, en qué orden hacerlo y cómo comprobarlo. Nada de esto está hecho todavía.
 
 Fuentes: docs.shyft.to, shyft.to/#pricing y shyft.to/solana-rpc-grpc-pricing, leídas el 2026-12-13. Los precios y límites pueden cambiar: confirmarlos en el panel de Shyft con el plan real antes de fijar nada.
 

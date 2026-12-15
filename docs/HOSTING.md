@@ -2,7 +2,15 @@
 
 ## Railway multiusuario
 
-**Bloque 5 preparado en local el 2026-12-14.** Nicol eligió la opción B con cuentas por invitación. El [plan multiusuario](MULTIUSUARIO.md) sustituye a A2. El despliegue requiere autorización de Nicol. Antes de dar acceso a otras personas hay que integrar los bloques 1 a 3 y aprobar sus pruebas de aislamiento.
+**Bloque 5 preparado en local el 2026-12-14.** Nicol eligió la opción B con cuentas por invitación. El [plan multiusuario](MULTIUSUARIO.md) sustituye a A2. El despliegue requiere autorización de Nicol. Los bloques 1 a 4 (cuentas, aislamiento, motores por cuenta y panel de admin) ya están integrados y revisados en local; dar acceso a otras personas sigue esperando al primer despliegue y a su comprobación.
+
+**Cambio de cuenta de Railway (2026-12-15).** Nicol cambió de cuenta de Railway. Lo creado el 2026-12-14 (proyecto `nox`, servicio, volumen y variables) se queda en la cuenta antigua y **no se usa**: hay que rehacerlo en la nueva antes del primer despliegue. Nada de lo de la cuenta antigua tenía código, datos ni secretos, así que no hay nada que migrar. Pasos, cuando Nicol lo autorice:
+
+1. `railway login` con la cuenta nueva y `railway whoami` para confirmarla. En la carpeta del repositorio, `railway unlink` (si sigue enlazada al proyecto antiguo) y `railway init` para crear el proyecto `nox`.
+2. Un servicio `nox` en el entorno `production`, región US East (`us-east4-eqdc4a`), 1 réplica (ya la fija `railway.json`).
+3. Un volumen montado en `/data` en esa misma región. Desde Git Bash, los comandos con rutas necesitan `MSYS_NO_PATHCONV=1`.
+4. Las variables de la tabla de abajo. `NOX_MASTER_KEY` se genera nueva (32 bytes aleatorios) y se guarda aparte; nunca se pega en el chat ni en notas. `NOX_PUBLIC_ORIGIN` se pone cuando exista el dominio del servicio.
+5. Opcional: dar de baja el proyecto `nox` de la cuenta antigua para no confundirlos.
 
 El servicio `nox` en `production`, US East, usa la raíz del monorepo, una réplica y un volumen en `/data`. Mantenerlo activo para que funcionen los motores. Solo Next recibe tráfico de internet. El borde de Railway termina TLS.
 
@@ -10,8 +18,8 @@ El servicio `nox` en `production`, US East, usa la raíz del monorepo, una répl
 
 | Variable | Configuración |
 | --- | --- |
-| `NEBULA_PROFILE` | `mainnet`, ya configurada según el registro del proyecto. El perfil `test` queda reservado a pruebas locales. |
-| `NEBULA_DATA_DIR` | `/data`, ya configurada. SQLite abre `/data/mainnet/nebula.sqlite` con WAL. |
+| `NEBULA_PROFILE` | `mainnet` (hay que ponerla de nuevo en la cuenta nueva). El perfil `test` queda reservado a pruebas locales. |
+| `NEBULA_DATA_DIR` | `/data` (también de nuevo). SQLite abre `/data/mainnet/nebula.sqlite` con WAL. |
 | `RAILPACK_NODE_VERSION` | `24.20.0`, la versión local verificada. El campo `packageManager` fija pnpm 10.23.0. |
 | `NOX_PUBLIC_ORIGIN` | El origen HTTPS exacto del dominio de Railway o del dominio propio, sin ruta, usuario, consulta ni fragmento. |
 | `NOX_MASTER_KEY` | Secreto estable de 32 bytes aleatorios, en base64 o hexadecimal. Guardar una copia segura aparte del volumen. Perderlo impide abrir las claves cifradas. |
@@ -95,7 +103,7 @@ Contexto original: Nicol quiere añadir registro de usuarios y alojar Nox en Ver
 
 **Proveedor elegido: Railway** (Nicol, 2026-12-14), región US East (Virginia). Un solo servicio que arranca web y API juntas con un volumen para `~/.nebula` (la API sigue en loopback dentro del contenedor). Hobby si Jito va con UUID; Pro solo si hiciera falta la IP de salida fija. Cada despliegue reinicia y bloquea la bóveda: no desplegar con lanzamientos o ventas programadas en marcha. Copias: las programadas del volumen de Railway, además de la copia cifrada de `backups.ts`. Despliegue con `railway up` o desde GitHub, cuando Nicol lo pida. Sustituye a Caddy y systemd del texto de abajo.
 
-**Hecho en Railway (2026-12-14):** proyecto `nox`, entorno `production`, servicio vacío `nox` (sin código ni despliegues) en `us-east4-eqdc4a` con 1 réplica, volumen montado en `/data` en esa región y variables `NEBULA_PROFILE=mainnet` y `NEBULA_DATA_DIR=/data`. La carpeta local está enlazada al proyecto con la CLI (`railway status`). Desde Git Bash, los comandos con rutas (`/data`) necesitan `MSYS_NO_PATHCONV=1`, o Git Bash las convierte en rutas de Windows.
+**Hecho en Railway (2026-12-14), en la cuenta antigua y sin uso desde el cambio de cuenta del 2026-12-15:** proyecto `nox`, entorno `production`, servicio vacío `nox` (sin código ni despliegues) en `us-east4-eqdc4a` con 1 réplica, volumen montado en `/data` en esa región y variables `NEBULA_PROFILE=mainnet` y `NEBULA_DATA_DIR=/data`. La carpeta local está enlazada al proyecto con la CLI (`railway status`). Desde Git Bash, los comandos con rutas (`/data`) necesitan `MSYS_NO_PATHCONV=1`, o Git Bash las convierte en rutas de Windows.
 
 **Jito con UUID (bloque nuevo, pequeño):** campo «UUID de Jito» en Ajustes, guardado en la bóveda, enviado en las peticiones al Block Engine. Con UUID el límite va por clave y no por IP, así que la IP compartida de Railway deja de importar. Nicol lo pide a Jito.
 
