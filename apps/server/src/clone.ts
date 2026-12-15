@@ -261,6 +261,24 @@ export class Cloner {
     return found;
   }
 
+  /**
+   * Vista previa de un token antes de clonarlo: nombre y símbolo de sus metadatos (o de la cadena si el JSON no se
+   * puede leer) y si tiene imagen. Misma descarga acotada que clonar, pero no sube nada.
+   */
+  async preview(userId: string, mint: string): Promise<{ mint: string; name: string; symbol: string; hasImage: boolean }> {
+    const { base } = await this.base(mint, userId);
+    if (!base) throw Object.assign(new CloneError("Ese token no tiene metadatos en cadena."), { statusCode: 404 });
+    let meta: Record<string, unknown> = {};
+    if (base.uri) {
+      try {
+        meta = JSON.parse((await this.resolve(base.uri, JSON_MAX)).bytes.toString("utf8")) as Record<string, unknown>;
+      } catch {
+        // sin JSON legible: nombre y símbolo de la cadena
+      }
+    }
+    return { mint, name: clip(meta.name ?? base.name, 32) || base.name.slice(0, 32), symbol: clip(meta.symbol ?? base.symbol, 32), hasImage: !!clip(meta.image, 400) };
+  }
+
   async clone(userId: string, mint: string): Promise<CloneResult> {
     const warnings: string[] = [];
     const { own, base } = await this.base(mint, userId);

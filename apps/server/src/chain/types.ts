@@ -47,6 +47,19 @@ export type LaunchQuote = {
   padFeeBps: number;
 };
 
+/**
+ * Curva nueva en memoria para simular un plan de lanzamiento (gráfico del plan): compras y ventas en orden, sin
+ * otros compradores. Sin red; las cifras salen de las mismas fórmulas que las cotizaciones.
+ */
+export type CurveSim = {
+  /** compra con `lamports` (fee incluida) y devuelve los tokens que recibe */
+  buy(lamports: bigint): bigint;
+  /** vende `tokens` y devuelve los lamports que recibe (fee descontada) */
+  sell(tokens: bigint): bigint;
+  marketCapLamports(): bigint;
+  graduationPct(): number;
+};
+
 /** Transacción preparada por el adaptador. `payload` es opaco: solo lo entiende el sender del mismo backend. */
 export type PreparedTx = {
   kind: "create" | "buy" | "sell" | "claim" | "transfer" | "migrate" | "token-transfer" | "burn" | "close-accounts";
@@ -137,6 +150,8 @@ export interface LaunchpadAdapter {
   quote(p: { mint: string; side: Side; amount: bigint; slippagePct: number }): Promise<CurveQuote>;
   /** dev buy y compras de holders en orden sobre una curva nueva (estimación del resumen, REQ-LAUNCH-011) */
   quoteLaunch(p: { devBuyLamports: bigint; buys: bigint[] }): Promise<LaunchQuote>;
+  /** curva nueva para simular el plan (`POST /launches/simulate`) */
+  launchSim(): Promise<CurveSim>;
   buildCreateTx(p: { name: string; symbol: string; uri: string; creator: string; mint: string; devBuyLamports: bigint; slippagePct: number; mayhem: boolean; holderReward?: boolean }): Promise<PreparedTx>;
   /**
    * Compras del bundle de lanzamiento, cotizadas sobre la curva que dejaría el dev buy (y las compras anteriores

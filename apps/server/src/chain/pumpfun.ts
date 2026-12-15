@@ -215,6 +215,42 @@ export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("
       return { devTokens, buyTokens, supply: big(c.tokenTotalSupply), marketCapLamports: mc, graduationPct: Number(((initReal - big(c.realTokenReserves)) * 10_000n) / initReal) / 100, padFeeBps: Number(feeBps) };
     },
 
+    launchSim: async () => {
+      const { global, feeConfig } = await globals();
+      const c = newBondingCurve(global);
+      const feeBps = BigInt(global.feeBasisPoints.toString());
+      let fresh = true;
+      const initReal = big(global.initialRealTokenReserves);
+      return {
+        buy: (l) => {
+          if (l <= 0n || big(c.realTokenReserves) <= 0n) return 0n;
+          let tokens = big(getBuyTokenAmountFromSolAmount({ global, feeConfig, mintSupply: fresh ? null : c.tokenTotalSupply, bondingCurve: fresh ? null : c, amount: bn(l), quoteMint: NATIVE_MINT }));
+          if (tokens > big(c.realTokenReserves)) tokens = big(c.realTokenReserves);
+          const net = l - (l * feeBps) / 10_000n;
+          c.virtualQuoteReserves = bn(big(c.virtualQuoteReserves) + net);
+          c.virtualTokenReserves = bn(big(c.virtualTokenReserves) - tokens);
+          c.realTokenReserves = bn(big(c.realTokenReserves) - tokens);
+          c.realQuoteReserves = bn(big(c.realQuoteReserves) + net);
+          fresh = false;
+          return tokens;
+        },
+        sell: (tokens) => {
+          if (tokens <= 0n || fresh) return 0n;
+          const vQ = big(c.virtualQuoteReserves);
+          const vT = big(c.virtualTokenReserves);
+          const gross = vQ - (vQ * vT) / (vT + tokens);
+          const out = big(getSellSolAmountFromTokenAmount({ global, feeConfig, mintSupply: c.tokenTotalSupply, bondingCurve: c, amount: bn(tokens) }));
+          c.virtualQuoteReserves = bn(vQ - gross);
+          c.virtualTokenReserves = bn(vT + tokens);
+          c.realTokenReserves = bn(big(c.realTokenReserves) + tokens);
+          c.realQuoteReserves = bn(big(c.realQuoteReserves) - gross);
+          return out;
+        },
+        marketCapLamports: () => big(bondingCurveMarketCap({ mintSupply: c.tokenTotalSupply, virtualQuoteReserves: c.virtualQuoteReserves, virtualTokenReserves: c.virtualTokenReserves })),
+        graduationPct: () => Number(((initReal - big(c.realTokenReserves)) * 10_000n) / initReal) / 100,
+      };
+    },
+
     // REQ-LAUNCH-008: create_v2 + dev buy en una sola transacción (todo o nada)
     buildCreateTx: async (p) => {
       const { global, feeConfig } = await globals();

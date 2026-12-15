@@ -6,6 +6,7 @@ import { requireAdmin } from "../auth";
 import { uid } from "../owner";
 import { VaultError } from "../signer";
 import { MainnetIpfsUnavailable } from "../ipfs";
+import { SimEvent } from "../launches";
 
 export const launchRoutes =
   (ctx: Ctx): FastifyPluginAsync =>
@@ -30,6 +31,18 @@ export const launchRoutes =
       const { devBuyLamports, buys } = z.object({ devBuyLamports: z.string().regex(/^\d+$/), buys: z.array(z.string().regex(/^\d+$/)).max(40) }).parse(req.body);
       const q = await ctx.launches.quote(BigInt(devBuyLamports), buys.map(BigInt));
       return { devTokens: q.devTokens.toString(), buyTokens: q.buyTokens.map(String), supply: q.supply.toString(), marketCapLamports: q.marketCapLamports.toString(), graduationPct: q.graduationPct, padFeeBps: q.padFeeBps };
+    });
+
+    // Gráfico del plan: simulación sobre una curva nueva, sin otros compradores
+    app.post("/launches/simulate", async (req) => {
+      const { devBuyLamports, events } = z.object({ devBuyLamports: z.string().regex(/^\d{1,15}$/), events: z.array(SimEvent).max(60) }).parse(req.body);
+      return ctx.launches.simulate(BigInt(devBuyLamports), events);
+    });
+
+    // Vista previa del token a clonar (nombre y símbolo; la foto, por /live/:mint/image). No sube nada.
+    app.get("/launches/clone/preview", async (req) => {
+      const { mint } = z.object({ mint: z.string().refine(isSolanaAddress, "Dirección de token no válida") }).parse(req.query);
+      return ctx.cloner.preview(uid(req), mint);
     });
 
     app.post("/launches/preflight", async (req) => ctx.launches.preflight(uid(req), req.body));

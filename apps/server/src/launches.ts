@@ -28,6 +28,15 @@ export const MIN_SELL_MC_USD = 100;
 export const MAX_SELL_MC_USD = 1_000_000_000;
 export const MC_SELL_MAX_MS = 24 * 3_600_000;
 
+/** Un evento del plan para `simulate`: compra (`at` ms desde la creación) o venta por tiempo (`at`) o por market cap. */
+export const SimEvent = z.discriminatedUnion("kind", [
+  z.object({ id: z.string().min(1).max(64), kind: z.literal("buy"), lamports: z.string().regex(/^\d{1,15}$/), at: z.number().int().min(0).max(86_400_000) }),
+  z
+    .object({ id: z.string().min(1).max(64), kind: z.literal("sell"), of: z.string().min(1).max(64), pct: z.number().gt(0).max(100), at: z.number().int().min(0).max(86_400_000).optional(), mcLamports: z.string().regex(/^\d{1,20}$/).optional() })
+    .refine((e) => (e.at === undefined) !== (e.mcLamports === undefined), "Una venta va por tiempo (at) o por market cap (mcLamports), no las dos."),
+]);
+export type SimEvent = z.infer<typeof SimEvent>;
+
 export const LaunchConfig = z.object({
   draftId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
   name: z.string().trim().min(1).max(32),
@@ -723,6 +732,59 @@ export class Launches {
 
   quote(devBuyLamports: bigint, buys: bigint[]) {
     return this.chain.get().adapter.quoteLaunch({ devBuyLamports, buys });
+  }
+
+  /**
+   * Gráfico del plan (Parámetros y Revisar): el market cap que dejaría el plan sobre una curva nueva, sin otros
+   * compradores. El dev buy va en T+0 (`id: "dev"`); compras y ventas por tiempo, por orden de `at` (a igual hora,
+   * en el orden recibido); una venta por market cap sale tras el primer evento que deja la curva en su valor o por
+   * encima, y si nunca llega queda en `skipped`. Una venta vende el `pct` de lo que esa compra dejó en la wallet.
+   */
+  async simulate(devBuyLamports: bigint, events: SimEvent[]) {
+    const sim = await this.chain.get().adapter.launchSim();
+    const start = sim.marketCapLamports();
+    const held = new Map<string, bigint>();
+    const points: { id: string; kind: "buy" | "sell"; at: number; lamports: string; tokens: string; mcLamports: string }[] = [];
+    const skipped: { id: string; reason: "not_reached" | "nothing_to_sell" | "unknown_buy" }[] = [];
+    const sell = (e: Extract<SimEvent, { kind: "sell" }>, at: number) => {
+      if (!held.has(e.of)) return skipped.push({ id: e.id, reason: "unknown_buy" });
+      const have = held.get(e.of)!;
+      const tokens = (have * BigInt(Math.round(e.pct * 100))) / 10_000n;
+      if (tokens <= 0n) return skipped.push({ id: e.id, reason: "nothing_to_sell" });
+      const out = sim.sell(tokens);
+      held.set(e.of, have - tokens);
+      points.push({ id: e.id, kind: "sell", at, lamports: out.toString(), tokens: tokens.toString(), mcLamports: sim.marketCapLamports().toString() });
+    };
+    const buy = (id: string, lamports: bigint, at: number) => {
+      const tokens = sim.buy(lamports);
+      held.set(id, (held.get(id) ?? 0n) + tokens);
+      points.push({ id, kind: "buy", at, lamports: lamports.toString(), tokens: tokens.toString(), mcLamports: sim.marketCapLamports().toString() });
+    };
+    // ventas por market cap pendientes: tras cada evento se miran todas, en el orden recibido
+    let byMc = events.filter((e): e is Extract<SimEvent, { kind: "sell" }> => e.kind === "sell" && e.at === undefined);
+    const checkMc = (at: number) => {
+      for (let fired = true; fired; ) {
+        fired = false;
+        for (const e of byMc) {
+          if (sim.marketCapLamports() >= BigInt(e.mcLamports!)) {
+            byMc = byMc.filter((x) => x !== e);
+            sell(e, at);
+            fired = true;
+            break;
+          }
+        }
+      }
+    };
+    if (devBuyLamports > 0n) buy("dev", devBuyLamports, 0);
+    checkMc(0);
+    const timed = events.map((e, i) => ({ e, i })).filter(({ e }) => e.at !== undefined).sort((a, b) => a.e.at! - b.e.at! || a.i - b.i);
+    for (const { e } of timed) {
+      if (e.kind === "buy") buy(e.id, BigInt(e.lamports), e.at);
+      else sell(e, e.at!);
+      checkMc(e.at!);
+    }
+    for (const e of byMc) skipped.push({ id: e.id, reason: "not_reached" });
+    return { start: { mcLamports: start.toString() }, points, skipped, final: { mcLamports: sim.marketCapLamports().toString(), graduationPct: sim.graduationPct() } };
   }
 
   /** REQ-LAUNCH-017: dry-run honesto. Simula create + dev buy; las compras de holders se comprueban (aún no hay curva que simular). */
