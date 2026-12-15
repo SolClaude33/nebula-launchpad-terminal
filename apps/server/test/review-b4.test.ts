@@ -227,3 +227,44 @@ describe("Desactivar a mitad: reanudar una orden y enviar o quemar tokens", () =
     expect(ctx.chain.get().ledger!.sent.has(`${kind === "send" ? "tsend" : "burn"}:${body.id}:${holderB}`)).toBe(false);
   });
 });
+
+// Ronda 2: el preHandler asíncrono deja una microtarea entre su comprobación y el handler; y el PUT de preferencias
+// devolvía la vista de admin con la foto del rol de cuando llegó la petición.
+describe("B1 (ronda 2) · comprobación pegada al cambio y vista de ajustes con el rol de ahora", () => {
+  it.each(["role", "disable", "enable"])("%s: si otro admin le quita el rol justo tras la comprobación del preHandler, no se hace", async (action) => {
+    const e = await env();
+    await e.asNewUser("bruno");
+    const bId = idOf(e, "bruno");
+    if (action === "enable") e.ctx.setUserDisabled(bId, true, e.other);
+    // lo que corre en la microtarea entre la comprobación del preHandler y el handler: otra petición que le quita el rol
+    const auth = e.ctx.auth;
+    const orig = auth.assertAdminSession.bind(auth);
+    let first = true;
+    auth.assertAdminSession = (idHash) => {
+      orig(idHash);
+      if (first) (first = false), auth.setRole(e.ctx.uid, "user", e.other);
+    };
+    const r = await e.call("POST", `/api/admin/users/${bId}/${action}`, action === "role" ? { role: "admin" } : {});
+    expect(r.status).toBe(403);
+    expect(e.ctx.db().prepare("SELECT role, disabled FROM app_user WHERE id = ?").get(bId)).toEqual({ role: "user", disabled: action === "enable" ? 1 : 0 });
+  });
+
+  it("PUT de solo preferencias: si le quitan el rol mientras llega el cuerpo, la respuesta no lleva lo global", async () => {
+    const e = await env();
+    await e.call("PUT", "/api/settings", { rpcPrimaryHttp: "http://127.0.0.1:8899" });
+    const body = new PassThrough();
+    const p = e.app.inject({ method: "PUT", url: "/api/settings", headers: { host: HOST, origin: ORIGIN, cookie: e.ctx.cookie, "content-type": "application/json" }, payload: body });
+    body.write('{"slippageBuyPct":');
+    await new Promise((r) => setTimeout(r, 30));
+    e.ctx.auth.setRole(e.ctx.uid, "user", e.other);
+    body.end("12}");
+    const r = await p;
+    expect(r.statusCode).toBe(200);
+    const j = r.json();
+    expect(j.slippageBuyPct).toBe(12);
+    expect(j).not.toHaveProperty("rpcPrimaryHttp");
+    expect(j).not.toHaveProperty("rpcKeySet");
+    // y el GET tampoco
+    expect((await e.call("GET", "/api/settings")).json).not.toHaveProperty("rpcPrimaryHttp");
+  });
+});

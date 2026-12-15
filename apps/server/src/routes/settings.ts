@@ -21,14 +21,16 @@ export const settingsRoutes =
 
     // Multiusuario: el admin ve todo (con lo global); una cuenta normal, sus preferencias y lo que la interfaz
     // necesita saber de lo global (Jito activado, snipe anticipado permitido). Nunca URLs del RPC ni si hay claves.
-    const read = (user: SessionUser): SettingsDto => {
+    // El rol se mira en la base al leer, no en la foto de la sesión: un admin degradado mientras llegaba el cuerpo
+    // de un PUT de preferencias no recibe la vista global.
+    const read = (user: SessionUser, sessionId: string | null): SettingsDto => {
       const db = ctx.db();
       const s = settingsFor(db, user.id);
-      if (user.role === "admin") return { ...s, ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey") };
+      if (user.role === "admin" && ctx.auth.adminSessionAlive(sessionId)) return { ...s, ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey") };
       return { ...Object.fromEntries(USER_SETTING_KEYS.map((k) => [k, s[k]])), jitoEnabled: s.jitoEnabled, snipeEarly: s.snipeEarly } as SettingsDto;
     };
 
-    app.get("/settings", async (req) => read(req.user!));
+    app.get("/settings", async (req) => read(req.user!, req.sessionId));
 
     // REQ-SET-002: los secretos van cifrados dentro de la bóveda, nunca a .env ni a texto plano.
     // Una URL de RPC con la credencial dentro se parte: la URL queda con {key} y la credencial va a la bóveda.
@@ -93,7 +95,7 @@ export const settingsRoutes =
       logActivity(db, me.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
       const globalNames = names.filter((n) => !isUserSetting(n));
       if (globalNames.length) audit(db, me.id, "settings.global", `Ajustes globales cambiados: ${globalNames.join(", ")}`);
-      return read(me);
+      return read(me, req.sessionId);
     });
 
     // Comprueba la clave de Pinata guardada (o una nueva sin guardarla) contra su endpoint de autenticación

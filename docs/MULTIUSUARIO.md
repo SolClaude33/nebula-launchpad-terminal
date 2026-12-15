@@ -1,6 +1,6 @@
 # Nox multiusuario (plan)
 
-Estado: **bloques 1 a 6 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada y la del bloque 4 va por la ronda 2. Falta el despliegue: Nicol cambió de cuenta de Railway y hay que rehacer el servicio en la nueva (`docs/HOSTING.md`). Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
+Estado: **bloques 1 a 6 hechos en la rama `multiusuario`** (2026-12-15); la revisión de Codex de 1 a 3 está cerrada y la del bloque 4 va por la ronda 3. Falta el despliegue: Nicol cambió de cuenta de Railway y hay que rehacer el servicio en la nueva (`docs/HOSTING.md`). Plan original del 2026-12-14. Sustituye a la opción A2 de `docs/HOSTING.md`: Nicol eligió la **B** (un solo Nox en Railway con cuentas), simplificada.
 
 ## Decisiones de Nicol (2026-12-14)
 
@@ -215,9 +215,18 @@ Sin visto bueno: la autorización del admin se tomaba al llegar la petición y v
 - **I1 · registro fuera de la transacción.** El `audit_log` va dentro de la misma transacción que el cambio (alta, alta inicial, restablecer, desactivar y reactivar, rol y cambio de la propia contraseña): si no se puede registrar, no cambia nada.
 - **I2 · la tabla de direcciones tras perder el rol.** `ensure`, `deactivate` y `close` llevan una guarda de admin (`isActiveAdmin`) hasta el sender, que la mira antes de registrar el envío, en cada intento y en los reenvíos (sin tocar la generación de la cuenta, que sigue siendo suya). También el mock.
 - **M1 · la temporal reaparecía** al quitar y devolver el rol: el panel es un componente aparte (`AdminPanel`, con `key` de la cuenta) que se desmonta al perder el rol y se lleva su estado.
-- **M2 · E2E de dos pestañas.** Con el reloj de Playwright parado, se escribe y el autoguardado queda pendiente; después se cambia de cuenta en el mismo navegador (por la API del contexto: el reloj es de todo el contexto y otra pestaña no terminaría su login). La pestaña recibe un 409 `SESSION_CHANGED` (a veces en el autoguardado, a veces en otra petición que sale antes: las dos valen), ningún PUT del borrador sale bien, se recarga como la otra cuenta, que lee sus borradores con 200, y lo escrito no está en ninguna de las dos. Quitando la comprobación `x-nox-user` del servidor, el test falla.
+- **M2 · E2E de dos pestañas.** Con el reloj de Playwright parado, se escribe y el autoguardado queda pendiente; después se cambia de cuenta en el mismo navegador (por la API del contexto: el reloj es de todo el contexto y otra pestaña no terminaría su login; entrando como la otra cuenta sin cerrar antes la sesión, porque en ese hueco las peticiones reciben 401 y la recarga va por el login). La pestaña recibe un 409 `SESSION_CHANGED` (a veces en el autoguardado, a veces en otra petición que sale antes: las dos valen), ningún PUT del borrador sale bien, se recarga como la otra cuenta, que lee sus borradores con 200, y lo escrito no está en ninguna de las dos. Quitando la comprobación `x-nox-user` del servidor, el test falla.
 - **Tests:** `test/review-b4.test.ts` (9 casos: hash detenido con `gate` mientras se quita el rol o se cierra la sesión, cuerpo que llega en dos trozos, `audit_log` renombrado, ALT por las tres rutas con el sender real y la guarda en el sender real y en el mock). Matriz de 12 mutaciones: todas fallan sin su arreglo.
 - **Restos de los bloques 2 y 3,** en el mismo archivo: reanudar una orden en pausa y enviar o quemar tokens, desactivando y reactivando la cuenta mientras se arma la transacción: no sale nada (3 casos; dos mutaciones que toman la generación al enviar en vez de al autorizar los hacen fallar). Los casos de Shyft (`?api_key=`) en `settings.test.ts`.
+
+## Revisión de Codex del bloque 4, ronda 2 (2026-12-15)
+
+Sin bloqueantes; dos importantes y un menor, arreglados:
+- **Microtarea entre el preHandler y el handler.** El preHandler asíncrono deja una microtarea en la que otra petición puede quitarle el rol al admin. Desactivar, reactivar y cambiar el rol vuelven a llamar a `assertAdminSession` justo antes del cambio, sin esperas entre los dos. Test: tras la comprobación del preHandler, otro admin le quita el rol; la acción da 403 y no cambia nada (3 casos).
+- **Vista de ajustes con la foto del rol.** `GET` y `PUT /settings` deciden si devuelven lo global mirando en la base que la sesión sigue siendo de un admin activo (`adminSessionAlive`). Test: PUT de solo preferencias con el cuerpo en dos trozos y el rol quitado en medio; la respuesta no lleva URL del RPC ni indicadores de claves.
+- **E2E:** el `fetch` envuelto guarda el cuerpo del 409 antes de devolver la respuesta.
+- Mutaciones: quitar cada una de las tres comprobaciones y la de la vista de ajustes hace fallar su test. E2E completo: 14/16 en la pasada completa (el de dos pestañas cayó por el hueco 401 descrito arriba y arrastró al siguiente); arreglado, 01 + 06 tres veces seguidas en verde, y sin la comprobación `x-nox-user` falla.
+- **Comprobación en el navegador con una cuenta nueva** (perfil `test`, datos temporales): Dashboard y Wallets vacíos, sin «Administración» en la barra, y Revisar con la lista de lo que falta; a 1920 × 1080 y 1280 × 720 sin scroll de página en Dashboard y Wallets; consola sin errores.
 
 ## Riesgos aceptados
 - El servidor puede descifrar todas las claves (custodio). Quien controle Railway o `NOX_MASTER_KEY` controla los fondos. Nicol debe tener 2FA en Railway.

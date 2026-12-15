@@ -20,7 +20,8 @@ export const adminRoutes =
   async (app) => {
     // La foto de la sesión es de cuando llegó la petición: tras leer el cuerpo se vuelve a mirar en la base que la
     // sesión sigue abierta y su cuenta sigue siendo admin activo. Lo que espera un hash lo vuelve a mirar dentro de
-    // su transacción (`still`). Desactivar y cambiar el rol no esperan nada entre esta comprobación y el cambio.
+    // su transacción (`still`). Entre el preHandler y el handler queda una microtarea en la que otra petición puede
+    // quitarle el rol: desactivar, reactivar y cambiar el rol lo vuelven a mirar justo antes del cambio, sin esperas.
     app.addHook("preHandler", async (req) => {
       requireAdmin(req.user ?? null);
       ctx.auth.assertAdminSession(req.sessionId);
@@ -51,12 +52,14 @@ export const adminRoutes =
 
     app.post("/admin/users/:id/disable", async (req) => {
       const { id } = Id.parse(req.params);
+      ctx.auth.assertAdminSession(req.sessionId); // pegada al cambio: sin esperas entre las dos
       ctx.setUserDisabled(id, true, me(req));
       return found(id);
     });
 
     app.post("/admin/users/:id/enable", async (req) => {
       const { id } = Id.parse(req.params);
+      ctx.auth.assertAdminSession(req.sessionId);
       ctx.setUserDisabled(id, false, me(req));
       return found(id);
     });
@@ -64,6 +67,7 @@ export const adminRoutes =
     app.post("/admin/users/:id/role", async (req) => {
       const { id } = Id.parse(req.params);
       const { role } = SetRoleBody.parse(req.body);
+      ctx.auth.assertAdminSession(req.sessionId);
       ctx.auth.setRole(id, role, me(req));
       return found(id);
     });

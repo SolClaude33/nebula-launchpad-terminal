@@ -11,7 +11,7 @@ Nox dejó de ser una herramienta de un solo operador: es un servidor con cuentas
 - **Bloque 4, panel de administrador** (`/admin`): crear cuentas con temporal que se ve una vez, restablecer, desactivar y reactivar, cambiar el rol (siempre queda un admin activo), carga del sistema y registro del sistema (`audit_log`).
 - **Bloque 5, Railway:** `railway.json`, `scripts/start-prod.mjs` y el healthcheck, preparados en local. **Nicol cambió de cuenta de Railway el 2026-12-15**: el proyecto, el volumen y las variables hay que rehacerlos en la cuenta nueva (`docs/HOSTING.md`).
 - **Bloque 6, documentación:** `AGENTS.md`, `REQUERIMIENTOS.md` v0.3 (REQ-ACC), este traspaso y `docs/SMOKE-MAINNET.md` para el servidor.
-- **Revisiones de Codex:** bloques 1 a 3 en tres rondas y bloque 4 en dos (detalle en `docs/MULTIUSUARIO.md`). Cada arreglo de una revisión lleva un test que falla sin él (matriz de mutaciones).
+- **Revisiones de Codex:** bloques 1 a 3 en tres rondas y bloque 4 en tres (detalle en `docs/MULTIUSUARIO.md`). Cada arreglo de una revisión lleva un test que falla sin él (matriz de mutaciones).
 - **RPC:** Shyft Build en lugar de Helius (`docs/SHYFT.md`). Es configuración en Ajustes; los retoques de código pendientes están en su §2.
 
 ### Próximo paso del multiusuario

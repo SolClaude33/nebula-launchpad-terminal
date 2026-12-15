@@ -134,8 +134,9 @@ test("E2E-25 · dos pestañas: cambiar de cuenta en una recarga la otra y lo que
   await tab1.evaluate(() => {
     const orig = window.fetch.bind(window);
     window.fetch = (...args: Parameters<typeof fetch>) =>
-      orig(...args).then((res) => {
-        if (res.status === 409) void res.clone().text().then((t) => sessionStorage.setItem("e2e-409", t));
+      orig(...args).then(async (res) => {
+        // se guarda antes de devolver la respuesta: la app se recarga en cuanto la lee
+        if (res.status === 409) sessionStorage.setItem("e2e-409", await res.clone().text());
         return res;
       });
   });
@@ -147,7 +148,7 @@ test("E2E-25 · dos pestañas: cambiar de cuenta en una recarga la otra y lo que
   // en el mismo navegador (mismas cookies) se cambia a la otra cuenta. Por la API del contexto y no por otra
   // pestaña: el reloj parado es de todo el contexto y la otra pestaña no podría terminar su login.
   const browserReq = tab1.context().request;
-  expect((await browserReq.post("/api/auth/logout", { headers: ORIGIN, data: {} })).status()).toBeLessThan(300);
+  // sin cerrar antes la sesión: entre cerrar y entrar, sus peticiones recibirían 401 y la recarga iría por el login
   const switched = await browserReq.post("/api/auth/login", { headers: ORIGIN, data: { username: B_USER, password: B_PW } });
   expect(switched.status(), await switched.text()).toBe(200);
 
