@@ -25,3 +25,50 @@ test("el paso Wallets del asistente ve las wallets nuevas sin recargar", async (
   await search.fill(w2.label);
   await expect(page.getByText(w2.label, { exact: true })).toBeVisible();
 });
+
+test("en Wallets se configura delay en ms y venta programada en números para Dev y Snipe", async ({ page }, info) => {
+  const a = await loginApi();
+  const tag = Date.now();
+  const [dev, bundle, snipe] = await makeWallets(a, `WizW ${tag} `, 3);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loginUi(page, "/launch/new?new=1&step=3");
+
+  const search = page.getByPlaceholder("Buscar por nombre o dirección");
+  await search.fill(`WizW ${tag}`);
+
+  // Asignar Dev y programar su venta por tiempo en números (5000 ms, 50 %)
+  await page.getByRole("radiogroup", { name: `Papel de ${dev.label}` }).getByRole("radio", { name: "Dev", exact: true }).click();
+  await page.getByRole("checkbox", { name: `Venta programada de ${dev.label}` }).check();
+  await page.getByLabel(`Milisegundos hasta la venta de ${dev.label}`).fill("5000");
+  await page.getByLabel(`Porcentaje de venta de ${dev.label}`).fill("50");
+
+  // Asignar Bundle sin venta activa (se ve «+ Venta»)
+  await page.getByRole("radiogroup", { name: `Papel de ${bundle.label}` }).getByRole("radio", { name: "Bundle", exact: true }).click();
+
+  // Asignar Snipe, escribir delay en ms (pasa solo a modo Pro) y programar venta por market cap (75 K$, 80 %)
+  await page.getByRole("radiogroup", { name: `Papel de ${snipe.label}` }).getByRole("radio", { name: "Snipe", exact: true }).click();
+  await page.getByLabel(`Delay antes de la compra de ${snipe.label}, en ms`).fill("1500");
+  await page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` }).check();
+  await page.getByRole("radiogroup", { name: `Tipo de venta de ${snipe.label}` }).getByRole("radio", { name: "K$", exact: true }).click();
+  await page.getByLabel(`Market cap en miles de USD para la venta de ${snipe.label}`).fill("75");
+  await page.getByLabel(`Porcentaje de venta de ${snipe.label}`).fill("80");
+
+  // Se refleja en el catálogo lateral y no hay desborde horizontal a 1920×1080 ni 1280×720
+  const catalog = page.getByRole("complementary", { name: "Catálogo del lanzamiento" });
+  await expect(catalog).toContainText("50% · 5 s");
+  await expect(catalog).toContainText("80% · $75K");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.screenshot({ path: info.outputPath("wallets-1920.png") });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  await page.screenshot({ path: info.outputPath("wallets-1280.png") });
+
+  // Y pasa intacto al paso Parámetros (en modo Pro, con la espera y ambas ventas)
+  await page.getByRole("navigation", { name: "Pasos del lanzamiento" }).getByRole("button", { name: /Parámetros/ }).click();
+  await page.getByRole("radio", { name: "Tabla", exact: true }).click();
+  await expect(page.getByLabel(`Espera antes de la compra de ${snipe.label}`)).toHaveValue("1500");
+  await expect(page.getByLabel(`Milisegundos desde la creación hasta la venta de ${dev.label}`)).toHaveValue("5000");
+  await expect(page.getByLabel(`Porcentaje que vende ${dev.label}`)).toHaveValue("50");
+  await expect(page.getByLabel(`Market cap, en miles de USD, al que vende ${snipe.label}`)).toHaveValue("75");
+  await expect(page.getByLabel(`Porcentaje que vende ${snipe.label}`)).toHaveValue("80");
+});

@@ -11,6 +11,7 @@ const useWallets = create<{ wallets: WalletDto[] | null; set: (w: WalletDto[]) =
 // Una sola lectura a la vez para todos los componentes del asistente que montan a la vez; una petición que llega con
 // otra en curso (volver a la ventana) no se pierde: se repite una vez al terminar
 let inflight: Promise<void> | null = null;
+let startedAt = 0;
 let again = false;
 
 /**
@@ -30,16 +31,19 @@ export function useLaunchData() {
     } catch {}
   }, [setWallets, refreshBalances]);
   useEffect(() => {
-    const run = (): Promise<void> =>
-      (inflight = refresh().finally(() => {
+    const run = (): Promise<void> => {
+      startedAt = Date.now();
+      return (inflight = refresh().finally(() => {
         inflight = null;
         if (again) {
           again = false;
           void run();
         }
       }));
-    // al montar: si otro componente del asistente ya la pidió, vale esa
+    };
+    // al montar: si otro componente del asistente ya la pidió en el mismo instante, vale esa; si venía de antes, se repite
     if (!inflight) void run();
+    else if (Date.now() - startedAt > 200) again = true;
     const onFocus = () => {
       if (inflight) again = true;
       else void run();

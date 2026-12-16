@@ -1,17 +1,37 @@
 "use client";
 
-// Paso 4 · Wallets: qué papel tiene cada wallet y CUÁNTO compra. Cada wallet se cataloga como dev (crea y hace el
-// dev buy), bundle (entra atómica con la creación, máx. 4) o snipe (compra justo después), y en la misma fila se
-// escribe su compra en SOL. Solo las insignias de la tabla conservan los tonos de la línea de tiempo.
-// Arriba, en tarjetas de campo, el dev buy y el monto común (fijo, rango o por wallet): tocar
-// el monto de una fila pasa a «por wallet» sin cambiar las demás. La lista tiene su propio scroll, así el paso no
-// alarga la página. Los tiempos y las ventas programadas se ponen en el paso 5.
+// Paso 3 · Wallets: papel, delay (en Pro), venta programada (incluida la dev) y compra en SOL de cada wallet.
+// Cada wallet se cataloga como dev (crea y hace el dev buy), bundle (entra atómica con la creación, máx. 4) o snipe
+// (compra justo después). En pantallas anchas (@[820px]), Delay y Venta van en la misma fila a la izquierda de Saldo;
+// en ventanas estrechas bajan a una sublínea compacta para mantener 0 scroll horizontal.
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Coins, Diamond, Layers, Search, X, Zap } from "lucide-react";
 import type { FolderDto } from "@nebula/shared";
 import { api } from "@/lib/api";
-import { MAX_BUNDLE_BUYS, bundleAmounts, buysAfterCreate, fieldErrors, num, patchAmount, planAmounts, solText, toLamports, useDraft } from "@/lib/draft";
+import {
+  MAX_BUNDLE_BUYS,
+  MAX_DELAY_MS,
+  MAX_SELL_MS,
+  bundleAmounts,
+  buysAfterCreate,
+  delayOf,
+  fieldErrors,
+  fmtAfter,
+  fmtMc,
+  fmtMs,
+  num,
+  patchAmount,
+  patchSell,
+  planAmounts,
+  sellOf,
+  sellOk,
+  sellRaw,
+  solText,
+  toLamports,
+  useDraft,
+  type SellDraft,
+} from "@/lib/draft";
 import { fmtLamports } from "@/lib/chain";
 import { FieldCard } from "./ui";
 import { useLaunchData } from "./use-launch-data";
@@ -20,7 +40,7 @@ type Role = "none" | "dev" | "bundle" | "snipe";
 /** El color de cada papel (el mismo que en la línea de tiempo y en Revisar). */
 const TONE: Record<Role, string> = { none: "var(--c-gray)", dev: "var(--c-purple)", bundle: "var(--c-mint)", snipe: "var(--c-green)" };
 const short = (a?: string) => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "N/D");
-const COLS = "grid grid-cols-[minmax(0,1fr)_84px_224px_112px] items-center gap-3";
+const ROW_GRID = "grid grid-cols-[minmax(0,1fr)_72px_204px_92px] @[840px]:grid-cols-[minmax(112px,1fr)_72px_186px_72px_204px_92px] items-center gap-x-2 @[840px]:gap-x-3 gap-y-1.5";
 const tc = (tone: string) => ({ "--tc": tone }) as React.CSSProperties;
 
 export function StepWallets() {
@@ -35,6 +55,7 @@ export function StepWallets() {
     api<{ folders: FolderDto[] }>("/folders").then((r) => setFolders(r.folders), () => {});
   }, []);
   const buys = buysAfterCreate(d);
+  const pro = d.launchMode === "pro";
   const bundle = d.bundle ?? [];
   const roleOf = (id: string): Role => (id === d.devWalletId ? "dev" : bundle.includes(id) ? "bundle" : d.plan.includes(id) ? "snipe" : "none");
   /** La insignia de la wallet en su papel: D, B1…B4, S1…Sn (la misma de la línea de tiempo). */
@@ -61,6 +82,12 @@ export function StepWallets() {
   };
   const sum = (l: bigint[]) => l.reduce((a, x) => a + x, 0n);
   const totalBuys = sum(bA) + sum(sA);
+  const setSell = (id: string, p: Partial<SellDraft>) => set(patchSell(useDraft.getState().draft, id, p));
+  const setDelay = (id: string, value: string) => {
+    const cur = useDraft.getState().draft;
+    if (cur.launchMode === "pro") set({ delaysMs: { ...cur.delaysMs, [id]: value } });
+    else if (value.trim()) set({ launchMode: "pro", delaysMs: { [id]: value } });
+  };
 
   const assign = (id: string, role: Role) => {
     let dev = d.devWalletId === id ? "" : d.devWalletId;
@@ -90,6 +117,13 @@ export function StepWallets() {
     );
   };
 
+  const sellBadge = (id: string) => {
+    const s = sellOf(d, id);
+    if (!sellOk(s)) return null;
+    const at = s.kind === "time" ? fmtAfter(s.afterMs) : fmtMc(s.mcUsd);
+    return <span className="chip chip-sell h-4 shrink-0 px-1 text-[9.5px]">{s.pct}% · {at}</span>;
+  };
+
   /** La tarjeta de un papel en el catálogo: su azulejo, cuántas lleva, lo que suman y cada wallet con su insignia. */
   const roleCard = (title: string, icon: React.ReactNode, ids: string[], hint: string, total: bigint, amount: (id: string) => string, empty: string) => (
     <section aria-label={title} className="rcard p-2.5">
@@ -108,13 +142,14 @@ export function StepWallets() {
       ) : (
         <ul className="mt-2 space-y-1">
           {ids.map((id) => (
-            <li key={id} className="flex items-center gap-2 rounded-[var(--radius-sm)] bg-surface-2 py-1 pr-1 pl-1.5 text-[12.5px]">
-              <span aria-hidden className="tile size-[22px] text-[9.5px] font-bold">
+            <li key={id} className="flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-surface-2 py-1 pr-1 pl-1.5 text-[12.5px]">
+              <span aria-hidden className="tile size-[22px] shrink-0 text-[9.5px] font-bold">
                 {badgeOf(id)}
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{byId.get(id)?.label ?? "N/D"}</span>
-              <span className="num text-[12px]">{amount(id)} SOL</span>
-              <button onClick={() => assign(id, "none")} aria-label={`Quitar ${byId.get(id)?.label}`} className="btn-ghost grid size-6 place-items-center rounded text-faint hover:text-fg">
+              {sellBadge(id)}
+              <span className="num shrink-0 text-[12px]">{amount(id)} SOL</span>
+              <button onClick={() => assign(id, "none")} aria-label={`Quitar ${byId.get(id)?.label}`} className="btn-ghost grid size-6 shrink-0 place-items-center rounded text-faint hover:text-fg">
                 <X className="size-3" />
               </button>
             </li>
@@ -124,14 +159,14 @@ export function StepWallets() {
     </section>
   );
 
-  const amountError = fe.devBuy ?? fe.fixedAmount ?? fe.range ?? fe.amounts;
+  const stepError = fe.devBuy ?? fe.fixedAmount ?? fe.range ?? fe.amounts ?? fe.delays ?? fe.sells;
   const suffix = "num pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[11px] text-faint";
 
   return (
-    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_340px] min-[106rem]:grid-cols-[minmax(0,1fr)_30%]">
-        <section aria-label="Tus wallets" className={`isle flex min-w-0 flex-col${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
+    <div className="grid grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_280px] xl:grid-cols-[minmax(0,1fr)_320px] min-[106rem]:grid-cols-[minmax(0,1fr)_28%]">
+        <section aria-label="Tus wallets" className={`@container isle flex min-w-0 flex-col${d.review?.includes("plan") || d.review?.includes("devWallet") ? " shadow-[inset_0_0_0_1px_var(--accent)]" : ""}`}>
           <p className="sec-head">
-            Tus wallets <span className="tracking-normal text-faint normal-case">· papel y compra de cada una</span>
+            Tus wallets <span className="tracking-normal text-faint normal-case">· papel, delay, venta y compra de cada una</span>
           </p>
           {/* Montos: el dev buy y el monto común de las demás, en tarjetas de campo */}
           <div className="px-4 py-3">
@@ -180,7 +215,7 @@ export function StepWallets() {
                 </div>
               </div>
             </div>
-            {amountError && <p className="mt-2 text-[12px] text-sell">{amountError}</p>}
+            {stepError && <p className="mt-2 text-[12px] text-sell">{stepError}</p>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 px-4 py-2">
@@ -213,11 +248,13 @@ export function StepWallets() {
               Gestionar wallets
             </Link>
           </div>
-          <div aria-hidden className={`${COLS} py-1.5 pr-[calc(1rem+8px)] pl-4`}>
-            <span className="telemetry">Wallet</span>
-            <span className="telemetry text-right">Saldo</span>
-            <span className="telemetry text-center">Papel</span>
-            <span className="telemetry text-right">Compra</span>
+          <div aria-hidden className={`${ROW_GRID} py-1.5 pr-[calc(1rem+8px)] pl-4`}>
+            <span className="telemetry col-start-1 row-start-1">Wallet</span>
+            <span className="telemetry hidden text-center @[840px]:col-start-2 @[840px]:row-start-1 @[840px]:block">Delay</span>
+            <span className="telemetry hidden @[840px]:col-start-3 @[840px]:row-start-1 @[840px]:block">Venta</span>
+            <span className="telemetry col-start-2 row-start-1 text-right @[840px]:col-start-4">Saldo</span>
+            <span className="telemetry col-start-3 row-start-1 text-center @[840px]:col-start-5">Papel</span>
+            <span className="telemetry col-start-4 row-start-1 text-right @[840px]:col-start-6">Compra</span>
           </div>
           <ul id="plan" tabIndex={0} aria-label="Wallets y su papel" className="scroll-thin relative h-0 min-h-[168px] flex-auto overflow-y-scroll">
             {!loaded && <li className="skeleton mx-6 my-3 h-10" />}
@@ -233,27 +270,112 @@ export function StepWallets() {
             {shown.map((w) => {
               const r = roleOf(w.id);
               const text = r === "dev" ? d.devBuy : amountOf(w.id);
+              const delayInvalid = r === "snipe" && pro && Number.isNaN(delayOf(d, w.id));
+              const sell = r !== "none" ? sellOf(d, w.id) : null;
+              const rawSell = r !== "none" ? sellRaw(d, w.id) : undefined;
+              const badSellVal = !!sell && Number.isNaN(sell.kind === "time" ? sell.afterMs : sell.mcUsd);
+              const badSellPct = !!sell && Number.isNaN(sell.pct);
+
               return (
-                <li key={w.id} style={tc(TONE[r])} className={`${COLS} relative py-[calc(4px+var(--air)/2)] pr-4 pl-4 ${r !== "none" ? "bg-surface-2/60 hover:bg-fill" : "hover:bg-fill"}`}>
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span aria-hidden className={`tile size-[26px] text-[10.5px] font-bold ${r === "none" ? "tile-off" : "role-badge"}`}>
+                <li key={w.id} style={tc(TONE[r])} className={`${ROW_GRID} relative py-[calc(4px+var(--air)/2)] pr-4 pl-4 ${r !== "none" ? "bg-surface-2/60 hover:bg-fill" : "hover:bg-fill"}`}>
+                  <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
+                    <span aria-hidden className={`tile size-[26px] shrink-0 text-[10.5px] font-bold ${r === "none" ? "tile-off" : "role-badge"}`}>
                       {badgeOf(w.id)}
                     </span>
                     <span className="truncate text-[13px] font-medium">{w.label}</span>
                     {w.role && <span className="chip h-[18px] shrink-0 px-1.5 text-[10px]">{w.role}</span>}
-                    <span className="num hidden shrink-0 text-[11px] text-faint min-[1440px]:inline">{short(w.address)}</span>
+                    <span className="num hidden shrink-0 text-[11px] text-faint min-[1720px]:inline">{short(w.address)}</span>
                   </span>
-                  <span className="num text-right text-[12px]">{fmtLamports(balances[w.address], 3)}</span>
-                  <span role="radiogroup" aria-label={`Papel de ${w.label}`} className="flex gap-0.5 rounded-[var(--radius-sm)] bg-[var(--field)] p-0.5">
+
+                  {/* Un único bloque de Delay y Venta: en la fila a la izquierda de Saldo (@[840px]) o en sublínea debajo */}
+                  {r !== "none" && (
+                    <div className="col-span-full row-start-2 flex flex-wrap items-center gap-x-3 gap-y-1 pl-[34px] @[840px]:contents">
+                      <span className="flex items-center gap-1.5 @[840px]:col-start-2 @[840px]:row-start-1 @[840px]:justify-self-end">
+                        <span aria-hidden className="telemetry text-[9.5px] @[840px]:hidden">Delay</span>
+                        {r === "snipe" ? (
+                          <span className="relative block w-[72px]">
+                            <input
+                              aria-label={`Delay antes de la compra de ${w.label}, en ms`}
+                              inputMode="numeric"
+                              value={pro ? (d.delaysMs?.[w.id] ?? "") : ""}
+                              placeholder="0"
+                              onChange={(e) => setDelay(w.id, e.target.value)}
+                              aria-invalid={delayInvalid}
+                              title={delayInvalid ? `De 0 a ${MAX_DELAY_MS.toLocaleString("es-ES")} ms` : pro ? "Espera antes de la compra (ms)" : "Espera antes de la compra en ms (escribir aquí pasa a modo Pro)"}
+                              className="field num h-7 w-full pr-6 pl-1.5 text-right text-[11.5px]"
+                            />
+                            <span className="num pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-faint">ms</span>
+                          </span>
+                        ) : (
+                          <span className="num text-right text-[11px] text-faint" title={r === "dev" ? "Entra en la transacción de creación" : "Entra en el mismo bloque que la creación"}>
+                            T+0
+                          </span>
+                        )}
+                      </span>
+
+                      <span className="flex items-center gap-1.5 @[840px]:col-start-3 @[840px]:row-start-1">
+                        <span aria-hidden className="telemetry text-[9.5px] @[840px]:hidden">Venta</span>
+                        <span className="flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            aria-label={`Venta programada de ${w.label}`}
+                            checked={!!sell}
+                            onChange={(e) => setSell(w.id, { on: e.target.checked })}
+                            className="size-3.5 shrink-0 accent-[var(--sell)]"
+                          />
+                          {sell ? (
+                            <>
+                              <input
+                                aria-label={sell.kind === "time" ? `Milisegundos hasta la venta de ${w.label}` : `Market cap en miles de USD para la venta de ${w.label}`}
+                                inputMode={sell.kind === "time" ? "numeric" : "decimal"}
+                                value={sell.kind === "time" ? (rawSell?.ms ?? "") : (rawSell?.mcK ?? "")}
+                                onChange={(e) => setSell(w.id, sell.kind === "time" ? { ms: e.target.value } : { mcK: e.target.value })}
+                                aria-invalid={badSellVal}
+                                title={sell.kind === "time" ? `Desde ${fmtMs(sell.minMs)} hasta ${fmtMs(MAX_SELL_MS)}` : "Market cap en miles de USD (50 = $50K)"}
+                                className="field num h-7 w-[56px] px-1 text-right text-[11.5px]"
+                              />
+                              <span role="radiogroup" aria-label={`Tipo de venta de ${w.label}`} className="seg h-7 shrink-0">
+                                <button type="button" role="radio" aria-checked={sell.kind === "time"} onClick={() => setSell(w.id, { by: "time" })} className="num px-1 text-[10px]" title="Por tiempo (ms desde la creación)">
+                                  ms
+                                </button>
+                                <button type="button" role="radio" aria-checked={sell.kind === "mc"} onClick={() => setSell(w.id, { by: "mc" })} className="num px-1 text-[10px]" title="Por market cap (miles de USD)">
+                                  K$
+                                </button>
+                              </span>
+                              <span className="relative">
+                                <input
+                                  aria-label={`Porcentaje de venta de ${w.label}`}
+                                  inputMode="decimal"
+                                  value={rawSell?.pct ?? ""}
+                                  onChange={(e) => setSell(w.id, { pct: e.target.value })}
+                                  aria-invalid={badSellPct}
+                                  title="Porcentaje a vender (1 a 100)"
+                                  className="field num h-7 w-[48px] pr-4 pl-1 text-right text-[11.5px]"
+                                />
+                                <span className="num pointer-events-none absolute top-1/2 right-1 -translate-y-1/2 text-[10px] text-faint">%</span>
+                              </span>
+                            </>
+                          ) : (
+                            <button type="button" onClick={() => setSell(w.id, { on: true })} className="text-[11.5px] text-faint hover:text-fg">
+                              {r === "dev" ? "+ Venta dev" : "+ Venta"}
+                            </button>
+                          )}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                  <span className="num col-start-2 row-start-1 text-right text-[12px] @[840px]:col-start-4">{fmtLamports(balances[w.address], 3)}</span>
+                  <span role="radiogroup" aria-label={`Papel de ${w.label}`} className="col-start-3 row-start-1 flex gap-0.5 rounded-[var(--radius-sm)] bg-[var(--field)] p-0.5 @[840px]:col-start-5">
                     {opt(w.id, "none", "Libre", false, "Sin asignar")}
                     {opt(w.id, "dev", "Dev", false, "Crea el token y hace el dev buy (solo una)")}
                     {opt(w.id, "bundle", "Bundle", !buys || bundle.length >= MAX_BUNDLE_BUYS, !buys ? "Manual no tiene bundle" : bundle.length >= MAX_BUNDLE_BUYS ? `Máximo ${MAX_BUNDLE_BUYS} en el bundle` : "Compra atómica con la creación")}
                     {opt(w.id, "snipe", "Snipe", !buys, !buys ? "Manual no tiene snipe" : "Compra justo después de la creación")}
                   </span>
                   {r === "none" ? (
-                    <span className="text-right text-[12px] text-faint">Sin compra</span>
+                    <span className="col-start-4 row-start-1 text-right text-[12px] text-faint @[840px]:col-start-6">Sin compra</span>
                   ) : (
-                    <span className="relative">
+                    <span className="relative col-start-4 row-start-1 @[840px]:col-start-6">
                       <input
                         aria-label={r === "dev" ? `Dev buy de ${w.label}, en SOL` : `SOL que compra ${w.label}`}
                         inputMode="decimal"
@@ -261,7 +383,7 @@ export function StepWallets() {
                         onChange={(e) => (r === "dev" ? set({ devBuy: e.target.value }) : set(patchAmount(useDraft.getState().draft, w.id, e.target.value)))}
                         aria-invalid={r === "dev" ? !!fe.devBuy : !(num(text) > 0)}
                         title={r === "dev" ? "El dev buy, en la misma transacción que la creación" : d.amountMode === "custom" ? "Compra de esta wallet" : "Escribe aquí para darle un monto propio (pasa a «Por wallet»)"}
-                        className="field num h-7 w-full pr-9 text-right text-[12px]"
+                        className="field num h-7 w-full pr-8 text-right text-[12px]"
                       />
                       <span className="num pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10.5px] text-faint">SOL</span>
                     </span>
@@ -282,7 +404,7 @@ export function StepWallets() {
               <>
                 <div id="bundle" tabIndex={-1}>{roleCard("Bundle", <Layers className="size-4" strokeWidth={2.3} />, bundle, `${bundle.length}/${MAX_BUNDLE_BUYS} · mismo bloque, atómico`, sum(bA), amountOf, "Opcional. Hasta 4 wallets.")}</div>
                 {roleCard("Snipe", <Zap className="size-4" strokeWidth={2.3} />, d.plan, `${d.plan.length} · compran después, en orden`, sum(sA), amountOf, "Elige Snipe en la lista para añadir compras.")}
-                <p className="px-1 text-[11.5px] text-faint">El orden del snipe es el orden de compra; se ajusta en Parámetros.</p>
+                <p className="px-1 text-[11.5px] text-faint">El orden del snipe y la línea de tiempo se ajustan en Parámetros.</p>
               </>
             ) : (
               <p className="px-1 text-[12px] text-muted">Modo Manual: solo la wallet dev. Cambia el modo en el paso Modo para añadir bundle o snipe.</p>
