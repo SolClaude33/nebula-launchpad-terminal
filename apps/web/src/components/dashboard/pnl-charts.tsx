@@ -3,14 +3,27 @@
 // REQ-DASH-001: rendimiento acumulado (línea) y P&L por día u hora (barras con polaridad).
 // SVG propio: sin librerías de gráficos (presupuesto de JS, §8.6). Cada gráfico tiene un solo eje,
 // rejilla tenue, marcas finas y una capa de hover con cruz y tooltip; los valores van en tinta de texto.
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 
 export type Point = { t: number; label: string; v: number };
 
-const W = 640;
-const H = 168;
-const PAD = { l: 56, r: 12, t: 12, b: 24 };
+const H = 240;
+const PAD = { l: 64, r: 12, t: 12, b: 26 };
+
+/** Ancho real del gráfico: el SVG va a escala 1:1 (las etiquetas no crecen con la pantalla). */
+function useWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(640);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.max(240, Math.round(e.contentRect.width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w] as const;
+}
 
 function ticks(min: number, max: number, n = 4) {
   if (min === max) return [min];
@@ -44,27 +57,27 @@ function useScale(points: Point[], includeZero = true) {
   }, [points, includeZero]);
 }
 
-function Frame({ title, desc, children, yTicks, y, fmtAxis, first, last }: { title: string; desc: string; children: React.ReactNode; yTicks: number[]; y: (v: number) => number; fmtAxis: (v: number) => string; first?: string; last?: string }) {
+function Frame({ W, title, desc, children, yTicks, y, fmtAxis, first, last }: { W: number; title: string; desc: string; children: React.ReactNode; yTicks: number[]; y: (v: number) => number; fmtAxis: (v: number) => string; first?: string; last?: string }) {
   const id = useId();
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full overflow-visible" role="img" aria-labelledby={`${id}-t ${id}-d`}>
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block overflow-visible" role="img" aria-labelledby={`${id}-t ${id}-d`}>
       <title id={`${id}-t`}>{title}</title>
       <desc id={`${id}-d`}>{desc}</desc>
       {yTicks.map((t) => (
         <g key={t}>
           <line x1={PAD.l} x2={W - PAD.r} y1={y(t)} y2={y(t)} stroke="var(--border)" strokeWidth={t === 0 ? 1.25 : 1} strokeDasharray={t === 0 ? undefined : "2 4"} />
-          <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" className="num" fontSize="10.5" fill="var(--text-faint)">
+          <text x={PAD.l - 8} y={y(t) + 3.5} textAnchor="end" className="num" fontSize="11" fill="var(--text-faint)">
             {fmtAxis(t)}
           </text>
         </g>
       ))}
-      {first && (
-        <text x={PAD.l} y={H - 6} className="num" fontSize="10.5" fill="var(--text-faint)">
+      {first && first !== last && (
+        <text x={PAD.l} y={H - 6} className="num" fontSize="11" fill="var(--text-faint)">
           {first}
         </text>
       )}
       {last && (
-        <text x={W - PAD.r} y={H - 6} textAnchor="end" className="num" fontSize="10.5" fill="var(--text-faint)">
+        <text x={W - PAD.r} y={H - 6} textAnchor="end" className="num" fontSize="11" fill="var(--text-faint)">
           {last}
         </text>
       )}
@@ -73,7 +86,7 @@ function Frame({ title, desc, children, yTicks, y, fmtAxis, first, last }: { tit
   );
 }
 
-function Tip({ x, y, label, value, up }: { x: number; y: number; label: string; value: string; up: boolean }) {
+function Tip({ W, x, y, label, value, up }: { W: number; x: number; y: number; label: string; value: string; up: boolean }) {
   const left = x > W * 0.62;
   return (
     <foreignObject x={left ? x - 170 : x + 10} y={Math.max(0, Math.min(y - 24, H - 52))} width="160" height="50" style={{ overflow: "visible", pointerEvents: "none" }}>
@@ -89,7 +102,10 @@ function Tip({ x, y, label, value, up }: { x: number; y: number; label: string; 
 }
 
 /** Rendimiento acumulado: una sola serie (sin leyenda; el título la nombra). */
-export function CumulativeChart({ points, fmt, fmtAxis }: { points: Point[]; fmt: (v: number) => string; fmtAxis: (v: number) => string }) {
+export function CumulativeChart({ points: raw, fmt, fmtAxis }: { points: Point[]; fmt: (v: number) => string; fmtAxis: (v: number) => string }) {
+  const [box, W] = useWidth();
+  // Con un solo intervalo, la línea sale del cero: un punto suelto no se lee como «acumulado».
+  const points = useMemo(() => (raw.length === 1 ? [{ ...raw[0], t: raw[0].t - 1, v: 0 }, raw[0]] : raw), [raw]);
   const s = useScale(points);
   const [hover, setHover] = useState<number | null>(null);
   const n = points.length;
@@ -105,7 +121,8 @@ export function CumulativeChart({ points, fmt, fmtAxis }: { points: Point[]; fmt
     setHover(Math.max(0, Math.min(n - 1, Math.round((px / (W - PAD.l - PAD.r)) * (n - 1)))));
   };
   return (
-    <Frame title="Rendimiento acumulado" desc={`Termina en ${fmt(last)}`} yTicks={s.ticks} y={s.y} fmtAxis={fmtAxis} first={points[0]?.label} last={points[n - 1]?.label}>
+    <div ref={box}>
+    <Frame W={W} title="Rendimiento acumulado" desc={`Termina en ${fmt(last)}`} yTicks={s.ticks} y={s.y} fmtAxis={fmtAxis} first={points[0]?.label} last={points[n - 1]?.label}>
       <defs>
         <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor={tone} stopOpacity="0.22" />
@@ -119,24 +136,27 @@ export function CumulativeChart({ points, fmt, fmtAxis }: { points: Point[]; fmt
         <g pointerEvents="none">
           <line x1={x(hover)} x2={x(hover)} y1={PAD.t} y2={H - PAD.b} stroke="var(--border-strong)" />
           <circle cx={x(hover)} cy={s.y(points[hover].v)} r={4.5} fill={tone} stroke="var(--surface-1)" strokeWidth={2} />
-          <Tip x={x(hover)} y={s.y(points[hover].v)} label={points[hover].label} value={fmt(points[hover].v)} up={points[hover].v >= 0} />
+          <Tip W={W} x={x(hover)} y={s.y(points[hover].v)} label={points[hover].label} value={fmt(points[hover].v)} up={points[hover].v >= 0} />
         </g>
       )}
       <rect x={PAD.l} y={PAD.t} width={W - PAD.l - PAD.r} height={H - PAD.t - PAD.b} fill="transparent" onPointerMove={onMove} onPointerLeave={() => setHover(null)} />
     </Frame>
+    </div>
   );
 }
 
 /** P&L por intervalo: barras con polaridad (verde ganancia, rojo pérdida) ancladas en el cero. */
 export function DailyBars({ points, fmt, fmtAxis }: { points: Point[]; fmt: (v: number) => string; fmtAxis: (v: number) => string }) {
+  const [box, W] = useWidth();
   const s = useScale(points);
   const [hover, setHover] = useState<number | null>(null);
   const n = Math.max(1, points.length);
   const slot = (W - PAD.l - PAD.r) / n;
-  const bw = Math.max(2, Math.min(28, slot - 2)); // 2 px de hueco entre barras
+  const bw = Math.max(2, Math.min(36, slot - 2)); // 2 px de hueco entre barras
   const zero = s.y(0);
   return (
-    <Frame title="P&L por intervalo" desc={`${points.length} intervalos`} yTicks={s.ticks} y={s.y} fmtAxis={fmtAxis} first={points[0]?.label} last={points[points.length - 1]?.label}>
+    <div ref={box}>
+    <Frame W={W} title="P&L por intervalo" desc={`${points.length} intervalos`} yTicks={s.ticks} y={s.y} fmtAxis={fmtAxis} first={points[0]?.label} last={points[points.length - 1]?.label}>
       {points.map((p, i) => {
         const cx = PAD.l + slot * i + slot / 2;
         const yv = s.y(p.v);
@@ -155,7 +175,8 @@ export function DailyBars({ points, fmt, fmtAxis }: { points: Point[]; fmt: (v: 
           </g>
         );
       })}
-      {hover !== null && points[hover] && <Tip x={PAD.l + slot * hover + slot / 2} y={s.y(points[hover].v)} label={points[hover].label} value={fmt(points[hover].v)} up={points[hover].v >= 0} />}
+      {hover !== null && points[hover] && <Tip W={W} x={PAD.l + slot * hover + slot / 2} y={s.y(points[hover].v)} label={points[hover].label} value={fmt(points[hover].v)} up={points[hover].v >= 0} />}
     </Frame>
+    </div>
   );
 }

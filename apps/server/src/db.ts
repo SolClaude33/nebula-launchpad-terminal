@@ -412,6 +412,10 @@ export const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'claim', id, user_id, created_at FROM claim;
   INSERT OR IGNORE INTO client_id(kind, id, user_id, created_at) SELECT 'reclaim', id, user_id, created_at FROM reclaim;
   `,
+  // Perfil de cada cuenta (Dashboard): nombre visible y avatar (imagen pequeña con el tipo comprobado por su firma).
+  `
+  CREATE TABLE IF NOT EXISTS user_profile (user_id TEXT PRIMARY KEY REFERENCES app_user(id) ON DELETE CASCADE, display_name TEXT NOT NULL DEFAULT '', avatar BLOB, avatar_type TEXT, updated_at INTEGER NOT NULL);
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */

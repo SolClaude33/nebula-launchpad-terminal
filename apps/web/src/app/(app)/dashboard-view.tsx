@@ -1,17 +1,18 @@
 "use client";
 
-// / · Dashboard y P&L (REQ-DASH-001/002/005). Todo sale de la API local: trades propios indexados y
+// / · Dashboard y P&L (REQ-DASH-001/002/005), con la cabecera de perfil (nombre visible y avatar de la cuenta). Todo sale de la API local: trades propios indexados y
 // transacciones propias con la fee real leída de la cadena. El P&L descuenta las fees de red, la
 // propina Jito y las fees de Pump.fun; el rent de cuentas se muestra aparte porque es recuperable.
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { ArrowDownRight, ArrowUpRight, Landmark, Layers, Percent, Rocket, TrendingDown, TrendingUp, Trophy, Wallet } from "lucide-react";
+import { BarChart3, CalendarDays, Landmark, Layers, LineChart, Rocket, Wallet } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fmtPct, fmtSol, fmtUsd, shortAddr, timeAgo } from "@/lib/format";
 import type { Point } from "@/components/dashboard/pnl-charts";
 import { PnlCalendar } from "@/components/dashboard/pnl-calendar";
 import { TokenAvatar } from "@/components/token-avatar";
+import { ProfileHeader } from "@/components/dashboard/profile-header";
 
 // Los gráficos no entran en el JS inicial (§8.6)
 const CumulativeChart = dynamic(() => import("@/components/dashboard/pnl-charts").then((m) => m.CumulativeChart), { ssr: false, loading: () => <div className="skeleton h-[168px]" /> });
@@ -60,6 +61,7 @@ export function DashboardView() {
   const [unit, setUnit] = useState<"sol" | "usd">("sol");
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [chart, setChart] = useState<"cum" | "bars">("cum");
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencias locales leídas tras montar
@@ -120,53 +122,66 @@ export function DashboardView() {
   const t = data.totals;
   const wr = data.winRate.total ? (data.winRate.wins / data.winRate.total) * 100 : null;
 
+  const inProfit = data.launches.filter((l) => l.pnlLamports > 0).length;
+  const periodName = PERIOD_NAME[period];
+
   return (
     <div className="mx-auto max-w-[1180px] min-[106rem]:max-w-[1480px] p-6 pb-16">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <ProfileHeader />
+
+      <div className="mt-6 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="telemetry">Operar</p>
-          <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Dashboard</h1>
+          <h1 className="font-display text-[22px] tracking-[-0.01em]">Dashboard</h1>
+          <p className="mt-0.5 text-[13px] text-muted">Tus lanzamientos y tu P&L, fees incluidas.</p>
         </div>
         <div className="flex items-center gap-2">
-          <div role="tablist" aria-label="Período" className="inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
+          <div role="tablist" aria-label="Período" className="seg">
             {PERIODS.map(([k, l]) => (
-              <button key={k} role="tab" aria-selected={period === k} onClick={() => (setPeriod(k), store("nebula.dash.period", k))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors ${period === k ? "bg-primary text-white" : "text-muted hover:text-fg"}`}>
+              <button key={k} role="tab" aria-selected={period === k} onClick={() => (setPeriod(k), store("nebula.dash.period", k))} className="num h-7 px-2.5 text-[12px]">
                 {l}
               </button>
             ))}
           </div>
-          <div role="radiogroup" aria-label="Unidad" className="inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
+          <div role="radiogroup" aria-label="Unidad" className="seg">
             {(["sol", "usd"] as const).map((u) => (
-              <button key={u} role="radio" aria-checked={unit === u} disabled={u === "usd" && usd === null} title={u === "usd" ? (usd ? "Al precio SOL/USD actual (Pyth)" : "Sin precio SOL/USD") : undefined} onClick={() => (setUnit(u), store("nebula.dash.unit", u))} className={`num h-7 rounded-[6px] px-2.5 text-[12px] font-medium uppercase transition-colors disabled:opacity-40 ${unit === u ? "bg-primary text-white" : "text-muted hover:text-fg"}`}>
+              <button key={u} role="radio" aria-checked={unit === u} disabled={u === "usd" && usd === null} title={u === "usd" ? (usd ? "Al precio SOL/USD actual (Pyth)" : "Sin precio SOL/USD") : undefined} onClick={() => (setUnit(u), store("nebula.dash.unit", u))} className="num h-7 px-2.5 text-[12px] uppercase disabled:opacity-40">
                 {u}
               </button>
             ))}
           </div>
+          <a href="#calendario" className="btn inline-flex h-8 items-center gap-1.5 px-3 text-[12.5px]">
+            <CalendarDays className="size-4" aria-hidden /> Calendario
+          </a>
         </div>
       </div>
       {showUsd && <p className="mt-1 text-right text-[11px] text-faint">USD al precio actual (Pyth {fmtUsd(usd!, false)}); no hay precio histórico.</p>}
       {data.indexing.pending > 0 && <p className="mt-2 text-[12px] text-warn">Indexando {data.indexing.pending} transacciones propias; las cifras se completan en unos segundos.</p>}
 
-      <div className="mt-5 grid grid-cols-4 gap-4">
-        <Kpi icon={t.pnlLamports >= 0 ? TrendingUp : TrendingDown} label="P&L del período" value={fmt(t.pnlLamports, true)} tone={t.pnlLamports >= 0 ? "buy" : "sell"} sub={`Posición abierta · ${fmt(t.unrealizedLamports, true)}`} />
-        <Kpi icon={Wallet} label="Saldo total" value={fmt(Number(data.balances.totalLamports))} sub={`Funder ${fmt(Number(data.balances.funderLamports))} · ${data.balances.wallets} wallets`} />
-        <Kpi icon={Percent} label="Win rate" value={wr === null ? "Sin datos" : fmtPct(wr, 0)} sub={data.winRate.total ? `${data.winRate.wins} de ${data.winRate.total} tokens con ventas` : "Sin ventas en el período"} />
-        <Kpi icon={Rocket} label="P&L medio por lanzamiento" value={data.avgPerLaunchLamports === null ? "Sin datos" : fmt(data.avgPerLaunchLamports, true)} tone={data.avgPerLaunchLamports === null ? undefined : data.avgPerLaunchLamports >= 0 ? "buy" : "sell"} sub={`${data.counts.launches} lanzamiento${data.counts.launches === 1 ? "" : "s"}`} />
-      </div>
-
-      <div className="mt-4 grid grid-cols-[minmax(0,1fr)_300px] gap-4">
-        <section aria-labelledby="perf-t" className="panel reticle p-5">
-          <div className="flex items-baseline justify-between">
-            <h2 id="perf-t" className="text-[14px] font-semibold">
-              Rendimiento acumulado
-            </h2>
-            <span className="telemetry">realizado − fees + comisiones</span>
+      {/* El P&L del período en grande y su gráfico (acumulado o por intervalo) */}
+      <section aria-label="P&L" className="mt-5 grid grid-cols-[minmax(0,1fr)_300px] gap-4">
+        <div className="panel p-5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-[12.5px] font-medium text-muted">P&L del período</p>
+              <p className={`num font-display mt-1 text-[44px] leading-none font-semibold tracking-[-0.03em] ${t.pnlLamports > 0 ? "text-buy" : t.pnlLamports < 0 ? "text-sell" : ""}`}>{fmt(t.pnlLamports, true)}</p>
+              <p className="num mt-2 text-[12.5px] text-faint">
+                {periodName} · {data.counts.launches} lanzamiento{data.counts.launches === 1 ? "" : "s"} · posición abierta {fmt(t.unrealizedLamports, true)}
+              </p>
+            </div>
+            <div role="radiogroup" aria-label="Gráfico del P&L" className="seg">
+              {(
+                [
+                  ["cum", "Acumulado", LineChart],
+                  ["bars", data.bucket === "hour" ? "Por hora" : "Por día", BarChart3],
+                ] as const
+              ).map(([k, l, Icon]) => (
+                <button key={k} role="radio" aria-checked={chart === k} onClick={() => setChart(k)} className="flex h-7 items-center gap-1.5 px-2.5 text-[12px]">
+                  <Icon className="size-3.5" aria-hidden /> {l}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="mt-3">{cum.length ? <CumulativeChart points={cum} fmt={(v) => fmt(v, true)} fmtAxis={fmtAxis} /> : <NoData />}</div>
-          <div className="mt-5 flex items-baseline justify-between">
-            <h2 className="text-[14px] font-semibold">P&L por {data.bucket === "hour" ? "hora" : "día"}</h2>
-          </div>
-          <div className="mt-3">{daily.length ? <DailyBars points={daily} fmt={(v) => fmt(v, true)} fmtAxis={fmtAxis} /> : <NoData />}</div>
+          <div className="mt-4">{cum.length === 0 ? <NoData /> : chart === "cum" ? <CumulativeChart points={cum} fmt={(v) => fmt(v, true)} fmtAxis={fmtAxis} /> : <DailyBars points={daily} fmt={(v) => fmt(v, true)} fmtAxis={fmtAxis} />}</div>
           {daily.length > 0 && (
             <details className="mt-3 text-[12px]">
               <summary className="cursor-pointer text-muted hover:text-fg">Ver como tabla</summary>
@@ -190,7 +205,7 @@ export function DashboardView() {
               </table>
             </details>
           )}
-        </section>
+        </div>
 
         <section aria-labelledby="break-t" className="panel p-5">
           <h2 id="break-t" className="text-[14px] font-semibold">
@@ -205,19 +220,100 @@ export function DashboardView() {
             <Row k="Comisiones reclamadas" v={fmt(t.claimsLamports)} />
             <Row k="Realizado (coste medio)" v={fmt(t.realizedLamports, true)} muted hint="Ventas menos el coste base de lo vendido" />
             <Row k="P&L" v={fmt(t.pnlLamports, true)} strong hint="Realizado − fees de red − Jito + comisiones" className="border-t border-line pt-2" />
-            <Row k="Posición abierta (al precio actual)" v={fmt(t.unrealizedLamports, true)} muted />
-            <Row k="Rent en cuentas (recuperable, aparte)" v={fmt(-t.rentLamports)} muted hint="Cuentas de token y de volumen que crean las compras y la creación del token" />
+            <Row k="Posición abierta" hint="Al precio actual" v={fmt(t.unrealizedLamports, true)} muted />
+            <Row k="Rent en cuentas" v={fmt(-t.rentLamports)} muted hint="Recuperable, va aparte del P&L. Cuentas de token y de volumen que crean las compras y la creación del token" />
             <Row k="Trades propios" v={String(t.trades)} muted />
           </dl>
         </section>
-      </div>
+      </section>
 
-      <div className="mt-4 grid grid-cols-2 gap-4">
-        <LaunchTable title="Mejores lanzamientos" icon={<Trophy className="size-4 text-muted" aria-hidden />} rows={best} fmt={fmt} />
-        <LaunchTable title="Lanzamientos recientes" icon={<Rocket className="size-4 text-accent-b" aria-hidden />} rows={recent} fmt={fmt} recent />
-      </div>
+      {/* Cifras: una fila de números grandes, como la referencia */}
+      <dl className="panel mt-4 grid grid-cols-4 divide-x divide-line py-5 text-center">
+        <Stat k="P&L medio por lanzamiento" v={data.avgPerLaunchLamports === null ? "Sin datos" : fmt(data.avgPerLaunchLamports, true)} tone={data.avgPerLaunchLamports === null ? undefined : data.avgPerLaunchLamports >= 0 ? "buy" : "sell"} />
+        <Stat k="Lanzamientos" v={String(data.counts.launches)} />
+        <Stat k="En beneficio" v={`${inProfit} / ${data.launches.length}`} hint={wr === null ? "Sin ventas en el período" : `Win rate de los tokens vendidos: ${fmtPct(wr, 0)} (${data.winRate.wins} de ${data.winRate.total})`} />
+        <Stat k="Saldo total" v={fmt(Number(data.balances.totalLamports))} hint={`Funder ${fmt(Number(data.balances.funderLamports))} · ${data.balances.wallets} wallets`} />
+      </dl>
 
-      <PnlCalendar fmt={fmt} />
+      <LaunchTabs best={best} recent={recent} fmt={fmt} />
+
+      <div id="calendario" className="scroll-mt-20">
+        <PnlCalendar fmt={fmt} />
+      </div>
+    </div>
+  );
+}
+
+const PERIOD_NAME: Record<Period, string> = { "24h": "Últimas 24 h", "7d": "Últimos 7 días", "30d": "Últimos 30 días", "1y": "Último año", all: "Desde el principio" };
+
+function Stat({ k, v, hint, tone }: { k: string; v: string; hint?: string; tone?: "buy" | "sell" }) {
+  return (
+    <div className="flex flex-col-reverse px-4" title={hint}>
+      <dt className="mt-2 text-[12.5px] text-muted">{k}</dt>
+      <dd className={`num font-display text-[30px] leading-none font-semibold tracking-[-0.025em] ${tone === "buy" ? "text-buy" : tone === "sell" ? "text-sell" : ""}`}>{v}</dd>
+    </div>
+  );
+}
+
+/** Lanzamientos recientes o con mejor P&L, en pestañas (como la referencia). */
+function LaunchTabs({ best, recent, fmt }: { best: LaunchRow[]; recent: LaunchRow[]; fmt: (l: number, s?: boolean) => string }) {
+  const [tab, setTab] = useState<"recent" | "best">("recent");
+  const rows = tab === "recent" ? recent : best;
+  return (
+    <div className="mt-6">
+      <div className="flex items-center gap-4">
+        <div role="tablist" aria-label="Lanzamientos" className="flex items-center gap-4">
+          {(
+            [
+              ["recent", "Recientes"],
+              ["best", "Mejor P&L"],
+            ] as const
+          ).map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`text-[16px] font-semibold tracking-[-0.01em] transition-colors ${tab === k ? "text-fg" : "text-faint hover:text-muted"}`}>
+              {l}
+            </button>
+          ))}
+        </div>
+        <Link href="/launches" className="ml-auto text-[12.5px] text-muted hover:text-fg">
+          Ver todos
+        </Link>
+      </div>
+      <section aria-label={tab === "recent" ? "Lanzamientos recientes" : "Mejores lanzamientos"} className="panel mt-3 overflow-hidden">
+        {rows.length === 0 ? (
+          <p className="p-5 text-[12.5px] text-faint">Aún no hay lanzamientos.</p>
+        ) : (
+          <table className="w-full text-[13px]">
+            <thead className="telemetry text-[10px]">
+              <tr className="border-b border-line">
+                <th className="px-5 py-2.5 text-left font-medium">Lanzamiento</th>
+                <th className="px-3 py-2.5 text-right font-medium">Invertido</th>
+                <th className="px-3 py-2.5 text-right font-medium">P&L neto</th>
+                <th className="px-5 py-2.5 text-right font-medium">Lanzado</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => (
+                <tr key={r.id} className="transition-colors hover:bg-fill">
+                  <td className="px-5 py-2.5">
+                    <Link href={`/t/${r.mint}`} className="flex items-center gap-3">
+                      <TokenAvatar mint={r.mint} symbol={r.symbol} size={32} />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium">{r.name}</span>
+                        <span className="num block text-[11.5px] text-faint">
+                          ${r.symbol} · {shortAddr(r.mint)}
+                        </span>
+                      </span>
+                    </Link>
+                  </td>
+                  <td className="num px-3 py-2.5 text-right text-muted">{fmt(r.investedLamports)}</td>
+                  <td className={`num px-3 py-2.5 text-right font-medium ${r.pnlLamports > 0 ? "text-buy" : r.pnlLamports < 0 ? "text-sell" : ""}`}>{fmt(r.pnlLamports, true)}</td>
+                  <td className="num px-5 py-2.5 text-right text-faint">hace {timeAgo(r.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </div>
   );
 }
@@ -226,70 +322,12 @@ function NoData() {
   return <p className="grid h-[120px] place-items-center rounded-[var(--radius-sm)] border border-dashed border-line text-[12.5px] text-faint">Sin movimientos en este período</p>;
 }
 
-/** El color del importe indica el signo del resultado. */
-function Kpi({ label, value, sub, tone, icon: Icon }: { label: string; value: string; sub?: string; tone?: "buy" | "sell"; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> }) {
-  return (
-    <div className="panel min-w-0 p-4">
-      <p className="flex items-center gap-2.5 text-[12.5px] font-medium text-muted">
-        <Icon className="size-4 shrink-0" aria-hidden />
-        {label}
-      </p>
-      <p className={`num mt-3 flex items-center gap-1.5 text-[clamp(18px,1.85vw,28px)] leading-none font-semibold tracking-[-0.025em] ${tone === "buy" ? "text-buy" : tone === "sell" ? "text-sell" : ""}`}>
-        {tone === "buy" && <ArrowUpRight className="size-5" aria-label="ganancia" />}
-        {tone === "sell" && <ArrowDownRight className="size-5" aria-label="pérdida" />}
-        {value}
-      </p>
-      {sub && <p className="num mt-2.5 truncate text-[12px] text-faint" title={sub}>{sub}</p>}
-    </div>
-  );
-}
-
 function Row({ k, v, hint, muted, strong, className = "" }: { k: string; v: string; hint?: string; muted?: boolean; strong?: boolean; className?: string }) {
   return (
     <div className={`flex items-baseline justify-between gap-3 ${className}`} title={hint}>
-      <dt className={muted ? "text-faint" : "text-muted"}>{k}</dt>
-      <dd className={`num ${strong ? "text-[14px] font-semibold text-fg" : muted ? "text-faint" : "text-fg"}`}>{v}</dd>
+      <dt className={`min-w-0 ${muted ? "text-faint" : "text-muted"}`}>{k}</dt>
+      <dd className={`num shrink-0 whitespace-nowrap ${strong ? "text-[14px] font-semibold text-fg" : muted ? "text-faint" : "text-fg"}`}>{v}</dd>
     </div>
-  );
-}
-
-function LaunchTable({ title, icon, rows, fmt, recent }: { title: string; icon: React.ReactNode; rows: LaunchRow[]; fmt: (l: number, s?: boolean) => string; recent?: boolean }) {
-  return (
-    <section className="panel p-5" aria-label={title}>
-      <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-[14px] font-semibold">
-          {icon}
-          {title}
-        </h2>
-        <Link href="/launches" className="text-[12px] text-muted hover:text-fg">
-          Ver todos
-        </Link>
-      </div>
-      {rows.length === 0 ? (
-        <p className="mt-3 text-[12.5px] text-faint">Aún no hay lanzamientos.</p>
-      ) : (
-        <ul className="mt-3 divide-y divide-line">
-          {rows.map((r) => (
-            <li key={r.id}>
-              <Link href={`/t/${r.mint}`} className="flex items-center gap-3 py-2.5 transition-colors hover:text-fg">
-                <TokenAvatar mint={r.mint} symbol={r.symbol} size={32} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium">
-                    ${r.symbol} <span className="font-normal text-muted">{r.name}</span>
-                  </span>
-                  <span className="num block text-[11px] text-faint">
-                    {shortAddr(r.mint)} · {recent ? `hace ${timeAgo(r.createdAt)}` : `invertido ${fmt(r.investedLamports)}`}
-                  </span>
-                </span>
-                <span className={`num text-[13px] ${r.pnlLamports >= 0 ? "text-buy" : "text-sell"}`}>
-                  {r.pnlLamports >= 0 ? "▲" : "▼"} {fmt(r.pnlLamports, true)}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }
 
@@ -303,7 +341,8 @@ function EmptyState({ d }: { d: Dashboard }) {
   const next = steps.findIndex((s) => !s.done);
   return (
     <div className="relative mx-auto max-w-[1180px] min-[106rem]:max-w-[1480px] p-6">
-      <div className="panel relative overflow-hidden p-10">
+      <ProfileHeader />
+      <div className="panel relative mt-6 overflow-hidden p-10">
         <div className="relative">
           <p className="telemetry">Dashboard</p>
           <h1 className="font-display mt-2 text-[28px] leading-[1.1]">Tu terminal está lista.</h1>

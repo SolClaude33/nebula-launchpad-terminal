@@ -102,5 +102,6 @@ test("E2E-23 · el Dashboard enseña los mismos trades y P&L que calcula la API"
   await expect(row).toContainText(String(d.totals.trades));
   const sol = (d.totals.pnlLamports / 1e9).toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: Math.abs(d.totals.pnlLamports / 1e9) >= 100 ? 2 : 4 });
   await expect(page.getByText("P&L del período").locator("..")).toContainText(sol);
+  await page.getByRole("tab", { name: "Mejor P&L" }).click();
   await expect(page.getByRole("region", { name: "Mejores lanzamientos" })).toContainText("$LIVE");
 });

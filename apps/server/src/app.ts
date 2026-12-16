@@ -34,6 +34,8 @@ import { Pnl } from "./pnl";
 import { Drafts } from "./drafts";
 import { Presets } from "./presets";
 import { Tracker } from "./tracker";
+import { Profiles } from "./profile";
+import { profileRoutes } from "./routes/profile";
 import { TokenOps } from "./token-ops";
 import { tokenRoutes } from "./routes/tokens";
 import { presetRoutes } from "./routes/presets";
@@ -75,6 +77,8 @@ export type Ctx = {
   drafts: Drafts;
   presets: Presets;
   tracker: Tracker;
+  /** Perfil de cada cuenta (nombre visible y avatar del Dashboard). */
+  profiles: Profiles;
   tokenOps: TokenOps;
   cloner: Cloner;
   backups: Backups;
@@ -170,6 +174,7 @@ export async function buildApp(opts: BuildOpts) {
   assignOrphans(getDb());
   let chainManager: ChainManager | null = null;
   let tracker: Tracker | null = null;
+  let profiles: Profiles | null = null;
   let operations: Operations | null = null;
   let launches: Launches | null = null;
   let live: Live | null = null;
@@ -221,6 +226,9 @@ export async function buildApp(opts: BuildOpts) {
     },
     drafts: new Drafts(getDb),
     presets: new Presets(getDb),
+    get profiles() {
+      return (profiles ??= new Profiles(getDb, opts.clock ?? Date.now));
+    },
     get tracker() {
       return (tracker ??= new Tracker(getDb, chainManager!));
     },
@@ -402,6 +410,7 @@ export async function buildApp(opts: BuildOpts) {
   await app.register(tokenRoutes(ctx), { prefix: "/api" });
   await app.register(presetRoutes(ctx), { prefix: "/api" });
   await app.register(trackerRoutes(ctx), { prefix: "/api" });
+  await app.register(profileRoutes(ctx), { prefix: "/api" });
 
   app.addHook("onClose", async () => {
     vault.stop();
