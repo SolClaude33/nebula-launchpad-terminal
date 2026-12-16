@@ -10,7 +10,7 @@ import { useChain } from "@/lib/chain";
 import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
 import { toast } from "@/lib/toast";
 import { useAmbient, useTokenTint } from "@/lib/token-image";
-import { TokenBlock } from "@/components/live/token-header";
+import { TokenBar } from "@/components/live/token-bar";
 import { QuickPanel } from "@/components/live/quick-panel";
 import { TradeFeed } from "@/components/live/trade-feed";
 import { ActivityTabs } from "@/components/live/activity-tabs";
@@ -118,20 +118,29 @@ export function Workspace() {
   if (!ready) return <WorkspaceSkeleton />;
 
   return (
-    <div className="app-fill relative flex min-h-[480px] gap-2 overflow-hidden p-2">
-      {/* Izquierda: avisos, la isla del gráfico y, debajo, la de «Mis wallets» */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-        {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
-        {venue === "migrating" && <MigratingNotice mint={address} />}
-        {error && (
-          <p role="status" className="flex shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn">
-            <TriangleAlert className="size-3.5" aria-hidden /> Sin datos nuevos: {error.message} Se reintenta cada segundo.
-          </p>
-        )}
-        <div ref={col} className="flex min-h-0 flex-1 flex-col">
-          <section aria-label="Gráfico" className="isle isle-lit min-h-0" style={{ height: `${split * 100}%` }}>
-            <PriceChart sells={launchView && launchView.mint === address ? launchView.sells : undefined} />
-          </section>
+    <div className="app-fill relative flex min-h-[480px] flex-col gap-2 overflow-hidden p-2">
+      {/* Arriba, a todo el ancho: avisos y la barra del token (market cap, precio, supply, ATH, Top 10, holders…) */}
+      {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
+      {venue === "migrating" && <MigratingNotice mint={address} />}
+      {error && (
+        <p role="status" className="flex shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn">
+          <TriangleAlert className="size-3.5" aria-hidden /> Sin datos nuevos: {error.message} Se reintenta cada segundo.
+        </p>
+      )}
+      <TokenBar mint={address} />
+
+      <div className="flex min-h-0 flex-1 gap-2">
+        {/* Izquierda: el gráfico con la lista de trades al lado y, debajo, «Mis wallets» · Holders · Todos los trades */}
+        <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 gap-2" style={{ height: `${split * 100}%` }}>
+            <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
+              <PriceChart sells={launchView && launchView.mint === address ? launchView.sells : undefined} />
+            </section>
+            {/* la lista de trades junto al gráfico desde 1200 px; por debajo queda la pestaña «Todos los trades» */}
+            <div className="isle hidden min-h-0 w-[300px] shrink-0 flex-col min-[75rem]:flex min-[94rem]:w-[340px] min-[112rem]:w-[380px]">
+              <TradeFeed />
+            </div>
+          </div>
           <div
             role="separator"
             aria-orientation="horizontal"
@@ -150,41 +159,29 @@ export function Workspace() {
             <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
           </section>
         </div>
-      </div>
 
-      {/* Derecha, fija: la isla del token y la de operar (rápido o ticket) con el feed */}
-      <aside aria-label="Operar" className="flex w-[300px] shrink-0 flex-col gap-2 xl:w-[320px] min-[94rem]:w-[380px] min-[112rem]:w-[420px]">
-        <TokenBlock mint={address} />
-        <div className="isle flex min-h-0 flex-1 flex-col">
-        <div className="shrink-0 border-b border-line px-2.5 py-2">
-        <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
-          {(
-            [
-              ["quick", "Rápido"],
-              ["ticket", "Ticket"],
-            ] as const
-          ).map(([id, label]) => (
-            <button key={id} role="tab" id={`side-tab-${id}`} aria-selected={side === id} aria-controls="side-panel" onClick={() => setSide(id)} className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}>
-              {label}
-            </button>
-          ))}
-        </div>
-        </div>
-        <div role="tabpanel" id="side-panel" aria-labelledby={`side-tab-${side}`} className={`relative flex min-h-0 flex-1 flex-col ${side === "ticket" ? "scroll-thin overflow-y-auto" : ""}`}>
-          {side === "quick" ? (
-            <>
-              <QuickPanel />
-              <TradeFeed />
-            </>
-          ) : (
-            <>
-              <TradeTicket />
-              <PositionCard />
-            </>
-          )}
-        </div>
-        </div>
-      </aside>
+        {/* Derecha, fija: operar (rápido o ticket) y tu posición en el token */}
+        <aside aria-label="Operar" className="isle flex w-[300px] shrink-0 flex-col xl:w-[320px] min-[94rem]:w-[360px] min-[112rem]:w-[400px]">
+          <div className="shrink-0 border-b border-line px-2.5 py-2">
+            <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
+              {(
+                [
+                  ["quick", "Rápido"],
+                  ["ticket", "Ticket"],
+                ] as const
+              ).map(([id, label]) => (
+                <button key={id} role="tab" id={`side-tab-${id}`} aria-selected={side === id} aria-controls="side-panel" onClick={() => setSide(id)} className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div role="tabpanel" id="side-panel" aria-labelledby={`side-tab-${side}`} className="scroll-thin relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {side === "quick" ? <QuickPanel /> : <TradeTicket />}
+            <PositionCard />
+          </div>
+        </aside>
+      </div>
 
       {showInstant && <InstantTrade />}
     </div>
@@ -241,14 +238,14 @@ function WorkspaceError({ status, message }: { status: number; message: string }
 
 export function WorkspaceSkeleton() {
   return (
-    <div className="app-fill flex gap-2 p-2" aria-busy="true" aria-label="Cargando workspace">
-      <div className="flex flex-1 flex-col gap-2">
-        <div className="skeleton flex-[1.6] rounded-[var(--radius-lg)]" />
-        <div className="skeleton flex-1 rounded-[var(--radius-lg)]" />
-      </div>
-      <div className="flex w-[300px] flex-col gap-2 xl:w-[320px] min-[94rem]:w-[380px] min-[112rem]:w-[420px]">
-        <div className="skeleton h-[150px] rounded-[var(--radius-lg)]" />
-        <div className="skeleton flex-1 rounded-[var(--radius-lg)]" />
+    <div className="app-fill flex flex-col gap-2 p-2" aria-busy="true" aria-label="Cargando workspace">
+      <div className="skeleton h-[62px] shrink-0 rounded-[var(--radius-lg)]" />
+      <div className="flex min-h-0 flex-1 gap-2">
+        <div className="flex flex-1 flex-col gap-2">
+          <div className="skeleton flex-[1.6] rounded-[var(--radius-lg)]" />
+          <div className="skeleton flex-1 rounded-[var(--radius-lg)]" />
+        </div>
+        <div className="skeleton w-[300px] rounded-[var(--radius-lg)] xl:w-[320px] min-[94rem]:w-[360px] min-[112rem]:w-[400px]" />
       </div>
     </div>
   );

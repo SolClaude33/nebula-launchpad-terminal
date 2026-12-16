@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import Link from "next/link";
 import { Bot, Plus } from "lucide-react";
 import { LiveNumber } from "@/components/live-number";
@@ -11,14 +12,32 @@ import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
 
 const COLORS = ["var(--warn)", "var(--accent)", "var(--accent-b)", "var(--buy)", "var(--text-faint)"];
 
+/**
+ * Tu posición en el token (columna Operar del Live): arriba Comprado · Vendido · En cartera · P&L (como los
+ * terminales de referencia); debajo el reparto de la supply propia por papel, el detalle, las acciones del token y
+ * sus automatizaciones.
+ */
 export function PositionCard() {
   const position = useLive((s) => s.position);
   const info = useLive((s) => s.info);
+  const trades = useLive((s) => s.trades);
+  const own = useMemo(() => {
+    let bought = 0;
+    let sold = 0;
+    for (const x of trades) {
+      if (!x.own) continue;
+      if (x.side === "buy") bought += Number(x.lamports);
+      else sold += Number(x.lamports);
+    }
+    return { bought, sold };
+  }, [trades]);
   if (!position || !info) return <div className="skeleton m-3.5 h-[260px]" aria-busy="true" aria-label="Cargando posición" />;
   const supply = Number(info.supply);
   const t = position.total;
-  const pnl = t.valueLamports - t.costLamports;
+  // P&L total de tus wallets en este token: realizado (ventas) + lo que vale lo que queda − su coste
+  const pnl = t.realizedLamports + t.valueLamports - t.costLamports;
   const pnlPct = t.costLamports > 0 ? (pnl / t.costLamports) * 100 : 0;
+  const traded = t.costLamports > 0 || t.realizedLamports !== 0;
   const up = pnl >= 0;
   const supplyPct = (Number(t.tokens) / supply) * 100;
   // Reparto por rol (los roles son libres: dev, holder, trading u otros)
@@ -28,26 +47,29 @@ export function PositionCard() {
   const holding = position.items.filter((i) => BigInt(i.tokens) > 0n).length;
 
   return (
-    <section aria-label="Posición agregada" className="shrink-0 p-3.5">
-      <div className="flex items-center justify-between">
-        <p className="telemetry">Posición agregada</p>
-        <span className="num text-[11.5px] text-faint">{holding} wallets</span>
-      </div>
-      <div className="mt-3 flex items-end justify-between">
-        <div>
-          <p className="text-[12px] text-muted">Valor</p>
-          <p className="text-[22px] leading-tight font-medium">
-            <LiveNumber value={lamToSol(t.valueLamports)} format={(v) => fmtSol(v, Math.abs(v) >= 100 ? 1 : 3)} />
-          </p>
+    <section aria-label="Tu posición" className="shrink-0 p-3">
+      <dl className="grid grid-cols-2 overflow-hidden rounded-[var(--radius-md)] bg-fill text-center min-[94rem]:grid-cols-4">
+        <div className="flex flex-col-reverse px-1 py-2" title="Suma de las compras de tus wallets en este token (trades indexados)">
+          <dt className="mt-0.5 text-[11px] text-faint">Comprado</dt>
+          <dd className="num text-[13px] text-buy">{fmtSol(lamToSol(own.bought), 2)}</dd>
         </div>
-        <div className="text-right">
-          <p className="text-[12px] text-muted">P&L no realizado</p>
-          <p className={`text-[15px] font-medium ${up ? "text-buy" : "text-sell"}`}>
-            <LiveNumber value={lamToSol(pnl)} format={(v) => `${v >= 0 ? "+" : "−"}${fmtSol(Math.abs(v), Math.abs(v) >= 100 ? 1 : 3)}`} />
-            {t.costLamports > 0 && <span className="num ml-1.5 text-[12px]">({fmtPct(pnlPct, 1, true)})</span>}
-          </p>
+        <div className="flex flex-col-reverse px-1 py-2" title="Suma de las ventas de tus wallets en este token (trades indexados)">
+          <dt className="mt-0.5 text-[11px] text-faint">Vendido</dt>
+          <dd className="num text-[13px] text-sell">{fmtSol(lamToSol(own.sold), 2)}</dd>
         </div>
-      </div>
+        <div className="flex flex-col-reverse px-1 py-2" title={`Lo que valen ahora los tokens de tus ${holding} wallets con saldo`}>
+          <dt className="mt-0.5 text-[11px] text-faint">En cartera</dt>
+          <dd className="num text-[13px]">
+            <LiveNumber value={lamToSol(t.valueLamports)} format={(v) => fmtSol(v, Math.abs(v) >= 100 ? 1 : 2)} />
+          </dd>
+        </div>
+        <div className="flex flex-col-reverse px-1 py-2" title="P&L de tus wallets en este token: realizado (ventas) + lo que vale lo que queda − su coste">
+          <dt className="mt-0.5 text-[11px] text-faint">P&L{traded && t.costLamports > 0 ? ` · ${fmtPct(pnlPct, 1, true)}` : ""}</dt>
+          <dd className={`num text-[13px] font-semibold ${!traded ? "text-faint" : up ? "text-buy" : "text-sell"}`}>
+            {traded ? <LiveNumber value={lamToSol(pnl)} format={(v) => `${v >= 0 ? "+" : "−"}${fmtSol(Math.abs(v), Math.abs(v) >= 100 ? 1 : 3)}`} /> : "—"}
+          </dd>
+        </div>
+      </dl>
 
       <div className="mt-4">
         <div className="flex items-center justify-between text-[12px]">

@@ -1,8 +1,8 @@
 "use client";
 
-// Feed compacto de trades de la columna derecha del Live: una línea por trade, teñida de verde (compra) o rojo
-// (venta), con filtros Todos · Míos · Dev · Externos. «Dev» son los del creador del token. La tabla completa
-// (tokens, firma) sigue en la pestaña «Todos los trades».
+// Lista de trades junto al gráfico del Live: una línea por trade, teñida de verde (compra) o rojo (venta), con
+// filtros Todos · Míos · Dev · Externos. «Dev» son los del creador del token. El reparto de compras y ventas va en la
+// barra del token; la tabla completa (tokens, firma) sigue en la pestaña «Todos los trades».
 import { useEffect, useMemo, useState } from "react";
 import { fmtMoney, lamToSol, useLive, type Trade } from "@/lib/live";
 import { shortAddr, timeAgo } from "@/lib/format";
@@ -41,45 +41,8 @@ export function TradeFeed() {
     return is[filter];
   }, [filter, creator]);
   const list = useMemo(() => trades.filter(match).slice(-120).reverse(), [trades, match]);
-  const sums = useMemo(() => {
-    let buys = 0;
-    let sells = 0;
-    let buySol = 0;
-    let sellSol = 0;
-    for (const t of trades) {
-      if (!match(t)) continue;
-      if (t.side === "buy") {
-        buys++;
-        buySol += Number(t.lamports);
-      } else {
-        sells++;
-        sellSol += Number(t.lamports);
-      }
-    }
-    return { buys, sells, buySol, sellSol };
-  }, [trades, match]);
-  const total = sums.buySol + sums.sellSol;
-
   return (
     <section aria-label="Trades en vivo" className="flex min-h-[120px] flex-1 flex-col">
-      <div className="px-3 pt-2">
-        <p className="num flex items-baseline justify-between text-[11.5px]">
-          <span className="text-buy">
-            Compras {sums.buys} / {sol(sums.buySol, 2)}
-          </span>
-          <span className="text-sell">
-            {sol(sums.sellSol, 2)} / {sums.sells} Ventas
-          </span>
-        </p>
-        <div aria-hidden className="mt-1 flex h-[3px] overflow-hidden rounded-full bg-surface-2">
-          {total > 0 && (
-            <>
-              <span className="h-full bg-buy transition-[width] duration-300" style={{ width: `${(sums.buySol / total) * 100}%` }} />
-              <span className="h-full flex-1 bg-sell" />
-            </>
-          )}
-        </div>
-      </div>
       <div className="flex items-center border-b border-line px-2 py-1">
         <div role="radiogroup" aria-label="Filtro de trades" className="flex">
           {FILTERS.map((f) => (

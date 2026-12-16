@@ -17,8 +17,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { lamToSol, useHourChange, useLive, type Trade } from "@/lib/live";
-import { LiveNumber } from "@/components/live-number";
+import { lamToSol, useLive, type Trade } from "@/lib/live";
 import { fmtSol, fmtUsd } from "@/lib/format";
 import { candleColors, chartOptions, css, markText, volumeColor } from "@/lib/chart-theme";
 
@@ -116,7 +115,6 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const fmtValue = useMemo(() => (solUsd ? (v: number) => fmtUsd(v) : (v: number) => fmtSol(v, 1)), [solUsd]);
   const data = useMemo(() => candlesOf(trades, sec, toValue), [trades, sec, toValue]);
   const ownTrades = useMemo(() => trades.filter((t) => t.own), [trades]);
-  const { mc, chg: hourChg } = useHourChange();
   // Entrada media de las wallets propias (market cap de sus compras, ponderado por SOL), mientras quede posición
   const holding = useLive((s) => !!s.position?.items.some((w) => w.tokens !== "0"));
   const entry = useMemo(() => {
@@ -388,23 +386,14 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Cabecera: el market cap en grande con su variación (lo primero que se mira), y a la derecha la vela y el marco */}
-      <div className="flex h-[54px] shrink-0 items-center gap-4 border-b border-line pr-2 pl-4">
-        <div className="min-w-0 whitespace-nowrap">
-          <p className="text-[11px] leading-none font-medium text-faint">
-            <span className="font-semibold text-muted">{symbol ? `$${symbol}` : "Token"}</span> · market cap en {solUsd ? "USD" : "SOL"}
-          </p>
-          <p className="mt-[5px] flex items-center gap-2 leading-none">
-            <span className="font-display text-[25px] leading-none">
-              <LiveNumber value={mc} format={(x) => (solUsd ? fmtUsd(lamToSol(x) * solUsd, true) : fmtSol(lamToSol(x), 2))} />
-            </span>
-            {hourChg !== null && (
-              <span className={`chip h-5 px-1.5 text-[11.5px] font-semibold ${hourChg >= 0 ? "chip-buy" : "chip-sell"}`}>
-                {hourChg >= 0 ? "+" : "−"}
-                {Math.abs(hourChg).toFixed(1).replace(".", ",")} % · 1 h
-              </span>
-            )}
-          </p>
+      {/* Barra de herramientas: marco a la izquierda; burbujas y recentrar a la derecha (el market cap va en la barra del token) */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
+        <div role="radiogroup" aria-label="Marco temporal" className="flex">
+          {FRAMES.map((f) => (
+            <button key={f.id} role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-2 py-1 text-[11.5px] normal-case">
+              {f.id}
+            </button>
+          ))}
         </div>
         <div className="ml-auto flex items-center gap-1">
           {moved && data.length > 0 && (
@@ -415,13 +404,6 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
           <button onClick={() => setBubbles((b) => !b)} aria-pressed={bubbles} className="mtab px-2 py-1 text-[11.5px]" title="Burbujas de tus operaciones (B/S) y de la dev (DB/DS)">
             <CircleDot className="size-3.5" aria-hidden /> Burbujas
           </button>
-          <div role="radiogroup" aria-label="Marco temporal" className="flex">
-            {FRAMES.map((f) => (
-              <button key={f.id} role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-2 py-1 text-[11.5px] normal-case">
-                {f.id}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
       <div className="relative min-h-0 flex-1">
