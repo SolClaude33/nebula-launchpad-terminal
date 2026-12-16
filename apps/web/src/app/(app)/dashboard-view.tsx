@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { BarChart3, CalendarDays, Landmark, Layers, LineChart, Rocket, Wallet } from "lucide-react";
+import { BarChart3, CalendarDays, LineChart } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fmtPct, fmtSol, fmtUsd, shortAddr, timeAgo } from "@/lib/format";
 import type { Point } from "@/components/dashboard/pnl-charts";
@@ -110,9 +110,6 @@ export function DashboardView() {
         <div className="skeleton h-72" />
       </div>
     );
-
-  const empty = data.counts.launches === 0 && data.totals.trades === 0;
-  if (empty) return <EmptyState d={data} />;
 
   const label = (t: number) => (data.bucket === "hour" ? new Date(t).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : new Date(t).toLocaleDateString("es-ES", { day: "2-digit", month: "short" }));
   const cum: Point[] = data.series.map((p) => ({ t: p.t, label: label(p.t), v: p.cumLamports }));
@@ -327,49 +324,6 @@ function Row({ k, v, hint, muted, strong, className = "" }: { k: string; v: stri
     <div className={`flex items-baseline justify-between gap-3 ${className}`} title={hint}>
       <dt className={`min-w-0 ${muted ? "text-faint" : "text-muted"}`}>{k}</dt>
       <dd className={`num shrink-0 whitespace-nowrap ${strong ? "text-[14px] font-semibold text-fg" : muted ? "text-faint" : "text-fg"}`}>{v}</dd>
-    </div>
-  );
-}
-
-/** REQ-DASH-005: guía hacia la primera wallet, el funder y el primer lanzamiento. */
-function EmptyState({ d }: { d: Dashboard }) {
-  const steps = [
-    { done: d.counts.funders > 0, title: "Crea un funder y deposita SOL", body: "La wallet desde la que se financia todo. Lo tienes arriba en Wallets, con su dirección y QR.", href: "/wallets?folder=funders", cta: "Ir a Funders", icon: Landmark },
-    { done: d.counts.wallets > 0, title: "Crea tus wallets", body: "Una dev para lanzar y las holder que compran en el modo Quick.", href: "/wallets", cta: "Crear wallets", icon: Wallet },
-    { done: d.counts.launches > 0, title: "Lanza tu primer token", body: d.counts.drafts ? `Tienes ${d.counts.drafts} borrador${d.counts.drafts === 1 ? "" : "es"} esperando.` : "Asistente de 6 pasos: un clic comprueba y lanza.", href: d.counts.drafts ? "/launches/drafts" : "/launch/new", cta: d.counts.drafts ? "Ver borradores" : "Lanzar token", icon: Rocket },
-  ];
-  const next = steps.findIndex((s) => !s.done);
-  return (
-    <div className="relative mx-auto max-w-[1180px] min-[106rem]:max-w-[1480px] p-6">
-      <ProfileHeader />
-      <div className="panel relative mt-6 overflow-hidden p-10">
-        <div className="relative">
-          <p className="telemetry">Dashboard</p>
-          <h1 className="font-display mt-2 text-[28px] leading-[1.1]">Tu terminal está lista.</h1>
-          <p className="mt-2 max-w-[520px] text-[13.5px] text-muted">Aquí verás el P&L de tus lanzamientos, fees incluidas, en cuanto haya movimientos. Empieza por estos tres pasos.</p>
-          <ol className="mt-7 grid grid-cols-3 gap-4">
-            {steps.map((s, i) => {
-              const Icon = s.icon;
-              return (
-                <li key={s.title} className={`rounded-[var(--radius-md)] border p-4 ${i === next ? "border-pick/40 bg-[color-mix(in_oklab,var(--pick)_7%,var(--surface-1))]" : "border-line bg-surface-2/50"}`}>
-                  <div className="flex items-center gap-2">
-                    <span className={`num grid size-6 place-items-center rounded-full text-[11px] ${s.done ? "bg-[var(--buy-soft)] text-buy" : "border border-line-strong"}`}>{s.done ? "✓" : i + 1}</span>
-                    <Icon className="size-4 text-muted" aria-hidden />
-                  </div>
-                  <p className="mt-3 text-[13.5px] font-semibold">{s.title}</p>
-                  <p className="mt-1 text-[12px] text-muted">{s.body}</p>
-                  <Link href={s.href} className={`mt-4 inline-flex h-8 items-center gap-1.5 px-3 text-[12px] font-semibold ${i === next ? "cta" : "btn"}`}>
-                    {s.cta}
-                  </Link>
-                </li>
-              );
-            })}
-          </ol>
-          <p className="mt-6 flex items-center gap-2 text-[12px] text-faint">
-            <Layers className="size-3.5" aria-hidden /> ¿Ya tienes un token de Pump.fun? Ábrelo en Live para operarlo desde tus wallets.
-          </p>
-        </div>
-      </div>
     </div>
   );
 }

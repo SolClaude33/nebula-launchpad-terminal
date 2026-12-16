@@ -24,7 +24,18 @@ test("E2E-01 · primer arranque: login con la contraseña temporal, cambio oblig
   await page.locator("#pw2").fill(PW);
   await page.getByRole("button", { name: "Guardar y entrar" }).click();
   await page.waitForURL((u) => u.pathname === "/", { timeout: 60_000 });
-  await expect(page.getByText("Tu terminal está lista.")).toBeVisible();
+  // REQ-DASH-005: antes de crear la primera wallet ya se ve el Dashboard completo.
+  await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "P&L", exact: true })).toContainText("0,00 SOL");
+  const chart = page.getByRole("img", { name: /Rendimiento acumulado/ });
+  await expect(chart).toBeVisible();
+  await expect(chart).not.toContainText("0,000000001");
+  await page.getByRole("radio", { name: "Por día" }).click();
+  await expect(page.getByRole("img", { name: /P&L por intervalo/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Desglose del período" })).toBeVisible();
+  await expect(page.getByText("Aún no hay lanzamientos.")).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Vista del calendario" })).toBeVisible();
+  await expect(page.getByText("Crea un funder y deposita SOL")).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Cuenta: operador/ })).toBeVisible();
 
   const a = await api(); // entra con la contraseña nueva

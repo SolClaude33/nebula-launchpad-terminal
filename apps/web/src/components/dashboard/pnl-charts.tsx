@@ -45,6 +45,8 @@ function useScale(points: Point[], includeZero = true) {
       lo = 0;
       hi = 1;
     }
+    // Sin movimientos, mostrar solo el cero evita rotular el eje con ±0,000000001 SOL.
+    const flatZero = lo === 0 && hi === 0;
     if (lo === hi) {
       lo -= 1;
       hi += 1;
@@ -53,7 +55,7 @@ function useScale(points: Point[], includeZero = true) {
     lo -= lo < 0 ? pad : 0;
     hi += pad;
     const y = (v: number) => PAD.t + (1 - (v - lo) / (hi - lo)) * (H - PAD.t - PAD.b);
-    return { lo, hi, y, ticks: ticks(lo, hi) };
+    return { lo, hi, y, flatZero, ticks: flatZero ? [0] : ticks(lo, hi) };
   }, [points, includeZero]);
 }
 
@@ -113,7 +115,7 @@ export function CumulativeChart({ points: raw, fmt, fmtAxis }: { points: Point[]
   const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${s.y(p.v).toFixed(1)}`).join("");
   const area = n ? `${path}L${x(n - 1).toFixed(1)},${s.y(0).toFixed(1)}L${x(0).toFixed(1)},${s.y(0).toFixed(1)}Z` : "";
   const last = points[n - 1]?.v ?? 0;
-  const tone = last >= 0 ? "var(--buy)" : "var(--sell)";
+  const tone = s.flatZero ? "var(--text-faint)" : last >= 0 ? "var(--buy)" : "var(--sell)";
   const gid = useId();
   const onMove = (e: React.PointerEvent<SVGRectElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
