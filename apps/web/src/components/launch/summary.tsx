@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import { Activity, AlertCircle, CalendarClock, Check, CheckCircle2, CircleDashed, CloudOff, Info, Loader2, PauseCircle, Rocket, Table2, XCircle } from "lucide-react";
 import { Address } from "@/components/address";
 import { api } from "@/lib/api";
-import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, useDraft, HOLDER_BUFFER, DEV_BUFFER, sellList } from "@/lib/draft";
+import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, useDraft, shareCost, HOLDER_BUFFER, DEV_BUFFER, sellList } from "@/lib/draft";
 import { useLaunchRun, type LaunchView } from "@/lib/launch-run";
 import { fmtLamports, useChain, useBundleTip, useJitoTip } from "@/lib/chain";
 import { useLaunchData } from "./use-launch-data";
@@ -81,8 +81,9 @@ export function useLaunchCosts() {
   const n = bAmounts.length + sAmounts.length;
   const tips = jitoTip > 0n ? (bAmounts.length ? bundleTip : jitoTip) + jitoTip * BigInt(sAmounts.length) : 0n;
   // firmas (5.000 por firma) + cuentas de token de cada comprador + rent de creación estimado + propinas
-  const extra = 5_000n * BigInt(2 + n) + (HOLDER_BUFFER - 500_000n) * BigInt(n) + (DEV_BUFFER - 10_000_000n) + tips;
-  return { devBuy, buys, extra, tips, total: devBuy + buys + extra, bundleCount: bAmounts.length, snipeCount: sAmounts.length, amounts: [...bAmounts, ...sAmounts] };
+  const sharing = shareCost(d);
+  const extra = sharing.total + 5_000n * BigInt(2 + n) + (HOLDER_BUFFER - 500_000n) * BigInt(n) + (DEV_BUFFER - 10_000_000n) + tips;
+  return { devBuy, buys, extra, tips, sharing, total: devBuy + buys + extra, bundleCount: bAmounts.length, snipeCount: sAmounts.length, amounts: [...bAmounts, ...sAmounts] };
 }
 
 /**
@@ -100,7 +101,7 @@ export function LaunchCostBreakdown() {
   }, []);
   // cada venta programada es una transacción más, con su priority fee y su propina
   const sellCount = sellList(d).length;
-  const txs = 1 + c.bundleCount + c.snipeCount + sellCount;
+  const txs = 1 + c.sharing.txs + c.bundleCount + c.snipeCount + sellCount;
   const prio = prioSol === null ? null : BigInt(Math.round(prioSol * 1e9)) * BigInt(txs);
   const sumOf = (l: bigint[]) => l.reduce((a, x) => a + x, 0n);
   const bundleBuys = sumOf(c.amounts.slice(0, c.bundleCount));
@@ -116,7 +117,8 @@ export function LaunchCostBreakdown() {
     ...(jitoTip > 0n && c.bundleCount === 0 ? [{ k: "Propina de la creación", v: jitoTip, t: "La creación sale con la propina general si cabe en la transacción.", tone: TIP }] : []),
     ...(jitoTip > 0n && sellCount > 0 ? [{ k: `Propinas de las ventas (${sellCount} × ${fmtLamports(jitoTip, 6)})`, v: jitoTip * BigInt(sellCount), t: "Cada venta programada lleva la propina general de Jito, solo si esa venta entra.", tone: TIP }] : []),
     { k: `Priority fee (${txs} tx)`, v: prio, t: sellCount ? "La de Ajustes, por cada transacción (creación, compras y ventas programadas)." : "La de Ajustes, por cada transacción.", tone: "var(--text)" },
-    { k: "Firmas y rent (estimado)", v: c.extra - c.tips, t: "5.000 lamports por firma, cuentas de token de cada comprador y rent de la creación (mint y curva). El rent de las cuentas de token se recupera al cerrarlas.", tone: "var(--c-gray)" },
+    ...(c.sharing.txs ? [{ k: "Reparto · firmas y rent", v: c.sharing.total, t: "Estimación para la configuración y todas las cuentas de GitHub. Si ya existen, pagarás menos.", tone: "var(--c-gray)" }] : []),
+    { k: "Firmas y rent (estimado)", v: c.extra - c.tips - c.sharing.total, t: "5.000 lamports por firma, cuentas de token de cada comprador y rent de la creación (mint y curva). El rent de las cuentas de token se recupera al cerrarlas.", tone: "var(--c-gray)" },
   ];
   const total = rows.reduce((a, r) => a + (r.v ?? 0n), 0n);
   const share = (v: bigint | null) => (v && total > 0n ? (Number(v) / Number(total)) * 100 : 0);

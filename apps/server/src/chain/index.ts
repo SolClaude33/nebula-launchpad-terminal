@@ -18,7 +18,7 @@ import { kvGet, kvSet } from "../db";
 import type { AddressLookupTableAccount } from "@solana/web3.js";
 import type { JitoConfig } from "./jito";
 
-export type Chain = ChainEnv & { status: () => RpcStatus; stop: () => void; reconcile: () => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
+export type Chain = ChainEnv & { status: () => RpcStatus; stop: () => void; reconcile: (key?: string) => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
 
 export class ChainConfigError extends Error {}
 
@@ -393,6 +393,6 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
     reader: rpcReader(pool, opts.profile),
     status: () => pool.status(),
     stop: () => pool.stop(),
-    reconcile: () => sender.reconcile(),
+    reconcile: (key) => sender.reconcile(key),
   };
 }

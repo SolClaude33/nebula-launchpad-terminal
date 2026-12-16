@@ -18,6 +18,8 @@ import { MAX_BUNDLE_BUYS, bundleTransport } from "./chain/jito";
 import type { PreparedTx, Presigned, SendResult } from "./chain/types";
 import { claimId } from "./client-ids";
 import { assertActive, generation, isActive } from "./active";
+import { isValidAddress } from "./chain/transfers";
+import { type FeeShares, toFeeShares } from "./fee-share";
 
 const url = z.string().trim().max(200).refine((v) => v === "" || /^https?:\/\/\S+$/.test(v), "URL completa, con https://");
 /** Una venta por tiempo va como pronto 1 s después de la compra de su wallet y como tarde 5 min tras la creación. */
@@ -36,6 +38,9 @@ export const SimEvent = z.discriminatedUnion("kind", [
     .refine((e) => (e.at === undefined) !== (e.mcLamports === undefined), "Una venta va por tiempo (at) o por market cap (mcLamports), no las dos."),
 ]);
 export type SimEvent = z.infer<typeof SimEvent>;
+
+/** Destinatarios del reparto de comisiones de Pump.fun (fee sharing). */
+export const MAX_FEE_SHARES = 10;
 
 export const LaunchConfig = z.object({
   draftId: z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/),
@@ -60,7 +65,23 @@ export const LaunchConfig = z.object({
   bundle: z.array(z.object({ walletId: z.string().min(1), lamports: z.string().regex(/^\d+$/) })).max(MAX_BUNDLE_BUYS).default([]),
   slippagePct: z.number().min(0.1).max(50),
   mayhem: z.boolean().default(false),
-  feeMode: z.enum(["creator", "holders"]),
+  /**
+   * Destino de las comisiones de creador: la dev, los holders (Holder Rewards) o un reparto fijo entre hasta 10
+   * destinatarios (`feeShares`, fee sharing de Pump.fun). El reparto se fija tras el lanzamiento y queda para siempre.
+   */
+  feeMode: z.enum(["creator", "holders", "shared"]),
+  /** Solo con `feeMode: "shared"`. GitHub va por el id numérico de la cuenta; `login` es solo para mostrarlo. */
+  feeShares: z
+    .array(
+      z.object({
+        kind: z.enum(["wallet", "github"]),
+        value: z.string().trim().min(1).max(64),
+        login: z.string().max(39).optional(),
+        bps: z.number().int().min(1).max(10_000),
+      }),
+    )
+    .max(MAX_FEE_SHARES)
+    .default([]),
   /**
    * REQ-LAUNCH-014 · Launch Guard («Complete Early» del Sniper Guard, sin Nuke): si las compras externas
    * acumuladas desde la creación superan el umbral dentro de la ventana, las compras planificadas que
@@ -97,7 +118,7 @@ export const LaunchConfig = z.object({
     .max(45)
     .default([]),
 }).superRefine((c, ctx) => {
-  const msg = launchRoleError(c) ?? launchSellError(c);
+  const msg = launchRoleError(c) ?? launchSellError(c) ?? feeShareError(c);
   if (msg) ctx.addIssue({ code: "custom", message: msg });
 });
 export type LaunchConfig = z.infer<typeof LaunchConfig>;
@@ -121,6 +142,23 @@ export function launchSellError(c: { mode: LaunchConfig["mode"]; devWalletId: st
     if (at === undefined) return c.mode === "manual" ? "En Manual solo compra la wallet dev: es la única que puede llevar una venta programada." : "Una venta programada es de una wallet que no es la dev ni está en el bundle ni en el snipe.";
     if (x.afterMs !== undefined && x.afterMs < at + MIN_SELL_AFTER_MS) return `Una venta por tiempo tiene que ir al menos ${MIN_SELL_AFTER_MS.toLocaleString("es-ES")} ms después de la compra de su wallet.`;
   }
+  return null;
+}
+
+/** Reparto de comisiones: de 1 a 10 destinatarios válidos, sin repetir, que suman exactamente el 100 %. */
+export function feeShareError(c: { feeMode: string; feeShares?: { kind: string; value: string; bps: number }[] }): string | null {
+  if (c.feeMode !== "shared") return null;
+  const xs = c.feeShares ?? [];
+  if (xs.length < 1) return "El reparto de comisiones necesita al menos un destinatario.";
+  if (xs.length > MAX_FEE_SHARES) return `Pump.fun admite como mucho ${MAX_FEE_SHARES} destinatarios en el reparto.`;
+  for (const x of xs) {
+    if (x.kind === "wallet" && !isValidAddress(x.value)) return `«${x.value}» no es una dirección válida de Solana.`;
+    if (x.kind === "github" && (!/^[1-9]\d{0,15}$/.test(x.value) || !Number.isSafeInteger(Number(x.value)))) return "Un destinatario de GitHub tiene que estar comprobado (id numérico de la cuenta).";
+  }
+  const keys = xs.map((x) => `${x.kind}:${x.value}`);
+  if (new Set(keys).size !== keys.length) return "Hay un destinatario repetido en el reparto.";
+  const total = xs.reduce((a, x) => a + x.bps, 0);
+  if (total !== 10_000) return `El reparto tiene que sumar el 100 % (ahora suma ${(total / 100).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %).`;
   return null;
 }
 
@@ -171,7 +209,7 @@ const PRESIGN_WAIT_MS = 1_500;
  */
 const fp = (c: LaunchConfig, mint: string, tipLamports: bigint, bundleTip = 0n) =>
   createHash("sha256")
-    .update(JSON.stringify({ ...c, draftId: undefined }) + mint + (tipLamports > 0n ? `|jito:${tipLamports}` : "") + ((c.bundle?.length ?? 0) > 0 && bundleTip > 0n ? `|bundle:${bundleTip}` : ""))
+    .update(JSON.stringify({ ...c, draftId: undefined, feeShares: c.feeMode === "shared" ? c.feeShares : undefined }) + mint + (tipLamports > 0n ? `|jito:${tipLamports}` : "") + ((c.bundle?.length ?? 0) > 0 && bundleTip > 0n ? `|bundle:${bundleTip}` : ""))
     .digest("hex");
 
 type FireSnap = { id: string; state: "WAITING" | "PAUSED"; at: number | null; fp: string | null; gen: number };
@@ -204,6 +242,12 @@ export class Launches {
   private prewatch: ((mint: string) => void) | null = null;
   /** Avisa al Live de que la creación o una compra propia acaban de confirmarse (estado y trades al momento). */
   private kick: ((mint: string) => void) | null = null;
+  /** Reparto de comisiones: se fija al terminar el lanzamiento (`fee-share.ts`). */
+  private feeShares?: FeeShares;
+  attachFeeShares(service: FeeShares) {
+    this.feeShares = service;
+  }
+
   attachPrewatch(fn: (mint: string) => void, kick?: (mint: string) => void) {
     this.prewatch = fn;
     this.kick = kick ?? null;
@@ -631,7 +675,9 @@ export class Launches {
     const scheduled = r.scheduled_at !== null && (r.schedule_state === "WAITING" || r.schedule_state === "PAUSED" || r.schedule_state === "FAILED") && r.status === "PREPARED";
     const bundleResult = JSON.parse(kvGet(this.db(), `launch-bundle:${id}`) ?? "null") as { transport: "simulated" | "block-engine"; bundleId: string | null; status: string; message?: string } | null;
     const sells = this.sellsOf(id, r.user_id);
-    return { id: r.id, status: r.status, pausedFrom: r.paused_from, mint: r.mint, createSignature: r.create_sig, error: r.error, name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, mode: cfg.mode, preflight: cfg.preflight ?? null, buys, sells, landedAt: created?.updated_at ?? null, bundleResult, updatedAt: r.updated_at, schedule: scheduled ? { at: r.scheduled_at!, state: r.schedule_state!, error: r.schedule_error, cancellableUntil: r.scheduled_at! - SCHEDULE_CANCEL_CUTOFF_MS } : null };
+    // reparto de comisiones: los destinatarios y su estado (`fee-share.ts`)
+    const feeShare = cfg.feeMode === "shared" ? { shares: cfg.feeShares ?? [], state: this.feeShares?.state(id) ?? null } : null;
+    return { id: r.id, status: r.status, feeMode: cfg.feeMode, feeShare, pausedFrom: r.paused_from, mint: r.mint, createSignature: r.create_sig, error: r.error, name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, mode: cfg.mode, preflight: cfg.preflight ?? null, buys, sells, landedAt: created?.updated_at ?? null, bundleResult, updatedAt: r.updated_at, schedule: scheduled ? { at: r.scheduled_at!, state: r.schedule_state!, error: r.schedule_error, cancellableUntil: r.scheduled_at! - SCHEDULE_CANCEL_CUTOFF_MS } : null };
   }
 
   /** Lanzamientos ya creados en cadena (para abrir su Live Workspace). */
@@ -797,6 +843,14 @@ export class Launches {
     // Ya lanzado o en curso: el dry-run no vuelve a preparar nada
     if (existing && !["PREPARED", "FAILED"].includes(existing.status)) return this.view(userId, cfg.draftId);
     const chain = this.chain.get();
+    if (cfg.feeMode === "shared") {
+      const recipients = toFeeShares(cfg.feeShares).map((s) => chain.adapter.feeRecipientAddress(s.recipient));
+      if (new Set(recipients).size !== recipients.length) throw Object.assign(new Error("Dos destinatarios tienen la misma dirección de cobro."), { statusCode: 400 });
+      for (const x of cfg.feeShares) {
+        if (x.kind === "github" && x.login && (await this.feeShares!.github(x.login)).id !== x.value)
+          throw Object.assign(new Error("El id de GitHub ha cambiado. Comprueba otra vez el destinatario."), { statusCode: 409 });
+      }
+    }
     const dev = this.wallet(userId, cfg.devWalletId);
     const bundle = (cfg.bundle ?? []).map((h) => ({ ...h, w: this.wallet(userId, h.walletId) }));
     const holders = buysAfterCreate(cfg.mode) ? cfg.holders.map((h) => ({ ...h, w: this.wallet(userId, h.walletId) })) : [];
@@ -880,9 +934,21 @@ export class Launches {
       }
     }
     // La venta programada de la dev es otra transacción suya: tras la creación tiene que quedarle su fee (y propina)
-    if ((cfg.sells ?? []).some((x) => x.walletId === cfg.devWalletId) && sim.status === "simulated" && sim.postLamports !== undefined && sim.postLamports > 0n) {
+    const devSells = (cfg.sells ?? []).some((x) => x.walletId === cfg.devWalletId);
+    if (devSells && sim.status === "simulated" && sim.postLamports !== undefined && sim.postLamports > 0n) {
       const need = txFee(1, 400_000, this.priority(userId)) + this.chain.tipFor("sell", userId);
       checks.push(sim.postLamports >= need ? { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: true } : { label: `Dev · ${dev.label} · venta programada`, kind: "checked", ok: false, reason: `Saldo insuficiente: tras crear el token le quedarían ${(Number(sim.postLamports) / 1e9).toFixed(6)} SOL y la venta programada necesita ${(Number(need) / 1e9).toFixed(6)} (fee${this.chain.tipFor("sell", userId) > 0n ? " + propina Jito" : ""}).` });
+    }
+    // Reparto de comisiones: lo fija la dev al terminar las compras, pagando el rent de la configuración y de las
+    // cuentas de GitHub nuevas más sus fees (tras la venta programada de la dev, si la hay)
+    if (cfg.feeMode === "shared") {
+      const cost = await chain.adapter.feeShareCost({ shares: toFeeShares(cfg.feeShares) });
+      const need = cost.rentLamports + txFee(1, 200_000, this.priority(userId)) * BigInt(cost.txs) + (devSells ? txFee(1, 400_000, this.priority(userId)) + this.chain.tipFor("sell", userId) : 0n);
+      const label = `Reparto de comisiones (${cfg.feeShares.length} destinatario${cfg.feeShares.length === 1 ? "" : "s"})`;
+      const sol = (v: bigint) => (Number(v) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 6 });
+      const note = `Lo fija la wallet dev al terminar las compras: ${cost.txs} transacciones y ~${sol(cost.rentLamports)} SOL de rent (configuración${cost.txs > 2 ? " y cuentas de GitHub nuevas" : ""}). Hasta entonces las comisiones son de la dev. Queda fijo para siempre.`;
+      if (sim.status !== "simulated" || sim.postLamports === undefined) checks.push({ label, kind: "checked", ok: true, note });
+      else checks.push(sim.postLamports >= need ? { label, kind: "checked", ok: true, note } : { label, kind: "checked", ok: false, reason: `Saldo insuficiente en la dev: tras crear el token le quedarían ${sol(sim.postLamports)} SOL y el reparto necesita ${sol(need)}${devSells ? " (con su venta programada)" : ""}.` });
     }
     if (cfg.sells?.length) {
       const times = cfg.sells.flatMap((x) => (x.afterMs !== undefined ? [x.afterMs] : []));
@@ -1476,6 +1542,15 @@ export class Launches {
       await this.marks.get(id);
       const v = this.show(id);
       if (v.status === "DONE") logActivity(this.db(), owner, "launch.done", `Lanzado $${cfg.symbol} · mint ${r.mint}${v.buys.length ? ` · ${v.buys.filter((b) => b.status === "OK").length}/${v.buys.length} compras` : ""}`);
+      // Con el lanzamiento DONE ya no queda ninguna compra del plan preparada ni en vuelo: ahora se puede fijar el
+      // reparto (cambia el creador de la curva; una compra armada antes con la dev como creadora fallaría)
+      if (v.status === "DONE" && cfg.feeMode === "shared") {
+        try {
+          if (isActive(this.db(), owner, gen)) this.feeShares?.apply(owner, id);
+        } catch (e) {
+          this.log(`Reparto de comisiones de ${id}: ${(e as Error).message}`);
+        }
+      }
     } catch (e) {
       const cur = this.row(id);
       if (e instanceof VaultError && e.code === "LOCKED" && cur) this.pause(id, cur.status === "PAUSED" ? "CREATING" : cur.status);

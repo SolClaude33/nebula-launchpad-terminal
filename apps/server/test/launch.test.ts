@@ -74,6 +74,33 @@ describe.each(backends)("Lanzamiento real · %s", (backend) => {
     expect(LaunchConfig.safeParse(cfg({ feeMode: "otro" })).success).toBe(false);
   });
 
+  it("Reparto permanente de comisiones entre 4 wallets y 6 cuentas de GitHub en dos tandas", async () => {
+    const more = (await call("POST", "/api/wallets", { count: 4, labelPrefix: "Reparto" })).json;
+    const recipients = more.wallets.filter((w: { id: string }) => more.created.includes(w.id)) as { id: string; address: string }[];
+    expect(recipients).toHaveLength(4);
+    // IDs sintéticos distintos en cada ejecución para crear las dos tandas de cuentas en el fork local.
+    const base = Date.now();
+    const socials = Array.from({ length: 6 }, (_, i) => ({ kind: "github", value: String(base + i), bps: 1000 }));
+    await call("POST", "/api/dev/airdrop", { walletIds: more.created, sol: 1 });
+    const c = cfg({
+      devBuyLamports: "50000000", mode: "manual", holders: [], feeMode: "shared",
+      feeShares: [...recipients.map((w) => ({ kind: "wallet", value: w.address, bps: 1000 })), ...socials],
+    });
+    const result = await call("POST", "/api/launches/launch", c);
+    expect(result.json.preflight?.ok, JSON.stringify(result.json)).toBe(true);
+    expect((await until(c.draftId)).status).toBe("DONE");
+    const state = await ctx.feeShares.waitIdle(c.draftId, 90_000);
+    expect(state, JSON.stringify(state)).toMatchObject({ status: "OK", attempt: 1 });
+    expect((await call("POST", "/api/fee-shares/" + c.draftId + "/apply", {})).json).toMatchObject({ status: "OK", attempt: 1 });
+    const id = randomUUID();
+    const buy = await call("POST", "/api/trade", { id, mint: result.json.mint, side: "buy", walletIds: [recipients[0].id], lamportsEach: "500000000", slippagePct: 15 });
+    expect(buy.status, JSON.stringify(buy.json)).toBe(200);
+    const order = await ctx.trading.waitIdle(id, 60000);
+    expect(order.status, JSON.stringify(order.items)).toBe("COMPLETED");
+    const distribution = await call("POST", "/api/fee-shares/" + c.draftId + "/distribute", {});
+    expect(distribution.json, JSON.stringify(distribution.json)).toMatchObject({ status: "confirmed" });
+  }, 160_000);
+
   afterAll(async () => {
     await app?.close();
   });

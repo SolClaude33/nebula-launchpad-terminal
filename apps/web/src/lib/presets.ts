@@ -15,7 +15,7 @@ export const savePreset = (kind: PresetKind, name: string, data: Record<string, 
 export const deletePreset = (id: string) => api(`/presets/${id}`, { method: "DELETE" });
 
 /** Campos del borrador que forman un preset de lanzamiento (configuración, no identidad del token). */
-const LAUNCH_KEYS = ["mode", "feeMode", "devWalletId", "devBuy", "launchMode", "amountMode", "fixedAmount", "rangeMin", "rangeMax", "slippage", "plan", "bundle", "delaysMs", "amounts", "sells", "devSell", "guardEnabled", "guardSol", "guardSec", "guardWhitelist"] as const;
+const LAUNCH_KEYS = ["mode", "feeMode", "feeShares", "devWalletId", "devBuy", "launchMode", "amountMode", "fixedAmount", "rangeMin", "rangeMax", "slippage", "plan", "bundle", "delaysMs", "amounts", "sells", "devSell", "guardEnabled", "guardSol", "guardSec", "guardWhitelist"] as const;
 
 export const launchPresetFrom = (d: Draft) => Object.fromEntries(LAUNCH_KEYS.map((k) => [k, d[k]])) as Record<string, unknown>;
 
@@ -32,6 +32,7 @@ export const REVIEW_LABEL: Record<ReviewItem, { label: string; step: 3 }> = {
 export function applyLaunchPreset(d: Draft, data: Record<string, unknown>, activeWalletIds: Set<string>) {
   const patch: Partial<Draft> = {};
   for (const k of LAUNCH_KEYS) if (k in data) (patch as Record<string, unknown>)[k] = data[k];
+  if (!Array.isArray(patch.feeShares)) patch.feeShares = [];
   const dev = typeof patch.devWalletId === "string" && activeWalletIds.has(patch.devWalletId) ? patch.devWalletId : "";
   const bundle = (Array.isArray(patch.bundle) ? (patch.bundle as string[]) : d.bundle ?? []).filter((id) => activeWalletIds.has(id) && id !== dev);
   const plan = (Array.isArray(patch.plan) ? (patch.plan as string[]) : d.plan).filter((id) => activeWalletIds.has(id) && id !== dev && !bundle.includes(id));

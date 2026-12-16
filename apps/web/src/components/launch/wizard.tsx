@@ -7,6 +7,7 @@
 // token, el coste y el contador de pendientes), con un pie fijo para la navegación.
 // «Lanzar» es un solo clic: el servidor comprueba y lanza en la misma llamada (sin dry-run aparte).
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, Rocket, RotateCcw, Save, Send, Settings2, SlidersHorizontal, Wallet, X } from "lucide-react";
 import { useDraft } from "@/lib/draft";
@@ -18,9 +19,12 @@ import { useLaunchData } from "./use-launch-data";
 import { StepToken, useClone } from "./step-token";
 import { StepMode } from "./step-mode";
 import { StepWallets } from "./step-wallets";
-import { StepParams } from "./step-params";
-import { StepReview } from "./step-review";
 import { LaunchHeader, usePendings, type StepMeta } from "./launch-header";
+
+// La línea de tiempo y el gráfico simulado solo se necesitan en los dos últimos pasos.
+const loading = () => <p role="status" className="p-4 text-sm text-muted">Cargando el plan…</p>;
+const StepParams = dynamic(() => import("./step-params").then((m) => m.StepParams), { loading });
+const StepReview = dynamic(() => import("./step-review").then((m) => m.StepReview), { loading });
 
 /** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono). */
 const STEP_META: StepMeta[] = [

@@ -28,7 +28,7 @@ function useNow(ms = 1000) {
 
 export function TradeFeed() {
   const trades = useLive((s) => s.trades);
-  const creator = useLive((s) => s.info?.creator ?? "");
+  const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator ?? "");
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
   const feed = useLive((s) => s.feed);
   const [filter, setFilter] = useState<Filter>("all");

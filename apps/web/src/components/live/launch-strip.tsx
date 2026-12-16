@@ -30,7 +30,7 @@ export function useLaunchWatch(id: string | null) {
         // Hasta que la creación se confirma, cada 200 ms (lectura local de ~1 ms): el Live abre en cuanto existe el token.
         // Con ventas programadas por salir se sigue mirando aunque el lanzamiento ya haya terminado.
         if (ACTIVE.includes(v.status)) t = setTimeout(loop, v.createSignature ? 700 : 200);
-        else if (sellsLive(v)) t = setTimeout(loop, 700);
+        else if (sellsLive(v) || v.feeShare?.state?.status === "RUNNING") t = setTimeout(loop, 700);
       } catch {
         // recién pulsado «Lanzar» el lanzamiento aún no existe en el servidor (se está comprobando): se insiste rápido
         const p = useLaunchRun.getState().pending;
@@ -180,6 +180,7 @@ export function LaunchStrip({ view, refresh, onClose }: { view: LaunchView; refr
         <span className="shrink-0 font-medium">
           ${view.symbol} · {STATUS[view.status] ?? view.status}
         </span>
+        {view.feeShare && <Link href="/rewards" className="shrink-0 text-accent-b underline" title={view.feeShare.state?.error}>{view.feeShare.state?.status === "OK" ? "Reparto fijado" : view.feeShare.state?.status === "FAILED" ? "Reintentar reparto" : view.feeShare.state?.status === "RUNNING" ? "Fijando reparto…" : "Reparto pendiente"}</Link>}
         {view.mode !== "manual" && <span className="num shrink-0 text-muted">compras {ok}/{view.buys.length}</span>}
         <ul className="scroll-thin flex min-w-0 flex-1 gap-1.5 overflow-x-auto" aria-label="Compras">
           {view.buys.map((b) => {

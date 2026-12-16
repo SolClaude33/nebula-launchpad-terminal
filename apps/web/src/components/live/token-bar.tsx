@@ -48,7 +48,7 @@ export function TokenBar({ mint }: { mint: string }) {
   const symbol = token?.symbol ?? info.metadata?.symbol ?? "";
   const links = token?.links;
   const venue = VENUE[info.venue];
-  const tags = [info.mayhem ? "Mayhem" : "Classic", token?.feeMode ? (token.feeMode === "holders" ? "Holder rewards" : "Creator fees") : null, token?.own ? BRAND : null].filter(Boolean);
+  const tags = [info.mayhem ? "Mayhem" : "Classic", token?.feeMode ? (token.feeMode === "shared" ? "Reparto" : token.feeMode === "holders" ? "Holder rewards" : "Creator fees") : null, token?.own ? BRAND : null].filter(Boolean);
   const supply = Number(info.supply) / 10 ** info.decimals;
   const ath = useMemo(() => trades.reduce((a, t) => Math.max(a, Number(t.mc)), 0), [trades]);
   // Top 10: los mayores holders sin la curva ni el pool (cuentas del sistema), sobre la supply

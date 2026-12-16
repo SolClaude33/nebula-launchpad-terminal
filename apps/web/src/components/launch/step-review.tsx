@@ -1,5 +1,7 @@
 "use client";
 
+import { ShareList } from "./fee-shares";
+
 // Paso 6 · Revisar y lanzar: el token tal cual se verá (imagen incluida) con su estimación, el plan, la línea de
 // tiempo de solo lectura, el panel de un solo botón (sin dry-run aparte) y lo que cuesta. Cabe sin scroll de página
 // desde 1920 × 1080; a 1280 × 720 el panel con la lista y «Lanzar» queda arriba a la derecha, sin desplazarse.
@@ -99,7 +101,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
               <span className="chip h-6 text-[11px]">{d.mode === "classic" ? "Classic" : "Mayhem"}</span>
-              <span className="chip h-6 text-[11px]">{d.feeMode === "creator" ? "Creator Fees" : "Holder Rewards"}</span>
+              <span className="chip h-6 text-[11px]">{d.feeMode === "shared" ? "Reparto permanente" : d.feeMode === "creator" ? "Creator Fees" : "Holder Rewards"}</span>
               <span className={`chip h-6 text-[11px] ${d.upload.status === "done" ? "border-buy/30 text-buy" : "border-warn/35 text-warn"}`}>{d.upload.status === "done" ? "Imagen subida" : "Imagen pendiente"}</span>
               {links.map(([label, url]) => (
                 <a key={label} href={url} target="_blank" rel="noreferrer noopener" className="chip h-6 gap-1 text-[11px] hover:text-fg" title={url}>
@@ -108,6 +110,7 @@ export function StepReview({ goto }: { goto: (step: number, field?: string) => v
               ))}
               {links.length === 0 && <span className="text-[11.5px] text-faint">Sin enlaces</span>}
             </div>
+            {d.feeMode === "shared" && <ShareList shares={d.feeShares} />}
             {/* lo que resulta para el token: abajo, en el alto que deja libre el plan de al lado */}
             <div className="mt-auto pt-3">
               <LaunchEstimates />

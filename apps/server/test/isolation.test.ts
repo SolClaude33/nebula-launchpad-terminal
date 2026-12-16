@@ -177,6 +177,30 @@ matrix("Lanzamientos", launchPlans, x => [
   ["POST", "/launches/:id/archive", "archivar", x => ({ param: x.id, body: { archived: true } })],
 ]);
 
+matrix("Reparto de comisiones", async ({ a, ctx }) => {
+  const x = await portfolio(a, "A");
+  const cfg = { ...await config(a, x, "Reparto"), feeMode: "shared", feeShares: [{ kind: "wallet", value: x.holder.address, bps: 10000 }] };
+  const { launchId, mint } = await launch(a, cfg);
+  expect(await ctx.feeShares.waitIdle(launchId)).toMatchObject({ status: "OK" });
+  ctx.chain.get().ledger!.curves.get(mint)!.creatorVault = 100000n;
+  return { launchId };
+}, x => ["/launches/" + x.launchId, "/fee-shares"], [
+  ["POST", "/fee-shares/:id/apply", "fijar un reparto de A", x => ({ param: x.launchId })],
+  ["POST", "/fee-shares/:id/distribute", "distribuir un reparto de A", x => ({ param: x.launchId })],
+]);
+
+covered.add("GET /api/fee-shares/github/:login");
+it("GitHub · la caché compartida devuelve solo el perfil público del destinatario", async () => {
+  const { a, b, ctx } = await accounts();
+  const fetchUser = vi.fn(async () => Response.json({ type: "User", id: 583231, login: "octocat", name: "Octocat", email: "private@example.com" }));
+  ctx.feeShares.fetchImpl = fetchUser;
+  const path = "/fee-shares/github/octocat";
+  const profile = { id: "583231", login: "octocat", name: "Octocat" };
+  expect(await get(a, path)).toEqual(profile);
+  expect(await get(b, path)).toEqual(profile);
+  expect(fetchUser).toHaveBeenCalledTimes(1);
+});
+
 matrix("Lanzamiento terminado y ventas", async ({ a, b }) => {
   const x = await portfolio(a, "A");
   const cfg = { ...await config(a, x, "Venta"), sells: [{ walletId: x.holder.id, pct: 50, afterMs: 240000 }] };

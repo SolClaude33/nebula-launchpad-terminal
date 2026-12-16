@@ -36,6 +36,8 @@ import { Presets } from "./presets";
 import { Tracker } from "./tracker";
 import { Profiles } from "./profile";
 import { profileRoutes } from "./routes/profile";
+import { FeeShares } from "./fee-share";
+import { feeShareRoutes } from "./routes/fee-shares";
 import { TokenOps } from "./token-ops";
 import { tokenRoutes } from "./routes/tokens";
 import { presetRoutes } from "./routes/presets";
@@ -79,6 +81,8 @@ export type Ctx = {
   tracker: Tracker;
   /** Perfil de cada cuenta (nombre visible y avatar del Dashboard). */
   profiles: Profiles;
+  /** Reparto de comisiones de Pump.fun (fee sharing) de los lanzamientos propios. */
+  feeShares: FeeShares;
   tokenOps: TokenOps;
   cloner: Cloner;
   backups: Backups;
@@ -175,6 +179,7 @@ export async function buildApp(opts: BuildOpts) {
   let chainManager: ChainManager | null = null;
   let tracker: Tracker | null = null;
   let profiles: Profiles | null = null;
+  let feeShares: FeeShares | null = null;
   let operations: Operations | null = null;
   let launches: Launches | null = null;
   let live: Live | null = null;
@@ -228,6 +233,9 @@ export async function buildApp(opts: BuildOpts) {
     presets: new Presets(getDb),
     get profiles() {
       return (profiles ??= new Profiles(getDb, opts.clock ?? Date.now));
+    },
+    get feeShares() {
+      return feeShares!;
     },
     get tracker() {
       return (tracker ??= new Tracker(getDb, chainManager!));
@@ -306,6 +314,8 @@ export async function buildApp(opts: BuildOpts) {
   // está abierta); bloquear sí, y llegar la hora con la bóveda bloqueada también
   vault.onLock((reason) => reason !== "shutdown" && launches?.pauseScheduled("lock"));
   if (!opts.clock) launches.startScheduler();
+  feeShares = new FeeShares(getDb, chainManager, (m) => logger.info(m), opts.clock ?? Date.now);
+  launches.attachFeeShares(feeShares);
   live = new Live(getDb, chainManager, (m) => logger.info(m));
   launches.attachTrades((mint) => live!.tradesNow(mint));
   launches.attachPrewatch(
@@ -411,6 +421,7 @@ export async function buildApp(opts: BuildOpts) {
   await app.register(presetRoutes(ctx), { prefix: "/api" });
   await app.register(trackerRoutes(ctx), { prefix: "/api" });
   await app.register(profileRoutes(ctx), { prefix: "/api" });
+  await app.register(feeShareRoutes(ctx), { prefix: "/api" });
 
   app.addHook("onClose", async () => {
     vault.stop();

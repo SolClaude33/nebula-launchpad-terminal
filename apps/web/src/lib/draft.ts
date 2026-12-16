@@ -2,6 +2,7 @@
 
 // Borrador del asistente de lanzamiento. Se autoguarda en la API local (REQ-LAUNCH-004);
 // el lanzamiento real lo prepara y ejecuta la API local con el draftId de este borrador.
+import { isSolanaAddress } from "@nebula/shared";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 
@@ -10,6 +11,22 @@ export type SellDraft = { on: boolean; by: "time" | "mc"; ms: string; mcK: strin
 
 export type UploadState = { status: "idle" | "uploading" | "done" | "error"; progress: number; cid?: string; error?: string };
 export type SaveState = "unsaved" | "saving" | "saved" | "error";
+
+export type FeeShare = { kind: "wallet" | "github"; value: string; login?: string; bps: number };
+
+export function shareError(rows: FeeShare[]) {
+  if (!rows.length || rows.length > 10) return "Elige entre 1 y 10 destinatarios.";
+  if (rows.some((r) => r.kind === "wallet" ? !isSolanaAddress(r.value) : r.kind !== "github" || !r.login || !/^[1-9]\d*$/.test(r.value))) return "Completa las direcciones y comprueba las cuentas de GitHub.";
+  if (new Set(rows.map((x) => x.kind + ":" + x.value)).size !== rows.length) return "Hay un destinatario repetido.";
+  if (rows.some((x) => !Number.isInteger(x.bps) || x.bps <= 0) || rows.reduce((n, x) => n + x.bps, 0) !== 10000) return "Asigna porcentajes positivos que sumen el 100 %.";
+  return null;
+}
+
+export function shareCost(d: Draft) {
+  const social = (d.feeShares ?? []).filter((x) => x.kind === "github").length;
+  const txs = d.feeMode === "shared" ? 2 + Math.ceil(social / 5) : 0;
+  return { txs, total: txs ? 8_017_920n + 2_136_720n * BigInt(social) + 5_000n * BigInt(txs) : 0n };
+}
 
 export type Draft = {
   draftId: string;
@@ -21,7 +38,8 @@ export type Draft = {
   upload: UploadState;
   links: { x: string; telegram: string; web: string };
   mode: "classic" | "mayhem";
-  feeMode: "creator" | "holders";
+  feeMode: "creator" | "holders" | "shared";
+  feeShares: FeeShare[];
   devWalletId: string;
   devBuy: string;
   /** quick: compras seguidas tras crear · pro: con espera fija por wallet · manual: solo dev */
@@ -73,6 +91,7 @@ export const emptyDraft = (): Draft => ({
   links: { x: "", telegram: "", web: "" },
   mode: "classic",
   feeMode: "creator",
+  feeShares: [],
   devWalletId: "",
   devBuy: "0,5",
   launchMode: "quick",
@@ -327,6 +346,8 @@ export const DEV_BUFFER = 30_000_000n;
 
 export function issues(d: Draft, ctx: FundingCtx): Issue[] {
   const out: Issue[] = [];
+  const shareIssue = d.feeMode === "shared" && shareError(d.feeShares);
+  if (shareIssue) out.push({ id: "feeShares", step: 1, field: "feeShares", message: shareIssue });
   const fe = fieldErrors(d);
   if (!d.name.trim()) out.push({ id: "name", step: 1, field: "name", message: "Falta el nombre del token." });
   if (!d.symbol) out.push({ id: "symbol", step: 1, field: "symbol", message: "Falta el símbolo." });
@@ -364,7 +385,7 @@ export function fundingNeeds(d: Draft, ctx: FundingCtx) {
   };
   // la wallet que además vende sola necesita la fee (y la propina) de esa venta
   const sell = (id: string) => (sellOf(d, id) ? SELL_BUFFER + tip : 0n);
-  if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + (bundle.length ? 0n : tip) + sell(d.devWalletId), true);
+  if (d.devWalletId) push(d.devWalletId, toLamports(d.devBuy) + DEV_BUFFER + shareCost(d).total + (bundle.length ? 0n : tip) + sell(d.devWalletId), true);
   const bTip = ctx.bundleTipLamports ?? tip;
   bAmounts.forEach((l, i) => push(bundle[i], l + HOLDER_BUFFER + (i === bAmounts.length - 1 ? bTip : 0n) + sell(bundle[i]), false));
   planAmounts(d).forEach((l, i) => push(d.plan[i], l + HOLDER_BUFFER + tip + sell(d.plan[i]), false));
@@ -391,6 +412,7 @@ export function toConfig(d: Draft) {
     slippagePct: num(d.slippage),
     mayhem: d.mode === "mayhem",
     feeMode: d.feeMode,
+    feeShares: d.feeMode === "shared" ? d.feeShares : [],
     guard: buysAfterCreate(d) && d.guardEnabled ? { thresholdLamports: toLamports(d.guardSol).toString(), windowSec: Number(d.guardSec), whitelist: guardList(d) } : null,
     sells: sellList(d),
   };

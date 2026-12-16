@@ -271,11 +271,14 @@ export class Live {
     const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
     // Wallets del lanzamiento propio (dev, bundle y snipe): la interfaz las deja seleccionadas para operar ya
     const launchWallets = cfg ? [...new Set([cfg.devWalletId, ...(cfg.bundle ?? []).map((b) => b.walletId), ...(cfg.holders ?? []).map((h) => h.walletId)].filter((x): x is string => !!x))] : [];
+    // La dev del lanzamiento propio. `info.creator` no sirve: con Holder Rewards o con reparto de comisiones el
+    // creador de la curva es una cuenta del programa, no la dev
+    const devAddress = cfg?.devWalletId ? ([...own.values()].find((x) => x.id === cfg.devWalletId)?.address ?? null) : null;
     const solUsd = await this.solUsd(w);
     return ser({
       info,
       // nombre: el del lanzamiento propio; si no, la extensión de metadatos en cadena
-      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, launchId: launch?.id ?? null },
+      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, launchId: launch?.id ?? null, devAddress },
       trades: rows.map((r) => ({ ...r, own: own.get(r.user) ? { id: own.get(r.user)!.id, label: own.get(r.user)!.label } : null })),
       cursor: rows.length ? rows[rows.length - 1].seq : after,
       stats: { trades: stats.n, volumeLamports: String(stats.vol) },

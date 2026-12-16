@@ -48,12 +48,11 @@ export function InstantTrade() {
   const info = useLive((s) => s.info);
   const ready = !!info && !!position;
   const wallets = useLive((s) => s.wallets);
-  // Todas las wallets propias con su saldo de este token; la dev de este mint es la wallet creadora (`info.creator`,
-  // la misma regla que el filtro «Dev» del feed)
+  const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator);
   const posBy = new Map((position?.items ?? []).map((p) => [p.walletId, p]));
   const own = wallets.map((w) => ({ ...w, tokens: BigInt(posBy.get(w.id)?.tokens ?? "0") }));
   const allHolding = own.filter((w) => w.tokens > 0n);
-  const devHolding = allHolding.filter((w) => w.address === info?.creator);
+  const devHolding = allHolding.filter((w) => w.address === creator);
   // P&L en vivo de la selección: valor actual menos coste base de los trades propios indexados
   const ids = new Set(selected.map((w) => w.id));
   const rows = (position?.items ?? []).filter((p) => ids.has(p.walletId));

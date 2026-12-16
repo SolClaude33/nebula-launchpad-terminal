@@ -33,7 +33,11 @@ type Op =
   | { op: "migrate"; mint: string; payer: string }
   | { op: "transfer"; from: string; items: { to: string; lamports: bigint }[] }
   | { op: "token-transfer"; mint: string; from: string; to: string; tokens: bigint }
-  | { op: "burn"; mint: string; owner: string; tokens: bigint };
+  | { op: "burn"; mint: string; owner: string; tokens: bigint }
+  | { op: "social"; payer: string; ids: string[] }
+  | { op: "share-config"; mint: string; payer: string }
+  | { op: "share-update"; mint: string; payer: string; shares: { address: string; bps: number }[] }
+  | { op: "distribute"; mint: string; payer: string };
 
 /** Evento tal y como lo emite el mock (se serializa en los logs de la transacción). */
 type MockEvent = ChainEvent extends infer E ? (E extends ChainEvent ? Omit<E, "index"> : never) : never;
@@ -46,6 +50,13 @@ const mcOf = (quote: bigint, token: bigint) => (token > 0n ? (quote * INIT.suppl
 export const mockCurveAccount = (mint: string) => `curve-${mint}`;
 export const mockPoolAccount = (mint: string) => `pool-${mint}`;
 export const mockTokenAccount = (mint: string, owner: string) => `ata-${mint.slice(0, 8)}-${owner}`;
+/** Reparto de comisiones en el mock: la cuenta social de GitHub y la configuración del reparto de un mint. */
+export const mockSocialAccount = (userId: string) => `social-github-${userId}`;
+export const mockShareConfig = (mint: string) => `share-${mint}`;
+export const MOCK_SHARE_CONFIG_RENT = 8_017_920n;
+export const MOCK_SOCIAL_RENT = 2_136_720n;
+/** Mínimo distribuible (en la cadena lo da `getMinimumDistributableFee`) */
+export const MOCK_MIN_DISTRIBUTE = 40_000n;
 
 export class MockLedger {
   sol = new Map<string, bigint>();
@@ -54,6 +65,12 @@ export class MockLedger {
   pools = new Map<string, Pool>();
   /** URI de metadatos de cada token creado */
   uris = new Map<string, string>();
+  /** cuentas sociales de Pump.fun creadas (id de GitHub) */
+  socials = new Set<string>();
+  /** configuración del reparto por mint */
+  sharing = new Map<string, { admin: string; revoked: boolean; shares: { address: string; bps: number }[] }>();
+  /** comisiones barridas al vault de un creador que ya no es el de la curva (al pasar a reparto) */
+  swept = new Map<string, bigint>();
   /** tokens quemados por mint (la supply baja) */
   burned = new Map<string, bigint>();
   /** fallos a devolver en los próximos envíos, en orden */
@@ -186,12 +203,59 @@ export class MockLedger {
       this.sol.set(o.dest, this.balance(o.dest) - TX_FEE + MOCK_ATA_RENT * BigInt(o.mints.length));
       return { ok: true, fee: TX_FEE };
     }
+    if (o.op === "social") {
+      if (o.ids.some((id) => this.socials.has(id))) return fail("SIMULATION_FAILED", "La cuenta social ya existe");
+      const cost = MOCK_SOCIAL_RENT * BigInt(o.ids.length);
+      if (this.balance(o.payer) < cost + TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para crear las cuentas sociales");
+      for (const id of o.ids) this.socials.add(id);
+      this.sol.set(o.payer, this.balance(o.payer) - cost - TX_FEE);
+      return { ok: true, fee: TX_FEE };
+    }
+    if (o.op === "share-config" || o.op === "share-update" || o.op === "distribute") {
+      const c = this.curves.get(o.mint);
+      if (!c) return fail("SIMULATION_FAILED", "La curva no existe");
+      if (this.balance(o.payer) < TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para la fee de red");
+      const cfg = this.sharing.get(o.mint);
+      if (o.op === "share-config") {
+        if (cfg) return fail("SIMULATION_FAILED", "La configuración del reparto ya existe");
+        if (c.creator !== o.payer) return fail("SIMULATION_FAILED", "Solo el creador configura el reparto");
+        if (this.balance(o.payer) < MOCK_SHARE_CONFIG_RENT + TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para la configuración del reparto");
+        // el sweep: lo acumulado hasta ahora sigue siendo del creador; desde aquí cobra la configuración
+        this.swept.set(o.payer, (this.swept.get(o.payer) ?? 0n) + c.creatorVault);
+        c.creatorVault = 0n;
+        c.creator = mockShareConfig(o.mint);
+        this.sharing.set(o.mint, { admin: o.payer, revoked: false, shares: [{ address: o.payer, bps: 10_000 }] });
+        this.sol.set(o.payer, this.balance(o.payer) - MOCK_SHARE_CONFIG_RENT - TX_FEE);
+        return { ok: true, fee: TX_FEE };
+      }
+      if (!cfg) return fail("SIMULATION_FAILED", "Sharing config not found");
+      if (o.op === "share-update") {
+        if (cfg.revoked || cfg.admin !== o.payer) return fail("SIMULATION_FAILED", "Sin permiso para cambiar el reparto");
+        if (o.shares.reduce((a, x) => a + x.bps, 0) !== 10_000 || o.shares.length > 10) return fail("SIMULATION_FAILED", "El reparto tiene que sumar 10.000 bps");
+        for (const x of o.shares) if (x.address.startsWith("social-github-") && !this.socials.has(x.address.slice(14))) return fail("SIMULATION_FAILED", "Falta la cuenta social");
+        cfg.shares = o.shares;
+        cfg.revoked = true;
+        this.sol.set(o.payer, this.balance(o.payer) - TX_FEE);
+        return { ok: true, fee: TX_FEE };
+      }
+      const total = c.creatorVault;
+      if (total < MOCK_MIN_DISTRIBUTE) return fail("SIMULATION_FAILED", "No hay comisiones suficientes para distribuir");
+      c.creatorVault = 0n;
+      this.sol.set(o.payer, this.balance(o.payer) - TX_FEE);
+      let left = total;
+      cfg.shares.forEach((x, i) => {
+        const part = i === cfg.shares.length - 1 ? left : (total * BigInt(x.bps)) / 10_000n;
+        left -= part;
+        this.sol.set(x.address, this.balance(x.address) + part);
+      });
+      return { ok: true, fee: TX_FEE };
+    }
     if (o.op === "claim") {
-      let total = 0n;
+      let total = this.swept.get(o.creator) ?? 0n;
+      if (this.balance(o.creator) < TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para la fee de red");
+      this.swept.delete(o.creator);
       for (const c of this.curves.values()) if (c.creator === o.creator) (total += c.creatorVault), (c.creatorVault = 0n);
       if (total === 0n) return fail("SIMULATION_FAILED", "No hay comisiones que reclamar");
-      // como en la cadena: la fee se cobra antes de ejecutar, con el saldo previo
-      if (this.balance(o.creator) < TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para la fee de red");
       this.sol.set(o.creator, this.balance(o.creator) + total - TX_FEE);
       return { ok: true, fee: TX_FEE };
     }
@@ -406,7 +470,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
     },
     claimableFees: async (creators) => {
       const out = new Map<string, bigint>();
-      for (const cr of creators) out.set(cr, [...ledger.curves.values()].filter((c) => c.creator === cr).reduce((a, c) => a + c.creatorVault, 0n));
+      for (const cr of creators) out.set(cr, (ledger.swept.get(cr) ?? 0n) + [...ledger.curves.values()].filter((c) => c.creator === cr).reduce((a, c) => a + c.creatorVault, 0n));
       return out;
     },
     buildTokenTransferTx: async ({ mint, from, to, tokens }) => {
@@ -459,6 +523,30 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
     },
     tradeAccountsRent: async ({ mint, user, side }) => (side === "buy" && ledger.tokenOf(mint, user) === 0n ? MOCK_ATA_RENT : 0n),
     buildMigrateTx: async ({ mint, payer }) => ({ kind: "migrate", payer, signers: [payer], mint, cuLimit: 600_000, payload: { op: "migrate", mint, payer } satisfies Op }),
+    feeRecipientAddress: (r) => (r.kind === "wallet" ? r.address : mockSocialAccount(r.userId)),
+    feeShareNext: async ({ mint, creator, shares }) => {
+      const tx = (step: "social" | "config" | "shares", payload: Op, rentLamports: bigint) => ({ step, rentLamports, tx: { kind: "fee-share" as const, payer: creator, signers: [creator], mint, cuLimit: 200_000, payload } });
+      const missing = [...new Set(shares.flatMap((x) => (x.recipient.kind === "github" ? [x.recipient.userId] : [])))].filter((id) => !ledger.socials.has(id));
+      if (missing.length) return tx("social", { op: "social", payer: creator, ids: missing.slice(0, 5) }, MOCK_SOCIAL_RENT * BigInt(Math.min(5, missing.length)));
+      const want = shares.map((x) => ({ address: x.recipient.kind === "wallet" ? x.recipient.address : mockSocialAccount(x.recipient.userId), bps: x.bps }));
+      const cfg = ledger.sharing.get(mint);
+      if (cfg?.revoked) {
+        const same = cfg.shares.length === want.length && want.every((w) => cfg.shares.some((h) => h.address === w.address && h.bps === w.bps));
+        return { step: same ? "done" : "mismatch", shareholders: cfg.shares };
+      }
+      if (!cfg) return tx("config", { op: "share-config", mint, payer: creator }, MOCK_SHARE_CONFIG_RENT);
+      return tx("shares", { op: "share-update", mint, payer: creator, shares: want }, 0n);
+    },
+    feeShareCost: async ({ shares }) => {
+      const missing = [...new Set(shares.flatMap((x) => (x.recipient.kind === "github" ? [x.recipient.userId] : [])))].filter((id) => !ledger.socials.has(id)).length;
+      return { rentLamports: MOCK_SHARE_CONFIG_RENT + MOCK_SOCIAL_RENT * BigInt(missing), txs: Math.ceil(missing / 5) + 2 };
+    },
+    feeShareVault: async (mint) => {
+      if (!ledger.sharing.has(mint)) return null;
+      const v = ledger.curves.get(mint)?.creatorVault ?? 0n;
+      return { distributable: v, minimum: MOCK_MIN_DISTRIBUTE, canDistribute: v >= MOCK_MIN_DISTRIBUTE };
+    },
+    buildDistributeTx: async ({ mint, payer }) => ({ kind: "distribute", payer, signers: [payer], mint, cuLimit: 300_000, payload: { op: "distribute", mint, payer } satisfies Op }),
   };
 
   // Como el sender real: una clave de envío de otra cuenta es «No encontrado».
@@ -485,7 +573,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       if (f) return { status: "failed", code: f, message: `Fallo inyectado: ${f}` };
       // Jito (F2 · bloque 5): la propina va en la misma «tx» que la operación: o entran las dos o ninguna
       const tip = tipOverride ?? tipFor(tx.kind, jito(owner));
-      const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned });
+      const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned, swept: ledger.swept, socials: ledger.socials, sharing: ledger.sharing });
       const applyWithTip = (): ReturnType<MockLedger["apply"]> => {
         const before = tip > 0n ? snap() : null;
         const r = ledger.apply(tx.payload as Op, feeOf(tx, owner));
@@ -537,7 +625,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         const msg = new TextEncoder().encode(`${it.idempotencyKey}:${json(it.tx.payload)}`);
         for (const s of it.tx.signers) sign(owner, s, msg);
       }
-      const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned });
+      const snap = () => structuredClone({ sol: ledger.sol, tokens: ledger.tokens, curves: ledger.curves, pools: ledger.pools, burned: ledger.burned, swept: ledger.swept, socials: ledger.socials, sharing: ledger.sharing });
       const before = snap();
       const tip = bundleTipFor(cfg);
       const signatures: string[] = [];

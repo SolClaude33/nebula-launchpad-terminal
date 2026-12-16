@@ -1,5 +1,7 @@
 "use client";
 
+import { SharePanel } from "./share-panel";
+
 // REQ-REW-001/002: comisiones de creador reclamables en Pump.fun y PumpSwap.
 // La bóveda de comisiones es por wallet creadora (no por token): la lista es por wallet y muestra,
 // como contexto, los tokens que esa wallet lanzó desde Nébula.
@@ -112,6 +114,7 @@ export function RewardsView() {
         </button>
       </div>
 
+      <SharePanel />
       <div className="panel reticle mt-5 flex items-center gap-6 p-5">
         <Coins className="size-6 text-accent" aria-hidden />
         <div>

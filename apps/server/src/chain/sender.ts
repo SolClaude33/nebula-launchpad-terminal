@@ -724,8 +724,10 @@ export class SolanaSender implements TxSender {
   }
 
   /** NFR-TX-005: al arrancar, resuelve los envíos que quedaron en SENT. Devuelve cuántos cambiaron. */
-  async reconcile() {
-    const rows = this.db().prepare("SELECT * FROM tx WHERE status = 'SENT'").all() as Row[]; // owner: reconciliación al arrancar, de todas las cuentas
+  async reconcile(key?: string) {
+    const rows = (key
+      ? this.db().prepare("SELECT * FROM tx WHERE status = 'SENT' AND idempotency_key = ?").all(key) // owner: clave propia previamente comprobada
+      : this.db().prepare("SELECT * FROM tx WHERE status = 'SENT'").all()) as Row[]; // owner: reconciliación al arrancar, de todas las cuentas
     let changed = 0;
     for (const r of rows) {
       if (!r.signature) continue;

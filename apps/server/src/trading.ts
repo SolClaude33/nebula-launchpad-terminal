@@ -344,14 +344,18 @@ export class Trading {
           this.db().prepare("UPDATE trade_order_item SET amount = ? WHERE order_id = ? AND ord = ?").run(amount.toString(), id, it.ord);
         }
       }
+      const build = () => (cfg.side === "buy" ? chain.adapter.buildBuyTx({ mint, user: w.address, lamports: amount, slippagePct: cfg.slippagePct }) : chain.adapter.buildSellTx({ mint, user: w.address, tokens: amount, slippagePct: cfg.slippagePct }));
       let tx;
       try {
-        tx = cfg.side === "buy" ? await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: amount, slippagePct: cfg.slippagePct }) : await chain.adapter.buildSellTx({ mint, user: w.address, tokens: amount, slippagePct: cfg.slippagePct });
+        tx = await build();
       } catch (e) {
         if ((e as { code?: string }).code === "MIGRATING") return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
         throw e;
       }
-      const res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
+      let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
+      // Reparto de comisiones: al fijarlo, el creador de la curva pasa a ser su configuración y una orden armada justo
+      // antes falla en la simulación (creator_vault, 2006 ConstraintSeeds; no sale nada). Se rehace una vez.
+      if (res.status === "failed" && res.code === "SIMULATION_FAILED" && /creator_vault/.test(res.message) && /ConstraintSeeds|2006/.test(res.message)) res = await chain.sender.send(await build(), { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       if (res.status === "confirmed") {
         // Resultado real leído de la cadena: tokens recibidos (compra) o SOL neto recibido (venta)
         const [sol2, tok2] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);

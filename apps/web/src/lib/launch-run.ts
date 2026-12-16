@@ -6,6 +6,7 @@ import { toConfig, type Draft } from "@/lib/draft";
 
 export type Check = { label: string; kind: "simulated" | "checked" | "setup"; ok: boolean; reason?: string; note?: string; units?: number; action?: "create-alt" };
 export type LaunchView = {
+  feeShare?: { state: { status: "RUNNING" | "OK" | "FAILED"; error?: string } | null } | null;
   id: string;
   status: "PREPARED" | "CREATING" | "CREATED" | "BUYING" | "DONE" | "FAILED" | "PAUSED";
   pausedFrom: string | null;

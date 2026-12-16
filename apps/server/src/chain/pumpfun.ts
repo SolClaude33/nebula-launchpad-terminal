@@ -16,11 +16,14 @@ import {
   getSellSolAmountFromTokenAmount,
   holderRewardsPda,
   newBondingCurve,
+  Platform,
+  feeSharingConfigPda,
+  socialFeePda,
   type BondingCurve,
   type Global,
 } from "@pump-fun/pump-sdk";
 import { OnlinePumpAmmSdk, POOL_ACCOUNT_NEW_SIZE, PUMP_AMM_SDK, coinCreatorVaultAtaPda, coinCreatorVaultAuthorityPda, userVolumeAccumulatorPda as ammVolumeAccumulatorPda, buyQuoteInput as ammBuyQuote, computeFeesBps as ammFeesBps, poolMarketCap, sellBaseInput as ammSellQuote, type SwapSolanaState } from "@pump-fun/pump-sdk/swap";
-import type { CurveQuote, LaunchpadAdapter, PreparedTx, TokenInfo } from "./types";
+import type { CurveQuote, FeeRecipient, FeeShareStep, LaunchpadAdapter, PreparedTx, TokenInfo } from "./types";
 import type { RpcPool } from "./rpc";
 import { parsePumpEvents } from "./events";
 
@@ -34,6 +37,14 @@ export type PumpPayload = { instructions: import("@solana/web3.js").TransactionI
 
 /** Tamaño de la cuenta de volumen por usuario (medido en cadena: 137 bytes, ≈ 0,0018444 SOL de rent). */
 const USER_VOLUME_ACCUMULATOR_LEN = 137;
+/**
+ * Reparto de comisiones (fee sharing): rent medido en Surfpool (fork de mainnet) el 2026-12-15. La configuración
+ * del reparto cuesta ~0,008 SOL y cada cuenta social de GitHub nueva ~0,00214; solo para la estimación del prevuelo.
+ */
+export const FEE_SHARE_CONFIG_RENT = 8_017_920n;
+export const FEE_SHARE_SOCIAL_RENT = 2_136_720n;
+/** Cuentas sociales por transacción (5 caben con holgura: 634 bytes y ~150.000 CU medidos). */
+const SOCIALS_PER_TX = 5;
 const MIGRATING = () => Object.assign(new Error("La curva está completa y la migración a PumpSwap aún no ha ocurrido. Espera a que exista el pool."), { code: "MIGRATING" });
 
 export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("@solana/web3.js").AddressLookupTableAccount | null = () => null): LaunchpadAdapter {
@@ -485,6 +496,85 @@ export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("
       const o = new PublicKey(owner);
       const ix = createBurnCheckedInstruction(getAssociatedTokenAddressSync(m, o, true, tp), m, o, tokens, decimals, [], tp);
       return { kind: "burn", payer: owner, signers: [owner], mint, cuLimit: 30_000, payload: { instructions: [ix] } satisfies PumpPayload };
+    },
+
+    feeRecipientAddress: (r: FeeRecipient) => (r.kind === "wallet" ? r.address : socialFeePda(r.userId, Platform.GitHub).toBase58()),
+
+    // Fee sharing en pasos que se pueden repetir: cada uno se decide leyendo la cadena. Medido en Surfpool: con 10
+    // destinatarios y las cuentas sociales en la misma tx no cabe (1.805 bytes); por separado, la configuración ocupa
+    // 778 bytes (~96.000 CU) y fijar 10 destinatarios 1.193 (~115.000 CU).
+    feeShareNext: async ({ mint, creator, shares }): Promise<FeeShareStep> => {
+      const m = new PublicKey(mint);
+      const dev = new PublicKey(creator);
+      const cfgPda = feeSharingConfigPda(m);
+      const socials = [...new Set(shares.flatMap((s) => (s.recipient.kind === "github" ? [s.recipient.userId] : [])))];
+      const infos = await pool.run((c) => c.getMultipleAccountsInfo([cfgPda, ...socials.map((id) => socialFeePda(id, Platform.GitHub))]));
+      const alt = getLaunchAlt();
+      const step = (kind: "social" | "config" | "shares", instructions: import("@solana/web3.js").TransactionInstruction[], rentLamports: bigint, cuLimit: number): FeeShareStep => ({
+        step: kind,
+        rentLamports,
+        tx: { kind: "fee-share", ...(alt ? { lookupTables: [alt] } : {}), payer: creator, signers: [creator], mint, cuLimit, payload: { instructions } satisfies PumpPayload },
+      });
+      const missing = socials.filter((_, i) => !infos[i + 1]);
+      if (missing.length) {
+        const batch = missing.slice(0, SOCIALS_PER_TX);
+        return step("social", await Promise.all(batch.map((id) => PUMP_SDK.createSocialFeePda({ payer: dev, userId: id, platform: Platform.GitHub }))), FEE_SHARE_SOCIAL_RENT * BigInt(batch.length), 10_000 + 35_000 * batch.length);
+      }
+      const now = (cfg: { shareholders: { address: PublicKey; shareBps: number }[] }) => cfg.shareholders.map((x) => ({ address: x.address.toBase58(), bps: x.shareBps }));
+      const want = shares.map((s) => ({ address: new PublicKey(s.recipient.kind === "wallet" ? s.recipient.address : socialFeePda(s.recipient.userId, Platform.GitHub).toBase58()), shareBps: s.bps }));
+      if (infos[0]) {
+        const cfg = PUMP_SDK.decodeSharingConfig(infos[0]);
+        if (cfg.adminRevoked) {
+          const have = now(cfg);
+          const same = have.length === want.length && want.every((w) => have.some((h) => h.address === w.address.toBase58() && h.bps === w.shareBps));
+          return { step: same ? "done" : "mismatch", shareholders: have };
+        }
+        if (!cfg.admin.equals(dev)) throw new Error("La configuración del reparto de este token tiene otro administrador.");
+      }
+      const curve = await pool.run(() => online().fetchBondingCurve(m));
+      // Si gradúa entre configurar y fijar, el siguiente intento debe incluir el pool canónico.
+      const swap = curve.complete ? await poolState(m, dev) : null;
+      if (curve.complete && !swap) throw MIGRATING();
+      const quoteMint = curve.quoteMint ?? NATIVE_MINT;
+      const sweeps = [];
+      if (!curve.complete || !curve.creatorFee.isZero()) sweeps.push(await PUMP_SDK.sweepCreatorFeeInstruction({ payer: dev, mint: m, creator: curve.creator, quoteMint }));
+      if (swap && !swap.pool.creatorFees.isZero()) sweeps.push(await PUMP_SDK.sweepPoolCreatorFeeInstruction({ payer: dev, mint: m, coinCreator: swap.pool.coinCreator, quoteMint }));
+      if (!infos[0]) {
+        if (!curve.creator.equals(dev)) throw new Error("La wallet dev ya no es la creadora de este token: no puede configurar el reparto.");
+        // el sweep va delante: si no, 6095 CreatorFeesNotSwept con comisiones v3 pendientes en la curva
+        return step("config", [...sweeps, await PUMP_SDK.createFeeSharingConfig({ creator: dev, mint: m, pool: swap?.poolKey ?? null })], FEE_SHARE_CONFIG_RENT, swap ? 300_000 : 150_000);
+      }
+      const cfg = PUMP_SDK.decodeSharingConfig(infos[0]);
+      return step(
+        "shares",
+        [
+          ...sweeps,
+          await PUMP_SDK.updateFeeShares({ authority: dev, mint: m, currentShareholders: cfg.shareholders.map((x) => x.address), newShareholders: want, bondingCurveComplete: curve.complete }),
+        ],
+        0n,
+        swap ? 350_000 : 200_000,
+      );
+    },
+
+    feeShareCost: async ({ shares }) => {
+      const socials = [...new Set(shares.flatMap((s) => (s.recipient.kind === "github" ? [s.recipient.userId] : [])))];
+      const infos = socials.length ? await pool.run((c) => c.getMultipleAccountsInfo(socials.map((id) => socialFeePda(id, Platform.GitHub)))) : [];
+      const missing = infos.filter((x) => !x).length;
+      return { rentLamports: FEE_SHARE_CONFIG_RENT + FEE_SHARE_SOCIAL_RENT * BigInt(missing), txs: Math.ceil(missing / SOCIALS_PER_TX) + 2 };
+    },
+
+    feeShareVault: async (mint, payer) => {
+      const m = new PublicKey(mint);
+      if (!(await pool.run((c) => c.getAccountInfo(feeSharingConfigPda(m))))) return null;
+      const r = await pool.run(() => online().getMinimumDistributableFee(m, payer ? new PublicKey(payer) : undefined));
+      return { distributable: big(r.distributableFees), minimum: big(r.minimumRequired), canDistribute: r.canDistribute };
+    },
+
+    // Sin permisos: barre lo pendiente de la curva y reparte el vault de la configuración entre los destinatarios
+    buildDistributeTx: async ({ mint, payer }) => {
+      const r = await pool.run(() => online().buildDistributeCreatorFeesInstructions(new PublicKey(mint), { payer: new PublicKey(payer) }));
+      const alt = getLaunchAlt();
+      return { kind: "distribute", ...(alt ? { lookupTables: [alt] } : {}), payer, signers: [payer], mint, cuLimit: 300_000, payload: { instructions: r.instructions } satisfies PumpPayload };
     },
 
     // Sin permisos en el programa. En mainnet la ejecuta Pump.fun; Nébula solo la expone en el perfil de pruebas.

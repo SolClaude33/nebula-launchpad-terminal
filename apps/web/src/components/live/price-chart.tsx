@@ -94,7 +94,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volume = useRef<ISeriesApi<"Histogram"> | null>(null);
   const [bubbles, setBubbles] = useState(true);
-  const creator = useLive((s) => s.info?.creator ?? null);
+  const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator ?? null);
   const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const [frame, setFrame] = useState<FrameId>("15s");
   const createdAt = useLive((s) => s.token?.createdAt ?? null);

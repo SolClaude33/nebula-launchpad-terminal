@@ -178,6 +178,29 @@ test("REQ-LAUNCH-005 · sin permiso, API o CA válido el campo queda vacío y en
   expect(requests).toBe(0);
 });
 
+test("Repartir · valida el total y muestra wallet e id verificado al revisar", async ({ page }) => {
+  await loginUi(page, "/launch/new?new=1");
+  await page.route("**/api/fee-shares/github/octocat", (r) => r.fulfill({ json: { login: "octocat", id: "583231" } }));
+  await page.getByRole("radio", { name: /Repartir/ }).click();
+  const editor = page.getByRole("dialog", { name: "Repartir comisiones" });
+  await editor.getByLabel("Dirección 1").fill(shared.get().devL.address);
+  await editor.getByLabel("Porcentaje 1").fill("62,5");
+  const save = editor.getByRole("button", { name: "Guardar reparto" });
+  await expect(save).toBeDisabled();
+  await editor.getByText("Añadir destinatario").click();
+  await editor.getByLabel("Destino 2").selectOption("github");
+  await editor.getByLabel("GitHub 2").fill("octocat");
+  await expect(save).toBeDisabled();
+  await editor.getByText("Comprobar", { exact: true }).click();
+  await expect(editor.getByText("Total 100 %")).toBeVisible();
+  await save.click();
+  await step(page, "Revisar y lanzar");
+  const list = page.getByRole("list", { name: "Destinatarios del reparto" });
+  await expect(list).toContainText(shared.get().devL.address);
+  await expect(list).toContainText("@octocat · ID 583231");
+  await expect(list).toContainText("37.5 %");
+});
+
 test("E2E-06 · si la subida a IPFS falla, «Lanzar» está deshabilitado con el motivo; volver a subir lo habilita", async ({ page }) => {
   await loginUi(page, "/launch/new?new=1");
   await step(page, "Token");

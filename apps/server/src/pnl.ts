@@ -141,9 +141,9 @@ export class Pnl {
     const addB = (ts: number, v: number) => void events.push({ ts, v });
 
     // Posición conjunta por token con coste medio
-    type Pos = { cost: number; tok: number; realizedAll: number; realizedP: number; buysAll: number; feesAll: number; feesP: number; soldInP: boolean };
+    type Pos = { cost: number; tok: number; realizedAll: number; realizedP: number; buysAll: number; feesAll: number; feesP: number; sharingAll: number; sharingP: number; soldInP: boolean };
     const pos = new Map<string, Pos>();
-    const P = (m: string) => pos.get(m) ?? (pos.set(m, { cost: 0, tok: 0, realizedAll: 0, realizedP: 0, buysAll: 0, feesAll: 0, feesP: 0, soldInP: false }), pos.get(m)!);
+    const P = (m: string) => pos.get(m) ?? (pos.set(m, { cost: 0, tok: 0, realizedAll: 0, realizedP: 0, buysAll: 0, feesAll: 0, feesP: 0, sharingAll: 0, sharingP: 0, soldInP: false }), pos.get(m)!);
     const tradeNet = new Map<string, number>(); // por firma: ventas − compras propias (para el rent)
     let buys = 0;
     let sells = 0;
@@ -191,7 +191,14 @@ export class Pnl {
         if (inP) p.feesP += x.fee + x.tip;
       }
       addB(x.at, -x.fee - x.tip);
-      const gross = x.kind === "claim" && x.own_delta !== null ? x.own_delta + x.fee : null;
+      // Comisiones: el reclamo de la dev y la distribución del reparto (lo que llega a todas las wallets propias). Fijar
+      // el reparto es un coste de comisiones (rent de su configuración y de las cuentas de GitHub nuevas; no vuelve).
+      const gross = ["claim", "distribute", "fee-share"].includes(x.kind) && x.own_delta !== null ? x.own_delta + x.fee : null;
+      if (gross !== null && x.mint && x.kind !== "claim") {
+        const p = P(x.mint);
+        p.sharingAll += gross;
+        if (inP) p.sharingP += gross;
+      }
       if (gross !== null) addB(x.at, gross);
       if (!inP) continue;
       networkFees += x.fee;
@@ -260,14 +267,14 @@ export class Pnl {
     }
 
     const sold = [...pos.values()].filter((p) => p.soldInP);
-    const wins = sold.filter((p) => p.realizedP - p.feesP > 0).length;
+    const wins = sold.filter((p) => p.realizedP + p.sharingP - p.feesP > 0).length;
 
     const launchRows = db.prepare("SELECT id, status, mint, config, created_at FROM launch WHERE status IN ('DONE','BUYING','CREATED','PAUSED') AND user_id = ? ORDER BY created_at DESC").all(userId) as { id: string; status: string; mint: string; config: string; created_at: number }[];
     const launches = launchRows.map((r) => {
       const c = JSON.parse(r.config) as { name: string; symbol: string };
       const p = pos.get(r.mint);
       const u = unrealByMint.get(r.mint) ?? 0;
-      return { id: r.id, mint: r.mint, name: c.name, symbol: c.symbol, status: r.status, createdAt: r.created_at, pnlLamports: Math.round((p?.realizedAll ?? 0) + u - (p?.feesAll ?? 0)), realizedLamports: Math.round(p?.realizedAll ?? 0), unrealizedLamports: Math.round(u), feesLamports: p?.feesAll ?? 0, investedLamports: Math.round(p?.buysAll ?? 0) };
+      return { id: r.id, mint: r.mint, name: c.name, symbol: c.symbol, status: r.status, createdAt: r.created_at, pnlLamports: Math.round((p?.realizedAll ?? 0) + (p?.sharingAll ?? 0) + u - (p?.feesAll ?? 0)), realizedLamports: Math.round(p?.realizedAll ?? 0), unrealizedLamports: Math.round(u), feesLamports: p?.feesAll ?? 0, investedLamports: Math.round(p?.buysAll ?? 0) };
     });
 
     const wallets = db.prepare("SELECT address, kind FROM wallet WHERE archived = 0 AND user_id = ?").all(userId) as { address: string; kind: string }[];

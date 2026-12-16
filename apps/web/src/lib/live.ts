@@ -29,7 +29,7 @@ export type Holder = { owner: string; amount: string; system: string | null; own
 export type PosItem = { walletId: string; label: string; address: string; role: string | null; lamports: string; tokens: string; costLamports: number; valueLamports: number; realizedLamports: number };
 type Snapshot = {
   info: TokenInfo;
-  token: { name: string | null; symbol: string | null; own: boolean; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
+  token: { name: string | null; symbol: string | null; own: boolean; devAddress?: string | null; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
   trades: Trade[];
   cursor: number;
   stats: { trades: number; volumeLamports: string };

@@ -62,7 +62,7 @@ export type CurveSim = {
 
 /** Transacción preparada por el adaptador. `payload` es opaco: solo lo entiende el sender del mismo backend. */
 export type PreparedTx = {
-  kind: "create" | "buy" | "sell" | "claim" | "transfer" | "migrate" | "token-transfer" | "burn" | "close-accounts";
+  kind: "create" | "buy" | "sell" | "claim" | "transfer" | "migrate" | "token-transfer" | "burn" | "close-accounts" | "fee-share" | "distribute";
   /** límite de CU solicitado; la priority fee se cobra sobre él */
   cuLimit?: number;
   /** tablas de direcciones para compilar el mensaje v0 (solo el backend real) */
@@ -186,7 +186,31 @@ export interface LaunchpadAdapter {
   tradeAccountsRent(p: { mint: string; user: string; side: "buy" | "sell" }): Promise<bigint>;
   /** migración a PumpSwap sin permisos; solo se expone en el perfil de pruebas */
   buildMigrateTx(p: { mint: string; payer: string }): Promise<PreparedTx>;
+  /** Dirección que cobra por un destinatario del reparto: la wallet tal cual o la cuenta social de Pump.fun. */
+  feeRecipientAddress(r: FeeRecipient): string;
+  /**
+   * Reparto de comisiones de Pump.fun (fee sharing). Lee la cadena y devuelve el SIGUIENTE paso que falta para
+   * dejar `shares` fijado, o `done` si ya lo está. Pasos: crear las cuentas sociales que falten (hasta 5 por tx),
+   * crear la configuración (el creador de la curva pasa a ser la configuración) y fijar el reparto (Pump.fun
+   * revoca entonces al administrador: queda fijo para siempre). Lo firma y lo paga `creator` (la dev).
+   */
+  feeShareNext(p: { mint: string; creator: string; shares: FeeShare[] }): Promise<FeeShareStep>;
+  /** Lo que costará el reparto antes de lanzar: rent de la configuración y de las cuentas sociales nuevas, y nº de tx. */
+  feeShareCost(p: { shares: FeeShare[] }): Promise<{ rentLamports: bigint; txs: number }>;
+  /** Comisiones acumuladas en la configuración del reparto, listas para distribuir (null si el mint no tiene). */
+  feeShareVault(mint: string, payer?: string): Promise<{ distributable: bigint; minimum: bigint; canDistribute: boolean } | null>;
+  /** Distribuir lo acumulado a los destinatarios (sin permisos: la paga `payer`). */
+  buildDistributeTx(p: { mint: string; payer: string }): Promise<PreparedTx>;
 }
+
+/** Un destinatario del reparto de comisiones. GitHub va por el id numérico de la cuenta (no el usuario). */
+export type FeeRecipient = { kind: "wallet"; address: string } | { kind: "github"; userId: string };
+export type FeeShare = { recipient: FeeRecipient; bps: number };
+export type FeeShareStep =
+  | { step: "social" | "config" | "shares"; tx: PreparedTx; rentLamports: bigint }
+  | { step: "done"; shareholders: { address: string; bps: number }[] }
+  /** fijado ya, pero con otro reparto (lo hizo otra herramienta): no se puede cambiar */
+  | { step: "mismatch"; shareholders: { address: string; bps: number }[] };
 
 /**
  * Firma los bytes de un mensaje con la clave de `address`, que tiene que ser de `owner` (multiusuario: una cuenta
