@@ -6,7 +6,7 @@ import type { Vault } from "./signer";
 import { ChainConfigError, createChain, type Chain } from "./chain";
 import { isLoopback, type Endpoint } from "./chain/rpc";
 import { JITO_MIN_TIP_LAMPORTS, bundleTipFor, tipFor, type JitoConfig } from "./chain/jito";
-import { testGrpcConnection, type GrpcClientFactory, type GrpcStatus, type GrpcTestResult } from "./chain/grpc";
+import { sameOrigin, testGrpcConnection, type GrpcClientFactory, type GrpcStatus, type GrpcTestResult } from "./chain/grpc";
 import type { PreparedTx } from "./chain/types";
 import { solToLamports } from "./chain/types";
 
@@ -96,12 +96,14 @@ export class ChainManager {
     return { endpoint, token, clientFactory: this.opts.grpcClientFactory };
   }
 
-  /** Prueba de conexión a Yellowstone gRPC desde Ajustes (solo admin). */
+  /** Prueba de conexión a Yellowstone gRPC desde Ajustes (solo admin). Nunca reutiliza el token guardado para otro origen. */
   testGrpc(opts: { endpoint?: string; token?: string }): Promise<GrpcTestResult> {
     const db = this.opts.db();
     const s = storedSettings(db);
-    const endpoint = (opts.endpoint ?? s.grpcEndpoint ?? "").trim();
-    const token = opts.token !== undefined ? opts.token.trim() : readSecret(db, this.opts.vault, "grpcToken");
+    const savedEndpoint = s.grpcEndpoint?.trim() || "";
+    const endpoint = (opts.endpoint ?? savedEndpoint).trim();
+    const reuseSaved = opts.token === undefined && (!opts.endpoint || sameOrigin(endpoint, savedEndpoint));
+    const token = opts.token !== undefined ? opts.token.trim() : reuseSaved ? readSecret(db, this.opts.vault, "grpcToken") : null;
     return testGrpcConnection({ endpoint, token, profile: this.opts.profile, clientFactory: this.opts.grpcClientFactory });
   }
 

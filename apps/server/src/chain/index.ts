@@ -17,7 +17,8 @@ import { altCreateInstructions, keysFingerprint, staticLaunchKeys } from "./alt"
 import { kvGet, kvSet } from "../db";
 import type { AddressLookupTableAccount } from "@solana/web3.js";
 import type { JitoConfig } from "./jito";
-import { YellowstoneGrpc, type GrpcClientFactory, type GrpcStatus } from "./grpc";
+import { normalizeGrpcEndpoint, YellowstoneGrpc, type GrpcClientFactory, type GrpcStatus } from "./grpc";
+import { scrub } from "../settings";
 
 export type Chain = ChainEnv & { status: () => RpcStatus; grpcStatus: () => GrpcStatus | null; stop: () => void; reconcile: (key?: string) => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
 
@@ -31,8 +32,12 @@ export function assertProfileRpc(profile: Profile, endpoints: Endpoint[], grpcEn
   if (profile === "test") {
     const bad = endpoints.find((e) => !isLoopback(e.http) || (e.ws && !isLoopback(e.ws)));
     if (bad) throw new ChainConfigError(`En el perfil de pruebas el RPC debe ser local (127.0.0.1). Revisa Ajustes: ${new URL(bad.http).host}`);
-    if (grpcEndpoint && !isLoopback(grpcEndpoint)) {
-      throw new ChainConfigError(`En el perfil de pruebas, Yellowstone gRPC debe ser local (127.0.0.1). Revisa Ajustes: ${new URL(grpcEndpoint).host}`);
+  }
+  if (grpcEndpoint) {
+    try {
+      normalizeGrpcEndpoint(grpcEndpoint, profile);
+    } catch (e) {
+      throw new ChainConfigError((e as Error).message);
     }
   }
 }
@@ -292,12 +297,22 @@ export function createChain(opts: {
     const env = createMockEnv(opts.sign, undefined, opts.priorityMicroLamports, opts.db, opts.jito);
     return { ...env, kind: "mock", status: () => ({ healthy: true, host: "mock", latencyMs: 0, usingBackup: false, endpoints: 1 }), grpcStatus: () => null, stop: () => {}, reconcile: async () => 0 };
   }
-  assertProfileRpc(opts.profile, opts.endpoints, opts.grpc?.endpoint);
+  assertProfileRpc(opts.profile, opts.endpoints);
+  let grpc: YellowstoneGrpc | null = null;
+  let grpcInitError: string | null = null;
+  if (opts.grpc?.endpoint) {
+    try {
+      const normalized = normalizeGrpcEndpoint(opts.grpc.endpoint, opts.profile);
+      if (normalized.url) {
+        grpc = new YellowstoneGrpc({ endpoint: normalized.url, token: opts.grpc.token, clientFactory: opts.grpc.clientFactory });
+      }
+    } catch (e) {
+      // Un endpoint gRPC inválido nunca apaga el RPC principal ni deja timers del pool colgados
+      grpcInitError = scrub((e as Error)?.message ?? String(e));
+    }
+  }
   const pool = new RpcPool(opts.endpoints, undefined, opts.limits);
   pool.start();
-  const grpc = opts.grpc?.endpoint
-    ? new YellowstoneGrpc({ endpoint: opts.grpc.endpoint, token: opts.grpc.token, clientFactory: opts.grpc.clientFactory })
-    : null;
   if (grpc) void grpc.probe();
   // jitoFanout: cada compra o venta suelta sale también por hasta 3 regiones más de Jito con cupo libre
   const sender = new SolanaSender(pool, opts.db, opts.sign, { computeUnitLimit: 400_000, priorityMicroLamports: opts.priorityMicroLamports, jito: opts.jito, fetch: opts.fetch, jitoFanout: 3, grpc });
@@ -427,7 +442,11 @@ export function createChain(opts: {
     sender,
     reader: rpcReader(pool, opts.profile, grpc),
     status: () => pool.status(),
-    grpcStatus: () => grpc?.status() ?? null,
+    grpcStatus: () =>
+      grpc?.status() ??
+      (grpcInitError
+        ? { configured: true, connected: false, host: null, latencyMs: null, streams: 0, watchedMints: 0, watchedSigs: 0, lastEventAt: null, error: grpcInitError }
+        : null),
     stop: () => {
       grpc?.stop();
       pool.stop();

@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 
-export type GrpcStatus = { configured: boolean; connected: boolean; host: string | null; latencyMs: number | null; streams: number; watchedMints: number; watchedSigs: number; lastEventAt: number | null; error: string | null };
+export type GrpcStatus = { configured: boolean; connected: boolean; latencyMs: number | null; host?: string | null; streams?: number; watchedMints?: number; watchedSigs?: number; lastEventAt?: number | null; error?: string | null };
 export type ChainStatus = { profile: "test" | "mainnet"; mode: "rpc" | "mock" | "off"; healthy: boolean; host: string | null; latencyMs: number | null; usingBackup: boolean; error: string | null; sendPerSec?: number; grpc?: GrpcStatus; jito?: JitoStatus; solUsd?: { usd: number; publishedAt: number } | null };
 /** F2 · bloque 5: propina de Jito por compra, venta y creación ("0" si está apagado); `simulated` en el perfil de pruebas. */
 export type JitoStatus = { enabled: boolean; tipLamports: string; bundleTipLamports?: string; simulated: boolean; bundle?: "block-engine" | "mock" | "unavailable" };

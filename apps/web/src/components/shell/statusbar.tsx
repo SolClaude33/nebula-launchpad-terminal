@@ -72,7 +72,11 @@ function GrpcStatus() {
   const isAdmin = useSession((s) => s.status?.user.role === "admin");
   if (!g?.configured) return null;
   const cls = g.connected ? "text-buy" : "text-warn";
-  const title = g.connected ? `Yellowstone gRPC · ${g.streams} streams · ${g.watchedMints} tokens` : "Yellowstone gRPC reconectando (usando WebSocket/sondeo)";
+  const title = g.connected
+    ? isAdmin && g.streams !== undefined
+      ? `Yellowstone gRPC · ${g.streams} streams · ${g.watchedMints ?? 0} tokens`
+      : "Yellowstone gRPC activo"
+    : "Yellowstone gRPC reconectando (usando WebSocket/sondeo)";
   const body = (
     <>
       <span className={`size-1.5 rounded-full ${g.connected ? "bg-buy" : "bg-warn"}`} aria-hidden />

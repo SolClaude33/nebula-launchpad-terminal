@@ -6,6 +6,7 @@ import { audit, kvSet, logActivity } from "../db";
 import { VaultError } from "../signer";
 import { hasSecret, isUserSetting, remember, saveUserSettings, settingsFor, splitRpcKey, storedSettings, USER_SETTING_KEYS, type SecretName } from "../settings";
 import { JITO_MIN_TIP_LAMPORTS } from "../chain/jito";
+import { normalizeGrpcEndpoint, sameOrigin } from "../chain/grpc";
 import { solToLamports } from "../chain/types";
 import { testIpfsKey } from "../ipfs";
 import { diagnostics } from "../diagnostics";
@@ -72,18 +73,20 @@ export const settingsRoutes =
           setSecret(secret, s.key);
         }
       }
-      if (plain.grpcEndpoint !== undefined && plain.grpcEndpoint !== "") {
-        const s = splitRpcKey(plain.grpcEndpoint);
-        if (s.key) {
-          const cur = secrets.find((x) => x[0] === "grpcToken")![1];
-          if (cur && cur !== s.key) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
-          setSecret("grpcToken", s.key);
-          // Yellowstone gRPC autentica por cabecera x-token: se guarda el origen limpio sin la query del token
-          try {
-            const u = new URL(plain.grpcEndpoint);
-            plain.grpcEndpoint = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
-          } catch {
-            plain.grpcEndpoint = s.url;
+      if (plain.grpcEndpoint !== undefined) {
+        const prevEndpoint = storedSettings(db).grpcEndpoint?.trim() || "";
+        if (plain.grpcEndpoint === "") {
+          // Al apagar gRPC no hace falta borrar el token guardado, salvo que se pida explícitamente
+        } else {
+          const norm = normalizeGrpcEndpoint(plain.grpcEndpoint, ctx.profile);
+          plain.grpcEndpoint = norm.url;
+          const curTok = secrets.find((x) => x[0] === "grpcToken")![1];
+          if (norm.token) {
+            if (curTok && curTok !== norm.token) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
+            setSecret("grpcToken", norm.token);
+          } else if (curTok === undefined && prevEndpoint && !sameOrigin(norm.url, prevEndpoint)) {
+            // Cambiar de origen sin aportar un nuevo token nunca debe enviar el x-token del proveedor anterior al nuevo destino
+            setSecret("grpcToken", "");
           }
         }
       }
@@ -130,21 +133,7 @@ export const settingsRoutes =
       requireAdmin(req.user);
       ctx.auth.assertAdminSession(req.sessionId);
       const { endpoint, token } = z.object({ endpoint: z.string().max(500).optional(), token: z.string().max(500).optional() }).parse(req.body ?? {});
-      let ep = endpoint?.trim();
-      let tok = token?.trim() || undefined;
-      if (ep) {
-        const s = splitRpcKey(ep);
-        if (s.key) {
-          tok ??= s.key;
-          try {
-            const u = new URL(ep);
-            ep = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
-          } catch {
-            ep = s.url;
-          }
-        }
-      }
-      return ctx.chain.testGrpc({ endpoint: ep, token: tok });
+      return ctx.chain.testGrpc({ endpoint: endpoint?.trim(), token: token !== undefined ? token.trim() : undefined });
     });
 
     // REQ-LOG-001: diagnóstico con los secretos redactados (se descarga como JSON)

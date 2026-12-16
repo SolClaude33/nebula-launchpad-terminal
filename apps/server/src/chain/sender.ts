@@ -166,12 +166,12 @@ export class SolanaSender implements TxSender {
         }
       }
     } catch {}
-    // Si Yellowstone gRPC está conectado como canal principal, no abrimos suscripciones WS redundantes.
-    const useWsFallback = !this.opts.grpc?.isConnected();
+    // Solo se omite el WebSocket para los niveles cuyo stream gRPC ya respondió y está sano; el resto mantiene respaldo WS.
+    const wsLevels = levels.filter((level) => !this.opts.grpc?.isStreamReady(level));
     try {
-      conn = useWsFallback ? ((this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null) : null;
+      conn = wsLevels.length > 0 ? ((this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null) : null;
       if (conn && typeof conn.onSignature === "function") {
-        for (const level of levels) {
+        for (const level of wsLevels) {
           const sub = { id: -1, fired: false };
           sub.id = conn.onSignature(
             signature,

@@ -1,4 +1,4 @@
-// Yellowstone gRPC (Geyser streaming): una capa de baja latencia opcional sobre el RPC estándar (p. ej. Shyft Build).
+// Yellowstone gRPC (Geyser streaming): canal principal opcional de baja latencia sobre el RPC estándar (p. ej. Shyft Build).
 // - Multiplexa TODOS los tokens abiertos del Live en un único stream CONFIRMED (transactions.accountInclude),
 //   traduciendo cada mensaje Protobuf a un `RawTx` completo (logs, innerInstructions con ALT, fee y deltas) sin
 //   llamadas extra de `getTransaction`.
@@ -9,7 +9,7 @@
 import Client, { CommitmentLevel, type SubscribeRequest, type SubscribeUpdate, type SubscribeUpdateTransaction } from "@triton-one/yellowstone-grpc";
 import type { Profile } from "@nebula/shared";
 import { b58encode } from "../base58";
-import { remember, scrub } from "../settings";
+import { remember, scrub, splitRpcKey } from "../settings";
 import { isLoopback } from "./rpc";
 import type { RawTx } from "./types";
 
@@ -25,6 +25,9 @@ export type GrpcStatus = {
   error: string | null;
 };
 
+/** Vista reducida de gRPC para cuentas no-admin en /chain/status: sin host, sin errores ni actividad global. */
+export type PublicGrpcStatus = Pick<GrpcStatus, "configured" | "connected" | "latencyMs">;
+
 export type GrpcStream = {
   write(req: SubscribeRequest, cb?: (err?: Error | null) => void): boolean | void;
   on(event: "data", listener: (data: SubscribeUpdate) => void): unknown;
@@ -34,12 +37,24 @@ export type GrpcStream = {
   cancel?: () => void;
 };
 
+type RawGeyserClient = {
+  close?: () => void;
+  ping?: (req: { count: number }, meta: unknown, opts: { deadline: Date }, cb: (err: Error | null, res?: { count: number }) => void) => { cancel?: () => void };
+  getLatestBlockhash?: (
+    req: { commitment?: CommitmentLevel },
+    meta: unknown,
+    opts: { deadline: Date },
+    cb: (err: Error | null, res?: { blockhash: string; lastValidBlockHeight: string }) => void,
+  ) => { cancel?: () => void };
+};
+
 export type GrpcClientLike = {
   subscribe(): Promise<GrpcStream>;
   ping(count: number): Promise<number>;
   getVersion(): Promise<string>;
   getLatestBlockhash?: (commitment?: CommitmentLevel) => Promise<{ blockhash: string; lastValidBlockHeight: string }>;
-  _client?: { close?: () => void };
+  _client?: RawGeyserClient;
+  _getInsecureMetadata?: () => unknown;
 };
 
 export type GrpcClientFactory = (endpoint: string, token?: string) => GrpcClientLike;
@@ -75,6 +90,78 @@ function safeHost(endpoint: string): string | null {
   }
 }
 
+export function sameOrigin(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Valida y normaliza un endpoint de Yellowstone gRPC:
+ * - Rechaza credenciales en userinfo (`user:pass@host`).
+ * - En `mainnet` exige `https://` (nunca enviar `x-token` en claro por HTTP). En `test` exige loopback.
+ * - Si el usuario pegó una query con `?api_key=…`/`?token=…`, extrae el token y deja el origen limpio.
+ * - Si la URL lleva un token incrustado en ruta o subdominio, la rechaza en lugar de persistirla en claro.
+ */
+export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: string; token: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { url: "", token: null };
+  let u: URL;
+  try {
+    u = new URL(trimmed);
+  } catch {
+    throw Object.assign(new Error("El endpoint gRPC debe ser una URL válida (p. ej. https://grpc.ny.shyft.to)."), { statusCode: 400 });
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") {
+    throw Object.assign(new Error("El endpoint gRPC debe usar https:// (o http:// solo en local de pruebas)."), { statusCode: 400 });
+  }
+  if (u.username || u.password) {
+    throw Object.assign(new Error("El endpoint gRPC no puede incluir usuario ni contraseña en la URL; usa el campo Token gRPC (x-token)."), { statusCode: 400 });
+  }
+  if (profile === "test" && !isLoopback(trimmed)) {
+    throw Object.assign(new Error("En el perfil de pruebas, Yellowstone gRPC solo admite direcciones locales (127.0.0.1)."), { statusCode: 400 });
+  }
+  if (profile === "mainnet" && u.protocol !== "https:") {
+    throw Object.assign(new Error("En mainnet, el endpoint gRPC debe usar https:// para proteger el x-token."), { statusCode: 400 });
+  }
+  const split = splitRpcKey(trimmed);
+  if (split.key) {
+    remember(split.key);
+    // Solo se permite extraer si la clave venía en la query; si estaba en ruta o subdominio no se puede limpiar de forma segura.
+    const cleanNoQuery = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+    const recheck = splitRpcKey(cleanNoQuery);
+    if (recheck.key) {
+      throw Object.assign(new Error("La URL de gRPC lleva un token en la ruta o subdominio. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to) y pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
+    }
+    return { url: cleanNoQuery, token: split.key };
+  }
+  return { url: `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}${u.search}`, token: null };
+}
+
+/** Ejecuta una promesa con plazo máximo y limpia siempre el timer (opcionalmente cancela la llamada en vuelo). */
+async function withTimeout<T>(fn: () => Promise<T>, ms: number, msg: string, onTimeout?: () => void): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      fn(),
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => {
+          try {
+            onTimeout?.();
+          } catch {}
+          rej(new Error(msg));
+        }, ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Traduce un `SubscribeUpdateTransaction` de Yellowstone gRPC al `RawTx` completo que usa Nox (`parsePumpEvents`). */
 export function grpcTxToRawTx(update: SubscribeUpdateTransaction): { tx: RawTx; keys: Set<string> } | null {
   const info = update.transaction;
@@ -87,12 +174,14 @@ export function grpcTxToRawTx(update: SubscribeUpdateTransaction): { tx: RawTx; 
   const keyBytes = [...(msg.accountKeys ?? []), ...(meta.loadedWritableAddresses ?? []), ...(meta.loadedReadonlyAddresses ?? [])];
   const keysList = keyBytes.map((b) => b58encode(b));
 
-  const inner = (meta.innerInstructions ?? []).flatMap((ii) =>
-    (ii.instructions ?? []).map((ix) => ({
-      program: keysList[ix.programIdIndex] ?? "",
-      data: ix.data instanceof Uint8Array ? ix.data : new Uint8Array(ix.data),
-    })),
-  );
+  const innerList = meta.innerInstructionsNone
+    ? []
+    : (meta.innerInstructions ?? []).flatMap((ii) =>
+        (ii.instructions ?? []).map((ix) => ({
+          program: keysList[ix.programIdIndex] ?? "",
+          data: ix.data instanceof Uint8Array ? ix.data : new Uint8Array(ix.data),
+        })),
+      );
 
   const deltas: Record<string, bigint> = {};
   (meta.preBalances ?? []).forEach((preStr, j) => {
@@ -108,7 +197,8 @@ export function grpcTxToRawTx(update: SubscribeUpdateTransaction): { tx: RawTx; 
   const logs = meta.logMessages ?? [];
 
   return {
-    tx: { signature, slot, blockTime: null, err, logs, inner, fee, deltas },
+    // Si no llegaron instrucciones internas, dejar `inner: undefined` para que `live.ts` haga fallback ante `Log truncated`.
+    tx: { signature, slot, blockTime: null, err, logs, inner: innerList.length > 0 ? innerList : undefined, fee, deltas },
     keys: new Set(keysList),
   };
 }
@@ -213,15 +303,31 @@ export class YellowstoneGrpc {
     };
   }
 
+  private metaForUnary(): unknown {
+    return this.client._getInsecureMetadata?.();
+  }
+
   /** Comprueba conectividad inicial con `ping(1)` sin abrir un stream innecesario. */
   async probe(): Promise<boolean> {
     if (this.stopped) return false;
     const t = Date.now();
     try {
-      await Promise.race([
-        this.client.ping(1),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 5_000).unref?.()),
-      ]);
+      const raw = this.client._client;
+      const meta = this.metaForUnary();
+      if (raw?.ping && meta !== undefined) {
+        let call: { cancel?: () => void } | undefined;
+        await withTimeout(
+          () =>
+            new Promise<number>((res, rej) => {
+              call = raw.ping!({ count: 1 }, meta, { deadline: new Date(Date.now() + 5_000) }, (err, r) => (err ? rej(err) : res(r?.count ?? 1)));
+            }),
+          5_000,
+          "timeout",
+          () => call?.cancel?.(),
+        );
+      } else {
+        await withTimeout(() => this.client.ping(1), 5_000, "timeout");
+      }
       if (this.stopped) return false;
       this.probeOk = true;
       this.latencyMs = Date.now() - t;
@@ -237,30 +343,51 @@ export class YellowstoneGrpc {
     }
   }
 
-  /** ¿El transporte gRPC está sano para recibir eventos en vivo ahora mismo? */
+  /** ¿El stream específico (`confirmed` o `processed`) recibió confirmación real del servidor y está sano? */
+  isStreamReady(level: "confirmed" | "processed"): boolean {
+    if (this.stopped) return false;
+    return level === "processed" ? this.processedStream.connected : this.confirmedStream.connected;
+  }
+
+  /** ¿El transporte gRPC está sano ahora mismo? Solo es true si el stream demandado ya respondió o, sin demanda, si `probe` pasó. */
   isConnected(): boolean {
     if (this.stopped) return false;
-    const needsConfirmed = this.hasDemand("confirmed");
-    if (needsConfirmed) {
-      if (this.confirmedStream.connected) return true;
-      // Mientras abre el primer stream (y el probe inicial fue OK sin errores), no abrir WS de respaldo antes de tiempo
-      if (this.probeOk && !this.lastError && (this.confirmedStream.connecting || this.confirmedStream.debounceTimer !== null)) return true;
-      return false;
-    }
-    return this.probeOk || this.confirmedStream.connected || this.processedStream.connected;
+    if (this.hasDemand("confirmed")) return this.confirmedStream.connected;
+    if (this.hasDemand("processed")) return this.processedStream.connected;
+    return this.probeOk;
   }
 
   /**
-   * Obtiene el blockhash reciente directo por Yellowstone gRPC (evita un viaje JSON-RPC HTTP al firmar/lanzar).
+   * Obtiene el blockhash reciente directo por Yellowstone gRPC con deadline/cancelación real.
    * Devuelve null si el cliente no lo soporta o si gRPC está caído, para caer al RPC HTTP.
    */
   async getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number } | null> {
-    if (this.stopped || !this.client.getLatestBlockhash || (!this.probeOk && !this.confirmedStream.connected && !this.processedStream.connected)) return null;
+    if (this.stopped || (!this.probeOk && !this.confirmedStream.connected && !this.processedStream.connected)) return null;
     try {
-      const r = await Promise.race([
-        this.client.getLatestBlockhash(CommitmentLevel.CONFIRMED),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 2_000).unref?.()),
-      ]);
+      const raw = this.client._client;
+      const meta = this.metaForUnary();
+      let r: { blockhash: string; lastValidBlockHeight: string };
+      if (raw?.getLatestBlockhash && (meta !== undefined || !this.client.getLatestBlockhash)) {
+        let call: { cancel?: () => void } | undefined;
+        r = await withTimeout(
+          () =>
+            new Promise<{ blockhash: string; lastValidBlockHeight: string }>((res, rej) => {
+              call = raw.getLatestBlockhash!(
+                { commitment: CommitmentLevel.CONFIRMED },
+                meta,
+                { deadline: new Date(Date.now() + 2_000) },
+                (err, resp) => (err || !resp ? rej(err ?? new Error("Sin respuesta")) : res(resp)),
+              );
+            }),
+          2_000,
+          "timeout",
+          () => call?.cancel?.(),
+        );
+      } else if (this.client.getLatestBlockhash) {
+        r = await withTimeout(() => this.client.getLatestBlockhash!(CommitmentLevel.CONFIRMED), 2_000, "timeout");
+      } else {
+        return null;
+      }
       const height = Number(r.lastValidBlockHeight);
       if (!r.blockhash || !Number.isFinite(height)) return null;
       return { blockhash: r.blockhash, lastValidBlockHeight: height };
@@ -326,6 +453,7 @@ export class YellowstoneGrpc {
 
   stop() {
     this.stopped = true;
+    this.probeOk = false;
     this.addressSubs.clear();
     this.sigSubs.processed.clear();
     this.sigSubs.confirmed.clear();
@@ -388,6 +516,10 @@ export class YellowstoneGrpc {
         clearTimeout(m.debounceTimer);
         m.debounceTimer = null;
       }
+      if (m.reconnectTimer) {
+        clearTimeout(m.reconnectTimer);
+        m.reconnectTimer = null;
+      }
       if (m.stream) {
         m.idleTimer = setTimeout(() => {
           m.idleTimer = null;
@@ -412,65 +544,85 @@ export class YellowstoneGrpc {
       await this.openStream(m);
       return;
     }
-    this.writeRequest(m, this.buildRequest(m.level));
+    this.writeRequest(m, m.stream, this.buildRequest(m.level));
   }
 
   private async openStream(m: ManagedStream) {
-    if (this.stopped || m.connecting || m.stream) return;
+    if (this.stopped || !this.hasDemand(m.level) || m.connecting || m.stream) return;
     m.connecting = true;
+    let stream: GrpcStream | null = null;
     try {
-      const stream = await this.client.subscribe();
+      stream = await this.client.subscribe();
+      // Registrar siempre un listener de `error` antes de cualquier cierre/retorno: si el servidor rechaza
+      // (p. ej. UNAUTHENTICATED) tras retirar la última suscripción, nunca se lanza un uncaughtException.
+      const s = stream;
+      s.on("error", (err) => {
+        if (m.stream === s) this.handleDrop(m, s, err);
+      });
       if (this.stopped || !this.hasDemand(m.level)) {
         try {
-          stream.end();
+          s.cancel?.();
+        } catch {}
+        try {
+          s.end();
         } catch {}
         return;
       }
-      m.stream = stream;
-      m.connected = true;
-      m.backoffMs = this.reconnectBaseMs;
-      this.lastError = null;
+      m.stream = s;
+      // No se marca `connected = true` ni se reinicia `backoffMs` hasta recibir el primer dato/pong real del servidor.
+      m.connected = false;
       this.emitStatus();
 
-      stream.on("data", (data) => this.handleData(m, data));
-      stream.on("error", (err) => this.handleDrop(m, err));
-      stream.on("end", () => this.handleDrop(m, new Error("Stream gRPC cerrado por el servidor")));
-      stream.on("close", () => this.handleDrop(m));
+      s.on("data", (data) => {
+        if (m.stream === s) this.handleData(m, data);
+      });
+      s.on("end", () => {
+        if (m.stream === s) this.handleDrop(m, s, new Error("Stream gRPC cerrado por el servidor"));
+      });
+      s.on("close", () => {
+        if (m.stream === s) this.handleDrop(m, s);
+      });
 
-      this.writeRequest(m, this.buildRequest(m.level));
-      this.startKeepalive(m);
+      this.writeRequest(m, s, this.buildRequest(m.level));
+      this.sendPing(m, s);
+      this.startKeepalive(m, s);
     } catch (e) {
-      this.handleDrop(m, e instanceof Error ? e : new Error(String(e)));
+      this.handleDrop(m, stream, e instanceof Error ? e : new Error(String(e)));
     } finally {
       m.connecting = false;
     }
   }
 
-  private writeRequest(m: ManagedStream, req: SubscribeRequest) {
-    if (!m.stream) return;
+  private writeRequest(m: ManagedStream, s: GrpcStream, req: SubscribeRequest) {
+    if (m.stream !== s) return;
     try {
-      m.stream.write(req, (err) => {
-        if (err) this.handleDrop(m, err);
+      s.write(req, (err) => {
+        if (err && m.stream === s) this.handleDrop(m, s, err);
       });
     } catch (e) {
-      this.handleDrop(m, e instanceof Error ? e : new Error(String(e)));
+      if (m.stream === s) this.handleDrop(m, s, e instanceof Error ? e : new Error(String(e)));
     }
   }
 
-  private startKeepalive(m: ManagedStream) {
+  private sendPing(m: ManagedStream, s: GrpcStream) {
+    if (m.stream !== s || this.stopped) return;
+    m.pingId = (m.pingId + 1) % 1_000_000 || 1;
+    m.pingSentAt = Date.now();
+    this.writeRequest(m, s, pingRequest(m.pingId));
+    if (!m.pongTimer) {
+      m.pongTimer = setTimeout(() => {
+        m.pongTimer = null;
+        if (m.stream === s) this.handleDrop(m, s, new Error("Timeout de keepalive gRPC (sin pong)"));
+      }, this.pongTimeoutMs);
+      m.pongTimer.unref?.();
+    }
+  }
+
+  private startKeepalive(m: ManagedStream, s: GrpcStream) {
     if (m.pingTimer) clearInterval(m.pingTimer);
     m.pingTimer = setInterval(() => {
-      if (!m.stream || this.stopped) return;
-      m.pingId = (m.pingId + 1) % 1_000_000;
-      m.pingSentAt = Date.now();
-      this.writeRequest(m, pingRequest(m.pingId));
-      if (!m.pongTimer) {
-        m.pongTimer = setTimeout(() => {
-          m.pongTimer = null;
-          this.handleDrop(m, new Error("Timeout de keepalive gRPC (sin pong)"));
-        }, this.pongTimeoutMs);
-        m.pongTimer.unref?.();
-      }
+      if (m.stream !== s || this.stopped) return;
+      this.sendPing(m, s);
     }, this.pingMs);
     m.pingTimer.unref?.();
   }
@@ -478,6 +630,9 @@ export class YellowstoneGrpc {
   private handleData(m: ManagedStream, data: SubscribeUpdate) {
     if (this.stopped) return;
     this.lastEventAt = Date.now();
+    // El servidor respondió de verdad: ahora sí está conectado y se restablece el backoff
+    m.backoffMs = this.reconnectBaseMs;
+    this.probeOk = true;
     if (!m.connected) {
       m.connected = true;
       this.lastError = null;
@@ -495,8 +650,7 @@ export class YellowstoneGrpc {
       return;
     }
     if (data.ping) {
-      // Responder al ping del servidor para mantener el stream vivo
-      this.writeRequest(m, pingRequest(1));
+      if (m.stream) this.writeRequest(m, m.stream, pingRequest(1));
       return;
     }
     if (data.transaction) {
@@ -528,14 +682,14 @@ export class YellowstoneGrpc {
         }
       };
       notify(m.level);
-      // Un evento confirmed también satisface a quien esperaba processed
       if (m.level === "confirmed") notify("processed");
     }
   }
 
-  private handleDrop(m: ManagedStream, err?: Error) {
+  private handleDrop(m: ManagedStream, source: GrpcStream | null, err?: Error) {
     if (this.stopped) return;
-    const wasOpen = !!m.stream || m.connecting;
+    if (source && m.stream && m.stream !== source) return;
+    const wasActive = !!m.stream || m.connecting;
     this.clearTimers(m, false);
     if (m.stream) {
       const old = m.stream;
@@ -548,16 +702,20 @@ export class YellowstoneGrpc {
       } catch {}
     }
     m.connected = false;
-    if (err) this.lastError = scrub(err.message);
+    // Un fallo del stream invalida el probe optimista anterior
+    if (err) {
+      this.probeOk = false;
+      this.lastError = scrub(err.message);
+    }
     this.emitStatus();
 
     if (!this.hasDemand(m.level)) return;
-    if (m.reconnectTimer || (!wasOpen && !err)) return;
+    if (m.reconnectTimer || (!wasActive && !err)) return;
     const delay = m.backoffMs;
     m.backoffMs = Math.min(m.backoffMs * 2, this.reconnectMaxMs);
     m.reconnectTimer = setTimeout(() => {
       m.reconnectTimer = null;
-      void this.openStream(m);
+      if (this.hasDemand(m.level)) void this.openStream(m);
     }, delay);
     m.reconnectTimer.unref?.();
   }
@@ -596,29 +754,25 @@ export async function testGrpcConnection(opts: {
   profile: Profile;
   clientFactory?: GrpcClientFactory;
 }): Promise<GrpcTestResult> {
-  const endpoint = opts.endpoint.trim();
-  const token = opts.token?.trim() || undefined;
-  if (token) remember(token);
-  if (!endpoint) return { ok: false, message: "Indica el endpoint de Yellowstone gRPC antes de probar." };
-  if (!/^https?:\/\/\S+$/.test(endpoint)) return { ok: false, message: "El endpoint gRPC debe ser una URL http:// o https:// válida." };
-  if (opts.profile === "test" && !isLoopback(endpoint)) {
-    return { ok: false, message: "En el perfil de pruebas, gRPC solo admite direcciones locales (127.0.0.1)." };
+  if (opts.token) remember(opts.token);
+  let normalized: { url: string; token: string | null };
+  try {
+    normalized = normalizeGrpcEndpoint(opts.endpoint, opts.profile);
+  } catch (e) {
+    return { ok: false, message: scrub((e as Error)?.message ?? String(e)) };
   }
+  if (!normalized.url) return { ok: false, message: "Indica el endpoint de Yellowstone gRPC antes de probar." };
+  const token = (opts.token?.trim() || normalized.token || undefined);
+  if (token) remember(token);
   const factory = opts.clientFactory ?? defaultGrpcClientFactory;
-  const client = factory(endpoint, token);
+  const client = factory(normalized.url, token);
   const t = Date.now();
   try {
-    await Promise.race([
-      client.ping(1),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("Sin respuesta tras 5 s.")), 5_000).unref?.()),
-    ]);
+    await withTimeout(() => client.ping(1), 5_000, "Sin respuesta tras 5 s.", () => client._client?.close?.());
     const latencyMs = Date.now() - t;
     let version: string | undefined;
     try {
-      const raw = await Promise.race([
-        client.getVersion(),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 2_000).unref?.()),
-      ]);
+      const raw = await withTimeout(() => client.getVersion(), 2_000, "timeout");
       if (raw) {
         try {
           const parsed = JSON.parse(raw) as { version?: { package?: string; version?: string } };

@@ -61,6 +61,7 @@ type Watcher = {
   busy: boolean;
   /** Se pidió un repaso mientras otro corría (kick): se repite al terminar, no se pierde. */
   again: boolean;
+  againForceSync: boolean;
   lastSyncAt: number;
   historyTimer?: NodeJS.Timeout;
   historyBusy?: boolean;
@@ -114,14 +115,14 @@ export class Live {
     if (!w) {
       const timer = setInterval(() => void this.tick(mint), POLL_MS);
       timer.unref?.();
-      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, lastSyncAt: 0, info: swr(), solUsd: swr(), holders: null, holdersView: new Map(), position: new Map(), error: null };
+      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, againForceSync: false, lastSyncAt: 0, info: swr(), solUsd: swr(), holders: null, holdersView: new Map(), position: new Map(), error: null };
       this.watchers.set(mint, w);
       const ww = w;
       if (chain.reader.onLogs) {
         ww.unsub = chain.reader.onLogs(mint, (tx) => {
-          // Logs truncados sin instrucciones internas (WebSocket): pedir la transacción completa al RPC.
-          // Con Yellowstone gRPC, `tx.inner` ya llega poblado en el evento y no hace falta otra petición.
-          if (tx.logs.some((l) => l.startsWith("Log truncated")) && !tx.inner) void chain.reader.transactions([tx.signature]).then((t) => this.ingest(mint, t), () => {});
+          // Logs truncados sin instrucciones internas: pedir la transacción completa al RPC.
+          // Con Yellowstone gRPC, `tx.inner` ya llega poblado en el evento cuando hay instrucciones internas.
+          if (tx.logs.some((l) => l.startsWith("Log truncated")) && !tx.inner?.length) void chain.reader.transactions([tx.signature]).then((t) => this.ingest(mint, t), () => {});
           else this.ingest(mint, [tx]);
         });
       }
@@ -174,6 +175,7 @@ export class Live {
     if (!w) return;
     if (w.busy) {
       w.again = true;
+      if (forceSync) w.againForceSync = true;
       return;
     }
     if (Date.now() - w.lastAccess > IDLE_MS) return this.stop(mint);
@@ -195,8 +197,10 @@ export class Live {
     } finally {
       w.busy = false;
       if (w.again && this.watchers.get(mint) === w) {
+        const force = w.againForceSync;
         w.again = false;
-        void this.tick(mint);
+        w.againForceSync = false;
+        void this.tick(mint, force);
       }
     }
   }
