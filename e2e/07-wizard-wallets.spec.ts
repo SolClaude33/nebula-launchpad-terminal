@@ -36,21 +36,23 @@ test("en Wallets se configura delay en ms y venta programada en números para De
   const search = page.getByPlaceholder("Buscar por nombre o dirección");
   await search.fill(`WizW ${tag}`);
 
-  // Asignar Dev y programar su venta por tiempo en números (5000 ms, 50 %)
+  // Asignar Dev: los campos de venta en ms ya están visibles y escribir activa la casilla sola
   await page.getByRole("radiogroup", { name: `Papel de ${dev.label}` }).getByRole("radio", { name: "Dev", exact: true }).click();
-  await page.getByRole("checkbox", { name: `Venta programada de ${dev.label}` }).check();
   await page.getByLabel(`Milisegundos hasta la venta de ${dev.label}`).fill("5000");
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${dev.label}` })).toBeChecked();
   await page.getByLabel(`Porcentaje de venta de ${dev.label}`).fill("50");
 
-  // Asignar Bundle sin venta activa (se ve «+ Venta»)
+  // Asignar Bundle sin venta activa: la casilla sigue sin marcar, pero los campos en ms ya están visibles
   await page.getByRole("radiogroup", { name: `Papel de ${bundle.label}` }).getByRole("radio", { name: "Bundle", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${bundle.label}` })).not.toBeChecked();
+  await expect(page.getByLabel(`Milisegundos hasta la venta de ${bundle.label}`)).toBeVisible();
 
   // Asignar Snipe, escribir delay en ms (pasa solo a modo Pro) y programar venta por market cap (75 K$, 80 %)
   await page.getByRole("radiogroup", { name: `Papel de ${snipe.label}` }).getByRole("radio", { name: "Snipe", exact: true }).click();
   await page.getByLabel(`Delay antes de la compra de ${snipe.label}, en ms`).fill("1500");
-  await page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` }).check();
   await page.getByRole("radiogroup", { name: `Tipo de venta de ${snipe.label}` }).getByRole("radio", { name: "K$", exact: true }).click();
   await page.getByLabel(`Market cap en miles de USD para la venta de ${snipe.label}`).fill("75");
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` })).toBeChecked();
   await page.getByLabel(`Porcentaje de venta de ${snipe.label}`).fill("80");
 
   // Se refleja en el catálogo lateral y no hay desborde horizontal a 1920×1080 ni 1280×720
