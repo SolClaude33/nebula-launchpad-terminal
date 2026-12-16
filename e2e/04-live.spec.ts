@@ -56,6 +56,22 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   await side.dblclick();
   await trades.dblclick();
   await expect.poll(chartWidth).toBe(before);
+
+  // El gráfico no se recentra solo tras hacer zoom o arrastrar, incluso mientras avanza el reloj en un token recién lanzado
+  const canvas = page.getByRole("img", { name: "Gráfico de velas del market cap en vivo" });
+  const box = (await canvas.boundingBox())!;
+  await expect.poll(() => canvas.getAttribute("data-range")).not.toBeNull();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await page.mouse.wheel(0, -240);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.5, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.getByRole("button", { name: /Recentrar/ })).toBeVisible();
+  const lockedRange = await canvas.getAttribute("data-range");
+  await page.waitForTimeout(3_500);
+  expect(await canvas.getAttribute("data-range")).toBe(lockedRange);
+  await page.getByRole("button", { name: /Recentrar/ }).click();
+  await expect(page.getByRole("button", { name: /Recentrar/ })).toBeHidden();
 });
 
 test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el monto rápido desde la carpeta y el P&L se actualiza", async ({ page }) => {

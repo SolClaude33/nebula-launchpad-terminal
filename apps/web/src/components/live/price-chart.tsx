@@ -74,6 +74,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const volume = useRef<ISeriesApi<"Histogram"> | null>(null);
   const [bubbles, setBubbles] = useState(true);
   const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator ?? null);
+  const mint = useLive((s) => s.mint);
   const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const [frame, setFrame] = useState<FrameId>("Todo");
   const seconds = useLive((s) => s.seconds);
@@ -142,25 +143,35 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     secRef.current = sec;
   }, [fmtValue, sec]);
 
-  // La vista (qué tramo se ve) la coloca el gráfico SOLO al abrir, al cambiar de marco y mientras el operador no la
-  // toque. En cuanto arrastra o hace zoom, manda él: nada la recoloca hasta que pulsa «Recentrar» o cambia de marco.
+  // La vista (qué tramo se ve) la coloca el gráfico SOLO al abrir, al cambiar de marco o al pulsar «Recentrar».
+  // En cuanto el operador arrastra o hace zoom, manda él: nada la recoloca ni aunque entren trades, cambie SOL/USD o cargue historial.
   const follow = useRef(true);
   const [moved, setMoved] = useState(false);
-  // lo último pintado: para no repetir setData cuando el sondeo trae los mismos trades
-  const painted = useRef<{ data: Candle[]; frame: FrameId; fresh: boolean; now: number; sec: number } | null>(null);
-  // la última colocación automática: se repite si cambia el tamaño del gráfico (ventana, divisor, barra lateral)
-  const placed = useRef<{ total: number; fresh: boolean } | null>(null);
+  // lo último pintado: para no repetir setData cuando el sondeo trae los mismos trades ni recentrar sin motivo
+  const painted = useRef<{ mint: string | null; data: Candle[]; frame: FrameId; fresh: boolean; now: number; sec: number; total: number; lastTime: number } | null>(null);
   // ¿caben las etiquetas de las operaciones propias junto a las flechas?
   const [roomy, setRoomy] = useState(true);
 
-  /** Coloca la vista: `total` posiciones pintadas (velas + huecos). */
-  const place = useCallback((total: number, isFresh: boolean) => {
+  /** Coloca la vista inicial: `total` posiciones pintadas (velas + huecos). */
+  const place = useCallback((total: number, isFresh: boolean, isWhole: boolean) => {
     const ts = chart.current?.timeScale();
     if (!ts) return;
-    placed.current = { total, fresh: isFresh };
     if (isFresh) ts.setVisibleLogicalRange({ from: -2.5, to: Math.max(MIN_SLOTS, total) + 1.5 });
-    else ts.setVisibleLogicalRange({ from: Math.min(-2.5, total - MIN_SLOTS), to: total + 3.5 });
+    else if (isWhole) ts.setVisibleLogicalRange({ from: -2.5, to: Math.max(MIN_SLOTS, total) + 3.5 });
+    else {
+      const span = Math.max(MIN_SLOTS, Math.min(total, 90));
+      ts.setVisibleLogicalRange({ from: total - span - 1.5, to: total + 3.5 });
+    }
   }, []);
+
+  // Al cambiar de token, volver a vista automática limpia
+  useEffect(() => {
+    follow.current = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reinicio de estado visual al cambiar de mint
+    setMoved(false);
+    lockSec(null);
+    painted.current = null;
+  }, [mint]);
 
   // Crear el gráfico una vez
   useEffect(() => {
@@ -209,25 +220,25 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
       setHover(d ? { time: d.time, open: d.open, high: d.high, low: d.low, close: d.close, vol: v?.value ?? 0 } : null);
     });
     c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
-      if (r && r.to > r.from) setRoomy(c.timeScale().width() / (r.to - r.from) >= LABEL_SPACING);
+      if (r && r.to > r.from) {
+        setRoomy(c.timeScale().width() / (r.to - r.from) >= LABEL_SPACING);
+        host.dataset.range = `${r.from.toFixed(2)},${r.to.toFixed(2)}`;
+      }
     });
 
-    // El operador movió la vista: rueda (zoom) o arrastre con el botón pulsado
+    // El operador movió la vista: rueda (zoom), arrastre con botón pulsado o gesto táctil (capture: true para no perder eventos del lienzo)
     const take = () => {
-      lockSec(secRef.current);
+      if (!follow.current) return;
       follow.current = false;
+      lockSec(secRef.current);
       setMoved(true);
     };
-    const onMove = (e: PointerEvent) => e.buttons === 1 && take();
-    host.addEventListener("wheel", take, { passive: true });
-    host.addEventListener("pointermove", onMove);
-    // Al cambiar de tamaño el gráfico conserva el ancho de vela, no el tramo: si la vista sigue siendo automática,
-    // se vuelve a colocar para que no queden las velas descolgadas en mitad del hueco.
-    const ro = new ResizeObserver(() => {
-      const p = placed.current;
-      if (p && follow.current) requestAnimationFrame(() => follow.current && place(p.total, p.fresh));
-    });
-    ro.observe(host);
+    const onMove = (e: PointerEvent) => {
+      if (e.buttons !== 0) take();
+    };
+    host.addEventListener("wheel", take, { passive: true, capture: true });
+    host.addEventListener("pointermove", onMove, { capture: true });
+    host.addEventListener("touchmove", take, { passive: true, capture: true });
 
     // Re-tematizar cuando cambia data-theme
     const mo = new MutationObserver(() => {
@@ -239,15 +250,15 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
 
     return () => {
       mo.disconnect();
-      ro.disconnect();
-      host.removeEventListener("wheel", take);
-      host.removeEventListener("pointermove", onMove);
+      host.removeEventListener("wheel", take, { capture: true });
+      host.removeEventListener("pointermove", onMove, { capture: true });
+      host.removeEventListener("touchmove", take, { capture: true });
       c.remove();
       chart.current = null;
       series.current = null;
       volume.current = null;
     };
-  }, [place]);
+  }, []);
 
   // El reloj de la escala: la posición de «ahora» en el marco elegido. Solo cambia cuando empieza una vela nueva.
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
@@ -270,50 +281,94 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     setFrame(id);
   };
 
-  // Datos: setData cuando cambia el conjunto (marco, unidad, velas nuevas de golpe, reloj de un token reciente) y
-  // update incremental en vivo. La vista solo se toca si sigue siendo automática.
+  // Datos: setData solo al abrir/cambiar marco/unidad/historial y update incremental en vivo.
+  // Nunca recentra automáticamente tras la colocación inicial: preserva el rango lógico del usuario en cualquier setData.
   useEffect(() => {
     const s = series.current;
     if (!s || data.length === 0) return;
     const v = volume.current;
+    const scale = chart.current?.timeScale();
     const toBar = (c: Candle) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close });
     const [up, down] = [volumeColor("buy"), volumeColor("sell")];
     const toVol = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.vol, color: c.close >= c.open ? up : down });
     const last = data[data.length - 1];
     const was = painted.current;
-    const reframed = !was || was.frame !== frame || was.sec !== sec || was.fresh !== fresh;
-    if (!reframed && was.data === data && (!fresh || was.now === nowSlot)) return;
-    let total = data.length;
+    const reframed = !was || was.mint !== mint || was.frame !== frame || was.sec !== sec;
+    if (!reframed && was.data === data) {
+      // Solo avanzó el reloj (nowSlot) en un token recién lanzado: si el usuario movió el gráfico no tocar nada;
+      // si sigue en automático, añadir el hueco nuevo con update() incremental (sin setData ni recentrar).
+      if (!fresh || !follow.current || nowSlot <= was.now) return;
+      let added = 0;
+      let lastTime = was.lastTime;
+      for (let t = Math.max(last.time, was.lastTime) + sec; t <= nowSlot && was.total + added < data.length + freshBars; t += sec) {
+        s.update({ time: t as UTCTimestamp });
+        v?.update({ time: t as UTCTimestamp });
+        lastTime = t;
+        added++;
+      }
+      if (added > 0) painted.current = { ...was, now: nowSlot, total: was.total + added, lastTime };
+      return;
+    }
+
     const previous = was?.data ?? [];
-    const canAppend = !reframed && !fresh && data.length >= previous.length && data.length <= previous.length + 1 &&
+    const canAppend =
+      !reframed &&
+      data.length >= previous.length &&
+      data.length <= previous.length + 1 &&
+      last.time >= (was?.lastTime ?? 0) &&
       previous.every((b, i) => {
         const next = data[i];
-        return b.time === next.time && (i === data.length - 1 ||
-          (b.open === next.open && b.high === next.high && b.low === next.low && b.close === next.close && b.vol === next.vol));
+        return (
+          b.time === next.time &&
+          (i === data.length - 1 ||
+            (b.open === next.open && b.high === next.high && b.low === next.low && b.close === next.close && b.vol === next.vol))
+        );
       });
+
     if (canAppend) {
       s.update(toBar(last));
       v?.update(toVol(last));
-    } else {
-      const scale = chart.current?.timeScale();
-      const range = !follow.current && scale ? scale.getVisibleRange() : null;
-      const gaps: { time: UTCTimestamp }[] = [];
-      if (fresh) for (let t = last.time + sec; t <= nowSlot && gaps.length < freshBars; t += sec) gaps.push({ time: t as UTCTimestamp });
-      s.setData([...data.map(toBar), ...gaps]);
-      v?.setData([...data.map(toVol), ...gaps]);
-      total += gaps.length;
-      if (range && range.from !== range.to && previous[0]?.time !== data[0].time) scale?.setVisibleRange(range);
+      const newTotal = last.time > was!.lastTime ? was!.total + 1 : was!.total;
+      painted.current = { mint, data, frame, fresh, now: nowSlot, sec, total: newTotal, lastTime: Math.max(was!.lastTime, last.time) };
+      return;
     }
-    if (follow.current && (fresh || reframed || previous.length !== data.length)) place(total, fresh);
-    painted.current = { data, frame, fresh, now: nowSlot, sec };
-  }, [data, frame, solUsd, fresh, freshBars, nowSlot, sec, place]);
+
+    const prevLogical = scale ? scale.getVisibleLogicalRange() : null;
+    const gaps: { time: UTCTimestamp }[] = [];
+    if (fresh) for (let t = last.time + sec; t <= nowSlot && gaps.length < freshBars; t += sec) gaps.push({ time: t as UTCTimestamp });
+    const total = data.length + gaps.length;
+    const lastTime = gaps.length > 0 ? Number(gaps[gaps.length - 1].time) : last.time;
+    s.setData([...data.map(toBar), ...gaps]);
+    v?.setData([...data.map(toVol), ...gaps]);
+
+    const prepended = !reframed && previous.length > 0 && data[0].time < previous[0].time;
+    if (reframed && follow.current) {
+      place(total, fresh, frame === "Todo");
+    } else if (prepended && frame === "Todo" && follow.current) {
+      place(total, fresh, true);
+    } else if (prevLogical && scale) {
+      if (prepended) {
+        const shift = Math.max(0, data.findIndex((b) => b.time >= previous[0].time));
+        scale.setVisibleLogicalRange({ from: prevLogical.from + shift, to: prevLogical.to + shift });
+      } else if (!follow.current) {
+        scale.setVisibleLogicalRange(prevLogical);
+      } else {
+        const delta = total - (was?.total ?? total);
+        const atRightEdge = prevLogical.to >= (was?.total ?? total) - 1.5;
+        scale.setVisibleLogicalRange(
+          delta > 0 && atRightEdge ? { from: prevLogical.from + delta, to: prevLogical.to + delta } : prevLogical,
+        );
+      }
+    }
+    painted.current = { mint, data, frame, fresh, now: nowSlot, sec, total, lastTime };
+  }, [mint, data, frame, solUsd, fresh, freshBars, nowSlot, sec, place]);
 
   const recenter = () => {
     follow.current = true;
     setMoved(false);
     lockSec(null);
     const gaps = fresh ? Math.min(freshBars, Math.max(0, Math.round((nowSlot - data[data.length - 1].time) / sec))) : 0;
-    place(data.length + gaps, fresh);
+    place(data.length + gaps, fresh, frame === "Todo");
     series.current?.priceScale().applyOptions({ autoScale: true });
   };
 
