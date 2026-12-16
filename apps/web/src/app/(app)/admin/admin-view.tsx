@@ -96,7 +96,7 @@ function AdminPanel({ meId }: { meId: string }) {
           <p className="telemetry">Sistema</p>
           <h1 className="font-display mt-1 text-[22px] tracking-[-0.01em]">Administración</h1>
           <p className="mt-1 max-w-[680px] text-[13px] text-muted">
-            Cuentas, carga del servidor y registro del sistema. Aquí no se ve nada de las wallets de nadie: ni direcciones, ni saldos, ni claves. La conexión, Pinata y Jito se configuran en{" "}
+            Cuentas, carga del servidor y registro del sistema. Aquí no se ve nada de las wallets de nadie: ni direcciones, ni saldos, ni claves. La conexión, Yellowstone gRPC, Pinata y Jito se configuran en{" "}
             <Link href="/settings" className="text-accent underline underline-offset-2">
               Ajustes
             </Link>
@@ -142,13 +142,15 @@ function AdminPanel({ meId }: { meId: string }) {
 function LoadSection({ system }: { system: AdminSystem | null }) {
   const l = system?.load;
   const lim = system?.limits;
+  const g = system?.grpc;
+  const liveHint = g?.configured ? (g.connected ? `gRPC · ${g.latencyMs ?? "N/D"} ms` : "gRPC reconectando") : "indexers abiertos";
   const tiles: [string, string | number | undefined, string?][] = [
     ["Lanzamientos en curso", l?.launchesRunning, lim ? `máx. ${lim.launchesPerUser} por cuenta` : undefined],
     ["Programados", l?.launchesScheduled],
     ["Órdenes en marcha", l?.ordersRunning, lim ? `máx. ${lim.manualOrdersPerUser} manuales por cuenta` : undefined],
     ["Automatizaciones activas", l?.automationsRunning],
     ["Búsquedas vanity", l && lim ? `${l.vanityRunning} / ${lim.vanityTotal}` : undefined, lim ? `máx. ${lim.vanityPerUser} por cuenta` : undefined],
-    ["Tokens en el Live", l?.liveIndexers, "indexers abiertos"],
+    ["Tokens en el Live", l?.liveIndexers, liveHint],
     ["Sesiones abiertas", l?.sessions],
   ];
   return (

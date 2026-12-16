@@ -26,7 +26,9 @@ export const settingsRoutes =
     const read = (user: SessionUser, sessionId: string | null): SettingsDto => {
       const db = ctx.db();
       const s = settingsFor(db, user.id);
-      if (user.role === "admin" && ctx.auth.adminSessionAlive(sessionId)) return { ...s, ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey") };
+      if (user.role === "admin" && ctx.auth.adminSessionAlive(sessionId)) {
+        return { ...s, ipfsKeySet: hasSecret(db, "ipfsKey"), rpcKeySet: hasSecret(db, "rpcKey"), rpcBackupKeySet: hasSecret(db, "rpcBackupKey"), grpcTokenSet: hasSecret(db, "grpcToken") };
+      }
       return { ...Object.fromEntries(USER_SETTING_KEYS.map((k) => [k, s[k]])), jitoEnabled: s.jitoEnabled, snipeEarly: s.snipeEarly } as SettingsDto;
     };
 
@@ -41,8 +43,8 @@ export const settingsRoutes =
       // Preferencias de la cuenta (cualquiera) aparte de lo global (solo el admin): una cuenta normal que toca algo
       // global recibe 403 y no se guarda nada
       const prefs = Object.fromEntries(Object.entries(body).filter(([k]) => isUserSetting(k)));
-      const { ipfsKey, rpcKey, rpcBackupKey, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
-      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined) {
+      const { ipfsKey, rpcKey, rpcBackupKey, grpcToken, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
+      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined || grpcToken !== undefined) {
         requireAdmin(me);
         // la foto de la sesión es de cuando llegó la petición: tras leer el cuerpo se vuelve a mirar en la base
         ctx.auth.assertAdminSession(req.sessionId);
@@ -51,6 +53,7 @@ export const settingsRoutes =
         ["ipfsKey", ipfsKey?.trim()],
         ["rpcKey", rpcKey?.trim()],
         ["rpcBackupKey", rpcBackupKey?.trim()],
+        ["grpcToken", grpcToken?.trim()],
       ];
       const setSecret = (name: SecretName, v: string | undefined) => secrets.splice(secrets.findIndex((s) => s[0] === name), 1, [name, v]);
       for (const [field, secret] of [
@@ -67,6 +70,21 @@ export const settingsRoutes =
           const cur = secrets.find((x) => x[0] === secret)![1];
           if (cur && cur !== s.key) throw Object.assign(new Error("La URL lleva una clave distinta de la indicada en el campo de clave."), { statusCode: 400 });
           setSecret(secret, s.key);
+        }
+      }
+      if (plain.grpcEndpoint !== undefined && plain.grpcEndpoint !== "") {
+        const s = splitRpcKey(plain.grpcEndpoint);
+        if (s.key) {
+          const cur = secrets.find((x) => x[0] === "grpcToken")![1];
+          if (cur && cur !== s.key) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
+          setSecret("grpcToken", s.key);
+          // Yellowstone gRPC autentica por cabecera x-token: se guarda el origen limpio sin la query del token
+          try {
+            const u = new URL(plain.grpcEndpoint);
+            plain.grpcEndpoint = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+          } catch {
+            plain.grpcEndpoint = s.url;
+          }
         }
       }
       // F2 · bloque 5: con Jito activo, la propina tiene que llegar al mínimo que acepta Jito (1.000 lamports)
@@ -86,7 +104,7 @@ export const settingsRoutes =
         }
       }
       // la priority fee y la propina se leen en cada envío (por cuenta): no hace falta reconectar
-      if (Object.keys(plain).some((k) => k.startsWith("rpc")) || changedSecrets.some((n) => n.startsWith("rpc"))) {
+      if (Object.keys(plain).some((k) => k.startsWith("rpc") || k.startsWith("grpc")) || changedSecrets.some((n) => n.startsWith("rpc") || n.startsWith("grpc"))) {
         ctx.live.stopAll();
         ctx.chain.reload();
       }
@@ -105,6 +123,28 @@ export const settingsRoutes =
       ctx.auth.assertAdminSession(req.sessionId);
       const { key } = z.object({ key: z.string().max(2000).optional() }).parse(req.body ?? {});
       return testIpfsKey(ctx, key?.trim() || undefined);
+    });
+
+    // Comprueba la conexión de Yellowstone gRPC (guardada o nueva sin guardar), solo admin
+    app.post("/settings/grpc/test", async (req) => {
+      requireAdmin(req.user);
+      ctx.auth.assertAdminSession(req.sessionId);
+      const { endpoint, token } = z.object({ endpoint: z.string().max(500).optional(), token: z.string().max(500).optional() }).parse(req.body ?? {});
+      let ep = endpoint?.trim();
+      let tok = token?.trim() || undefined;
+      if (ep) {
+        const s = splitRpcKey(ep);
+        if (s.key) {
+          tok ??= s.key;
+          try {
+            const u = new URL(ep);
+            ep = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+          } catch {
+            ep = s.url;
+          }
+        }
+      }
+      return ctx.chain.testGrpc({ endpoint: ep, token: tok });
     });
 
     // REQ-LOG-001: diagnóstico con los secretos redactados (se descarga como JSON)

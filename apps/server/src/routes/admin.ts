@@ -72,13 +72,15 @@ export const adminRoutes =
       return found(id);
     });
 
-    app.get("/admin/system", async () =>
-      systemLoad(ctx.db(), {
+    app.get("/admin/system", async () => {
+      const g = ctx.chain.state().grpc;
+      return systemLoad(ctx.db(), {
         vanityRunning: ctx.vanity.runningCount(),
         liveIndexers: ctx.live.watching(),
         limits: { launchesPerUser: LAUNCHES_PER_USER, manualOrdersPerUser: MAX_RUNNING_MANUAL, vanityPerUser: VANITY_PER_USER, vanityTotal: VANITY_TOTAL },
-      }),
-    );
+        grpc: { configured: g.configured, connected: g.connected, host: g.host, latencyMs: g.latencyMs, streams: g.streams, watchedMints: g.watchedMints, error: g.error },
+      });
+    });
 
     app.get("/admin/audit", async (req) => {
       const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(500).default(200) }).parse(req.query);

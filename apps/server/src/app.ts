@@ -14,6 +14,7 @@ import { Auth, AuthError } from "./auth";
 import { walletRoutes } from "./routes/wallets";
 import { settingsRoutes } from "./routes/settings";
 import { chainRoutes } from "./routes/chain";
+import type { GrpcClientFactory } from "./chain/grpc";
 import { ChainManager } from "./chain-manager";
 import { isNetworkError } from "./chain/rpc";
 import { Operations } from "./operations";
@@ -112,8 +113,12 @@ export const REDACT_PATHS = [
   "*.keys",
   "ipfsKey",
   "rpcKey",
+  "grpcToken",
   "*.ipfsKey",
   "*.rpcKey",
+  "*.grpcToken",
+  "x-token",
+  "*.x-token",
   "body",
   "*.body",
 ];
@@ -141,6 +146,7 @@ export type BuildOpts = {
   chainMode?: "rpc" | "mock";
   clock?: () => number;
   ipfs?: { pinata: PinataEndpoints; fetch?: typeof fetch };
+  grpcClientFactory?: GrpcClientFactory;
 };
 
 /** Rutas sin sesión. Todo lo demás exige una cookie válida. */
@@ -285,7 +291,7 @@ export async function buildApp(opts: BuildOpts) {
   vault.onLock(() => pauseRunningTasks(getDb(), "lock"));
 
   const logger = createLogger(opts.dataDir, opts.logToStdout ?? true);
-  chainManager = new ChainManager({ profile: opts.profile, mode: opts.chainMode ?? "rpc", db: getDb, vault, log: (m) => logger.info(m) });
+  chainManager = new ChainManager({ profile: opts.profile, mode: opts.chainMode ?? "rpc", db: getDb, vault, log: (m) => logger.info(m), grpcClientFactory: opts.grpcClientFactory });
   chainManager.reload();
   // La clave del RPC solo se descifra con la bóveda abierta: se reconecta al abrirla y, si la usa, se suelta al bloquear
   vault.onUnlock(() => {

@@ -73,6 +73,10 @@ Verificación: `pnpm typecheck`, `pnpm lint`, `pnpm test`; Ajustes revisado a oj
 
 Pegar otra vez las URL anteriores (o el RPC público) en Ajustes. No hay migración de datos ni cambios en la base.
 
-## Más adelante (no forma parte del cambio)
+## Yellowstone gRPC (implementado)
 
-**Yellowstone gRPC** (incluido en Build, 10 conexiones) es lo que hace interesante a Shyft: transacciones en streaming antes y con más fiabilidad que el WebSocket. Mejoraría el Live (`live.ts`) y la detección de la creación para el snipe. Es una función grande (dependencia nueva, reconexión, filtros por mint y por cuenta de la curva, tests contra Surfpool, que no ofrece gRPC), así que iría como bloque propio con revisión del plan por Codex. Solo merece la pena si en mainnet se nota lentitud en el Live o en el snipe; medir antes.
+**Yellowstone gRPC** (incluido en Shyft Build, 10 conexiones) está integrado como capa opcional de streaming en `apps/server/src/chain/grpc.ts` (paquete `@triton-one/yellowstone-grpc@4.0.2`, JS puro sobre `@grpc/grpc-js`):
+
+- **Configuración (solo admin):** en Ajustes → **Yellowstone gRPC**, pegar el endpoint regional del panel de Shyft (para Railway US East: New York, p. ej. `https://grpc.ny.shyft.to`) y el `x-token` de gRPC (guardado cifrado en `setting_secret` como `grpcToken`). El botón **Probar** verifica la conexión con `ping` y `getVersion` antes de guardar.
+- **Cómo opera:** multiplexa todos los tokens abiertos del Live en un único stream `CONFIRMED` (`transactions.accountInclude`), traduciendo Protobuf a `RawTx` completo (logs, `innerInstructions` con ALT, fee y deltas) sin llamadas extra de `getTransaction`. Cuando hay una creación o bundle en marcha, abre un segundo stream ligero `PROCESSED` (`transactionsStatus`) para acelerar `watchSignature` / `onLanded` (snipe anticipado).
+- **Respaldo automático:** si se deja vacío, se desconecta o se corre en el perfil `test` (Surfpool), Nox usa automáticamente el WebSocket y el sondeo de 2 s sin duplicar trades. En el perfil `test` se bloquean endpoints gRPC remotos.

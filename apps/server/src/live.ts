@@ -116,8 +116,9 @@ export class Live {
       const ww = w;
       if (chain.reader.onLogs) {
         ww.unsub = chain.reader.onLogs(mint, (tx) => {
-          // Logs truncados: se pide la transacción completa para leer los eventos de las instrucciones internas
-          if (tx.logs.some((l) => l.startsWith("Log truncated"))) void chain.reader.transactions([tx.signature]).then((t) => this.ingest(mint, t), () => {});
+          // Logs truncados sin instrucciones internas (WebSocket): pedir la transacción completa al RPC.
+          // Con Yellowstone gRPC, `tx.inner` ya llega poblado en el evento y no hace falta otra petición.
+          if (tx.logs.some((l) => l.startsWith("Log truncated")) && !tx.inner) void chain.reader.transactions([tx.signature]).then((t) => this.ingest(mint, t), () => {});
           else this.ingest(mint, [tx]);
         });
       }

@@ -36,8 +36,8 @@ const PATTERNS: [RegExp, string][] = [
   // arrays de 64 o 32 bytes (formato del CLI de Solana, o una semilla)
   [/\[\s*(?:\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g, "[clave-redactada]"],
   [/\[\s*(?:\d{1,3}\s*,\s*){31}\d{1,3}\s*\]/g, "[clave-redactada]"],
-  // claves de API y secretos con nombre: "apiKey": "…", x-api-key: …, password=…
-  [/((?:x-)?(?:api[-_]?key|apikey|secret(?:[-_]?key)?|private[-_]?key|password|passphrase|jwt|(?:access|auth|api|session|bearer|refresh)[-_]?token)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\{key\}|\[|true\b|false\b|null\b)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redactado]"],
+  // claves de API y secretos con nombre: "apiKey": "…", x-api-key: …, x-token: …, password=…
+  [/((?:x-)?(?:api[-_]?key|apikey|secret(?:[-_]?key)?|private[-_]?key|password|passphrase|jwt|x-token|(?:access|auth|api|session|bearer|refresh)[-_]?token)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\{key\}|\[|true\b|false\b|null\b)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redactado]"],
   // JWT (Pinata y similares)
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[jwt-redactado]"],
   // credenciales en URL

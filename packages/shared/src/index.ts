@@ -116,6 +116,7 @@ export type TempPasswordResult = { user: AdminUser; password: string };
 export type AdminSystem = {
   load: { launchesRunning: number; launchesScheduled: number; ordersRunning: number; automationsRunning: number; vanityRunning: number; liveIndexers: number; sessions: number };
   limits: { launchesPerUser: number; manualOrdersPerUser: number; vanityPerUser: number; vanityTotal: number };
+  grpc?: { configured: boolean; connected: boolean; host: string | null; latencyMs: number | null; streams: number; watchedMints: number; error: string | null };
 };
 
 export type AuditEntry = { id: number; at: number; kind: string; detail: string; actor: string | null };
@@ -176,6 +177,8 @@ export const SettingsFields = z.object({
   rpcPrimaryWs: z.string(),
   rpcBackupHttp: z.string(),
   rpcBackupWs: z.string(),
+  /** Yellowstone gRPC (streaming de transacciones Geyser, p. ej. Shyft Build: https://grpc.ny.shyft.to). Vacío = apagado. */
+  grpcEndpoint: z.string(),
   /**
    * F2 · bloque 5: Jito como vía de envío opcional. Con `jitoEnabled`, cada compra, venta y creación lleva una
    * propina (`jitoTipSol`) a una cuenta oficial de Jito y sale también por el Block Engine (`jitoEndpoint`).
@@ -208,6 +211,7 @@ export const SettingsFields = z.object({
   ipfsKeySet: z.boolean(),
   rpcKeySet: z.boolean(),
   rpcBackupKeySet: z.boolean(),
+  grpcTokenSet: z.boolean(),
 });
 export type SettingsFields = z.infer<typeof SettingsFields>;
 /**
@@ -215,8 +219,8 @@ export type SettingsFields = z.infer<typeof SettingsFields>;
  * `jitoEnabled` y `snipeEarly`, nunca las URL del RPC, los límites, la pasarela ni si hay claves guardadas.
  */
 export const SettingsDto = SettingsFields.partial({
-  rpcPrimaryHttp: true, rpcPrimaryWs: true, rpcBackupHttp: true, rpcBackupWs: true, jitoEndpoint: true, ipfsGateway: true,
-  rpcMaxRps: true, rpcSendPerSec: true, ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true,
+  rpcPrimaryHttp: true, rpcPrimaryWs: true, rpcBackupHttp: true, rpcBackupWs: true, grpcEndpoint: true, jitoEndpoint: true, ipfsGateway: true,
+  rpcMaxRps: true, rpcSendPerSec: true, ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true, grpcTokenSet: true,
 });
 export type SettingsDto = z.infer<typeof SettingsDto>;
 const rpcUrl = (ws: boolean) =>
@@ -225,13 +229,14 @@ const rpcUrl = (ws: boolean) =>
     .trim()
     .max(500)
     .refine((v) => v === "" || (ws ? /^wss?:\/\/\S+$/ : /^https?:\/\/\S+$/).test(v), ws ? "URL ws:// o wss:// completa" : "URL http:// o https:// completa");
-export const PutSettingsBody = SettingsFields.omit({ ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true })
+export const PutSettingsBody = SettingsFields.omit({ ipfsKeySet: true, rpcKeySet: true, rpcBackupKeySet: true, grpcTokenSet: true })
   .partial()
   .extend({
     rpcPrimaryHttp: rpcUrl(false).optional(),
     rpcPrimaryWs: rpcUrl(true).optional(),
     rpcBackupHttp: rpcUrl(false).optional(),
     rpcBackupWs: rpcUrl(true).optional(),
+    grpcEndpoint: rpcUrl(false).optional(),
     ipfsGateway: z
       .string()
       .trim()
@@ -247,6 +252,7 @@ export const PutSettingsBody = SettingsFields.omit({ ipfsKeySet: true, rpcKeySet
     ipfsKey: z.string().max(2000).optional(),
     rpcKey: z.string().max(500).optional(),
     rpcBackupKey: z.string().max(500).optional(),
+    grpcToken: z.string().max(500).optional(),
   });
 
 /** Jito: Block Engine global por defecto y propina mínima que acepta (1.000 lamports, docs.jito.wtf). */

@@ -24,6 +24,7 @@ export function StatusBar() {
   return (
     <footer aria-label="Estado" className="statusbar shell-anim" style={{ left: "var(--sidebar-w)" }}>
       <RpcStatus />
+      <GrpcStatus />
       <JitoStatus />
       <SolPrice />
       <span className="telemetry ml-auto text-[10px]">{profile === "mainnet" ? "mainnet" : "perfil de pruebas"}</span>
@@ -61,6 +62,30 @@ function RpcStatus() {
       )}
       {st.usingBackup && <span className="text-warn">· respaldo</span>}
       {st.mode === "mock" && <span className="text-muted">· simulado</span>}
+    </span>
+  );
+}
+
+/** Estado del streaming Yellowstone gRPC cuando el admin lo tiene configurado. */
+function GrpcStatus() {
+  const g = useChain((s) => s.status?.grpc);
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
+  if (!g?.configured) return null;
+  const cls = g.connected ? "text-buy" : "text-warn";
+  const title = g.connected ? `Yellowstone gRPC · ${g.streams} streams · ${g.watchedMints} tokens` : "Yellowstone gRPC reconectando (usando WebSocket/sondeo)";
+  const body = (
+    <>
+      <span className={`size-1.5 rounded-full ${g.connected ? "bg-buy" : "bg-warn"}`} aria-hidden />
+      gRPC{g.connected && g.latencyMs !== null ? <span className="num"> {g.latencyMs} ms</span> : !g.connected ? " reconectando" : ""}
+    </>
+  );
+  return isAdmin ? (
+    <Link href="/settings#grpc" className={cls} title={g.error ? `${title} · ${g.error}` : title}>
+      {body}
+    </Link>
+  ) : (
+    <span className={cls} title={title}>
+      {body}
     </span>
   );
 }

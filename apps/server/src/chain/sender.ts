@@ -13,6 +13,7 @@ import { isNetworkError, isRateLimited } from "./rpc";
 import type { BundleSendResult, MessageSigner, PreparedTx, Presigned, SendErrorCode, SendResult, TxSender } from "./types";
 import type { PumpPayload } from "./pumpfun";
 import { JITO_MAX_BUNDLE_TXS, JITO_OFF, JitoClient, MAX_TX_BYTES, bundleTipFor, bundleTransport, otherJitoRegions, tipFor, tipInstruction, type JitoConfig } from "./jito";
+import type { YellowstoneGrpc } from "./grpc";
 
 /**
  * `rebroadcastMs`: cada cuánto se reenvía la MISMA transacción firmada mientras se espera la confirmación (0 = nunca).
@@ -36,6 +37,8 @@ export type SenderOpts = {
   bundleJitoAfterMs?: number;
   /** A cuántas regiones más de Jito sale cada compra, venta o creación suelta (0 = solo la configurada). */
   jitoFanout?: number;
+  /** Yellowstone gRPC opcional: acelera `watchSignature` / `onLanded` en paralelo con el WebSocket. */
+  grpc?: YellowstoneGrpc | null;
 };
 
 /** Por defecto, un reenvío cada 2 s: con Helius Free (1 envío/s) deja cupo a los envíos nuevos. */
@@ -132,16 +135,37 @@ export class SolanaSender implements TxSender {
     return n;
   }
   /**
-   * Observa una firma por WebSocket: `landedAt()` es cuándo se vio por primera vez en un bloque (processed) y
-   * `sleep(ms)` se corta en cuanto llega una notificación. Sin WebSocket (pruebas, RPC sin ws) no hace nada: quien
-   * la usa sigue sondeando igual.
+   * Observa una firma por Yellowstone gRPC (si está activo) y por WebSocket: `landedAt()` es cuándo se vio por
+   * primera vez en un bloque (processed) y `sleep(ms)` se corta en cuanto llega una notificación. Si ninguno está
+   * disponible (pruebas, RPC sin ws) no hace nada: quien la usa sigue sondeando igual.
    */
   private watchSignature(signature: string, levels: ("processed" | "confirmed")[] = ["processed", "confirmed"], onOk?: (at: number) => void) {
     let landed: number | undefined;
     let fresh = false;
     let wake: (() => void) | null = null;
     const subs: { id: number; fired: boolean }[] = [];
+    const grpcUnsubs: (() => void)[] = [];
     let conn: import("@solana/web3.js").Connection | null = null;
+    const onNotify = (err: unknown) => {
+      // una tx que falla también «aterriza»; el resultado lo decide quien consulta el estado
+      const first = landed === undefined;
+      landed ??= Date.now();
+      fresh = true;
+      wake?.();
+      // solo si entró sin error: es la señal para el snipe anticipado
+      if (first && !err) {
+        try {
+          onOk?.(landed);
+        } catch {}
+      }
+    };
+    try {
+      if (this.opts.grpc) {
+        for (const level of levels) {
+          grpcUnsubs.push(this.opts.grpc.watchSignature(signature, level, (res) => onNotify(res.err)));
+        }
+      }
+    } catch {}
     try {
       conn = (this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null;
       if (conn && typeof conn.onSignature === "function") {
@@ -151,17 +175,7 @@ export class SolanaSender implements TxSender {
             signature,
             (res) => {
               sub.fired = true;
-              // una tx que falla también «aterriza»; el resultado lo decide quien consulta el estado
-              const first = landed === undefined;
-              landed ??= Date.now();
-              fresh = true;
-              wake?.();
-              // solo si entró sin error: es la señal para el snipe anticipado
-              if (first && !res?.err) {
-                try {
-                  onOk?.(landed);
-                } catch {}
-              }
+              onNotify(res?.err);
             },
             level,
           );
@@ -187,6 +201,11 @@ export class SolanaSender implements TxSender {
           wake = done;
         }),
       stop: () => {
+        for (const u of grpcUnsubs.splice(0)) {
+          try {
+            u();
+          } catch {}
+        }
         // Una suscripción de firma se da de baja sola al notificar: solo se quitan las que no llegaron (una vez), y
         // con 2 s de margen. Si el aviso venía de camino, el nodo ya la dio de baja y pedirle la baja otra vez da
         // error (web3.js lo reintenta): esperando, el aviso llega y no hay nada que pedir.

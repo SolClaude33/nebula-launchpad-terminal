@@ -17,19 +17,23 @@ import { altCreateInstructions, keysFingerprint, staticLaunchKeys } from "./alt"
 import { kvGet, kvSet } from "../db";
 import type { AddressLookupTableAccount } from "@solana/web3.js";
 import type { JitoConfig } from "./jito";
+import { YellowstoneGrpc, type GrpcClientFactory, type GrpcStatus } from "./grpc";
 
-export type Chain = ChainEnv & { status: () => RpcStatus; stop: () => void; reconcile: (key?: string) => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
+export type Chain = ChainEnv & { status: () => RpcStatus; grpcStatus: () => GrpcStatus | null; stop: () => void; reconcile: (key?: string) => Promise<number>; kind: "rpc" | "mock"; ledger?: MockLedger };
 
 export class ChainConfigError extends Error {}
 
 /**
- * Perfil `test`: el RPC tiene que ser local (Surfpool o validador). Un fork de mainnet se parece
- * a mainnet, así que la protección es por host, no por genesis hash.
+ * Perfil `test`: el RPC (y gRPC, si se configura) tienen que ser locales (Surfpool o validador). Un fork de mainnet
+ * se parece a mainnet, así que la protección es por host, no por genesis hash.
  */
-export function assertProfileRpc(profile: Profile, endpoints: Endpoint[]) {
+export function assertProfileRpc(profile: Profile, endpoints: Endpoint[], grpcEndpoint?: string) {
   if (profile === "test") {
     const bad = endpoints.find((e) => !isLoopback(e.http) || (e.ws && !isLoopback(e.ws)));
     if (bad) throw new ChainConfigError(`En el perfil de pruebas el RPC debe ser local (127.0.0.1). Revisa Ajustes: ${new URL(bad.http).host}`);
+    if (grpcEndpoint && !isLoopback(grpcEndpoint)) {
+      throw new ChainConfigError(`En el perfil de pruebas, Yellowstone gRPC debe ser local (127.0.0.1). Revisa Ajustes: ${new URL(grpcEndpoint).host}`);
+    }
   }
 }
 
@@ -45,7 +49,7 @@ export function decodePythPrice(d: Buffer) {
   return { usd: Number(price) * 10 ** expo, publishedAt: publishTime * 1000 };
 }
 
-function rpcReader(pool: RpcPool, profile: Profile): ChainReader {
+function rpcReader(pool: RpcPool, profile: Profile, grpc: YellowstoneGrpc | null): ChainReader {
   const programs = new Map<string, { program: PublicKey; rent: bigint | null }>();
   const programOf = async (mint: string) => {
     let p = programs.get(mint);
@@ -125,33 +129,49 @@ function rpcReader(pool: RpcPool, profile: Profile): ChainReader {
       });
       return out;
     },
-    // Suscripción a logs que mencionan la dirección; se rehace sola si el pool cambia de RPC (failover)
+    // Suscripción a transacciones/logs del mint: usa Yellowstone gRPC cuando está conectado, y cae al WebSocket
+    // (con failover del pool) si gRPC no está configurado o pierde la conexión.
     onLogs: (address, cb) => {
       let conn = pool.current();
       let id: number | null = null;
-      const sub = () => {
+      const subWs = () => {
+        if (id !== null) return;
         try {
           id = conn.onLogs(new PublicKey(address), (l, ctx) => cb({ signature: l.signature, slot: ctx.slot, blockTime: null, err: l.err, logs: l.logs }), "confirmed");
         } catch {
           id = null;
         }
       };
-      const unsub = () => {
+      const unsubWs = () => {
         if (id !== null) void conn.removeOnLogsListener(id).catch(() => {});
         id = null;
       };
-      sub();
+      const unsubGrpc = grpc ? grpc.watchAddress(address, cb) : null;
+      if (!grpc || !grpc.isConnected()) subWs();
       const t = setInterval(() => {
+        if (grpc) {
+          if (grpc.isConnected()) {
+            unsubWs();
+            return;
+          }
+          if (pool.current() !== conn) {
+            unsubWs();
+            conn = pool.current();
+          }
+          subWs();
+          return;
+        }
         if (pool.current() !== conn) {
-          unsub();
+          unsubWs();
           conn = pool.current();
-          sub();
+          subWs();
         }
       }, 2000);
       t.unref?.();
       return () => {
         clearInterval(t);
-        unsub();
+        unsubGrpc?.();
+        unsubWs();
       };
     },
     solUsd: async () => {
@@ -256,16 +276,31 @@ const altSerial = <T>(fn: () => Promise<T>): Promise<T> => {
   return run;
 };
 
-export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endpoints: Endpoint[]; db: () => DB; sign: MessageSigner; priorityMicroLamports: (owner?: string) => number; limits?: import("./rpc").RpcLimits; jito?: (owner?: string) => JitoConfig; fetch?: typeof fetch }): Chain {
+export function createChain(opts: {
+  profile: Profile;
+  mode: "rpc" | "mock";
+  endpoints: Endpoint[];
+  grpc?: { endpoint: string; token?: string | null; clientFactory?: GrpcClientFactory } | null;
+  db: () => DB;
+  sign: MessageSigner;
+  priorityMicroLamports: (owner?: string) => number;
+  limits?: import("./rpc").RpcLimits;
+  jito?: (owner?: string) => JitoConfig;
+  fetch?: typeof fetch;
+}): Chain {
   if (opts.mode === "mock") {
     const env = createMockEnv(opts.sign, undefined, opts.priorityMicroLamports, opts.db, opts.jito);
-    return { ...env, kind: "mock", status: () => ({ healthy: true, host: "mock", latencyMs: 0, usingBackup: false, endpoints: 1 }), stop: () => {}, reconcile: async () => 0 };
+    return { ...env, kind: "mock", status: () => ({ healthy: true, host: "mock", latencyMs: 0, usingBackup: false, endpoints: 1 }), grpcStatus: () => null, stop: () => {}, reconcile: async () => 0 };
   }
-  assertProfileRpc(opts.profile, opts.endpoints);
+  assertProfileRpc(opts.profile, opts.endpoints, opts.grpc?.endpoint);
   const pool = new RpcPool(opts.endpoints, undefined, opts.limits);
   pool.start();
+  const grpc = opts.grpc?.endpoint
+    ? new YellowstoneGrpc({ endpoint: opts.grpc.endpoint, token: opts.grpc.token, clientFactory: opts.grpc.clientFactory })
+    : null;
+  if (grpc) void grpc.probe();
   // jitoFanout: cada compra o venta suelta sale también por hasta 3 regiones más de Jito con cupo libre
-  const sender = new SolanaSender(pool, opts.db, opts.sign, { computeUnitLimit: 400_000, priorityMicroLamports: opts.priorityMicroLamports, jito: opts.jito, fetch: opts.fetch, jitoFanout: 3 });
+  const sender = new SolanaSender(pool, opts.db, opts.sign, { computeUnitLimit: 400_000, priorityMicroLamports: opts.priorityMicroLamports, jito: opts.jito, fetch: opts.fetch, jitoFanout: 3, grpc });
   let rentMin: bigint | null = null;
   let alt: AddressLookupTableAccount | null = null;
   let staticKeys: string[] | null = null;
@@ -390,9 +425,13 @@ export function createChain(opts: { profile: Profile; mode: "rpc" | "mock"; endp
     kind: "rpc",
     adapter,
     sender,
-    reader: rpcReader(pool, opts.profile),
+    reader: rpcReader(pool, opts.profile, grpc),
     status: () => pool.status(),
-    stop: () => pool.stop(),
+    grpcStatus: () => grpc?.status() ?? null,
+    stop: () => {
+      grpc?.stop();
+      pool.stop();
+    },
     reconcile: (key) => sender.reconcile(key),
   };
 }

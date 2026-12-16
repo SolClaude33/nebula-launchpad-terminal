@@ -6,6 +6,7 @@ import type { Vault } from "./signer";
 import { ChainConfigError, createChain, type Chain } from "./chain";
 import { isLoopback, type Endpoint } from "./chain/rpc";
 import { JITO_MIN_TIP_LAMPORTS, bundleTipFor, tipFor, type JitoConfig } from "./chain/jito";
+import { testGrpcConnection, type GrpcClientFactory, type GrpcStatus, type GrpcTestResult } from "./chain/grpc";
 import type { PreparedTx } from "./chain/types";
 import { solToLamports } from "./chain/types";
 
@@ -18,14 +19,16 @@ export function wsFor(ep: Endpoint): Endpoint {
   return ep.ws && isLoopback(ep.ws) && !isLoopback(ep.http) ? { http: ep.http } : ep;
 }
 
-export type ChainState = { mode: "rpc" | "mock" | "off"; healthy: boolean; host: string | null; latencyMs: number | null; usingBackup: boolean; error: string | null };
+const GRPC_OFF: GrpcStatus = { configured: false, connected: false, host: null, latencyMs: null, streams: 0, watchedMints: 0, watchedSigs: 0, lastEventAt: null, error: null };
+
+export type ChainState = { mode: "rpc" | "mock" | "off"; healthy: boolean; host: string | null; latencyMs: number | null; usingBackup: boolean; error: string | null; grpc: GrpcStatus };
 
 export class ChainManager {
   private chain: Chain | null = null;
   private error: string | null = null;
 
   constructor(
-    private opts: { profile: Profile; mode: "rpc" | "mock"; db: () => DB; vault: Vault; log: (msg: string) => void; fetch?: typeof fetch },
+    private opts: { profile: Profile; mode: "rpc" | "mock"; db: () => DB; vault: Vault; log: (msg: string) => void; fetch?: typeof fetch; grpcClientFactory?: GrpcClientFactory },
   ) {}
 
   /** Endpoints con la clave del RPC ya sustituida; si una URL necesita su clave y la bóveda está cerrada, error claro. */
@@ -84,6 +87,24 @@ export class ChainManager {
     return bundleTipFor(this.jito(owner));
   }
 
+  private grpcConfig() {
+    const db = this.opts.db();
+    const s = storedSettings(db);
+    const endpoint = s.grpcEndpoint?.trim() || "";
+    if (!endpoint) return null;
+    const token = readSecret(db, this.opts.vault, "grpcToken");
+    return { endpoint, token, clientFactory: this.opts.grpcClientFactory };
+  }
+
+  /** Prueba de conexión a Yellowstone gRPC desde Ajustes (solo admin). */
+  testGrpc(opts: { endpoint?: string; token?: string }): Promise<GrpcTestResult> {
+    const db = this.opts.db();
+    const s = storedSettings(db);
+    const endpoint = (opts.endpoint ?? s.grpcEndpoint ?? "").trim();
+    const token = opts.token !== undefined ? opts.token.trim() : readSecret(db, this.opts.vault, "grpcToken");
+    return testGrpcConnection({ endpoint, token, profile: this.opts.profile, clientFactory: this.opts.grpcClientFactory });
+  }
+
   /** (Re)conecta. Si la configuración no es válida para el perfil, la cadena queda desactivada con el motivo. */
   reload() {
     this.chain?.stop();
@@ -94,6 +115,7 @@ export class ChainManager {
         profile: this.opts.profile,
         mode: this.opts.mode,
         endpoints: this.endpoints(),
+        grpc: this.grpcConfig(),
         db: this.opts.db,
         sign: (o, a, m) => this.opts.vault.signMessage(o, a, m),
         priorityMicroLamports: (owner) => this.priority(owner),
@@ -117,10 +139,11 @@ export class ChainManager {
   }
 
   state(): ChainState {
-    if (!this.chain) return { mode: "off", healthy: false, host: null, latencyMs: null, usingBackup: false, error: this.error };
+    if (!this.chain) return { mode: "off", healthy: false, host: null, latencyMs: null, usingBackup: false, error: this.error, grpc: GRPC_OFF };
     const s = this.chain.status();
+    const grpc = this.chain.grpcStatus() ?? GRPC_OFF;
     // el host puede llevar la clave (credencial en el subdominio): siempre pasa por la redacción
-    return { mode: this.chain.kind, healthy: s.healthy, host: s.host ? scrub(s.host) : null, latencyMs: s.latencyMs, usingBackup: s.usingBackup, error: null };
+    return { mode: this.chain.kind, healthy: s.healthy, host: s.host ? scrub(s.host) : null, latencyMs: s.latencyMs, usingBackup: s.usingBackup, error: null, grpc };
   }
 
   stop() {

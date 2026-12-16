@@ -6,14 +6,15 @@ import type { DB } from "./db";
 import { kvGet } from "./db";
 import type { Vault } from "./signer";
 
-export const SECRET_NAMES = ["ipfsKey", "rpcKey", "rpcBackupKey"] as const;
+export const SECRET_NAMES = ["ipfsKey", "rpcKey", "rpcBackupKey", "grpcToken"] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 
-export const SETTINGS_DEFAULTS: Omit<SettingsFields, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "autoLockMin"> = {
+export const SETTINGS_DEFAULTS: Omit<SettingsFields, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "grpcTokenSet" | "autoLockMin"> = {
   rpcPrimaryHttp: "http://127.0.0.1:8899",
   rpcPrimaryWs: "ws://127.0.0.1:8900",
   rpcBackupHttp: "",
   rpcBackupWs: "",
+  grpcEndpoint: "",
   jitoEnabled: false,
   jitoEndpoint: "",
   jitoTipSol: 0.001,

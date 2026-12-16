@@ -6,7 +6,7 @@
 // Los secretos (claves de RPC y de Pinata) se escriben aquí y se guardan cifrados en el servidor, que
 // nunca los devuelve, solo dice si están configurados. Una URL de RPC pegada con su clave se parte sola.
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Save, ShieldCheck, Sun, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Radio, Save, ShieldCheck, Sun, TriangleAlert, XCircle } from "lucide-react";
 import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, RPC_KEY_PLACEHOLDER, RPC_PRESETS, type SettingsDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
 import { useChain } from "@/lib/chain";
@@ -19,7 +19,7 @@ import { LogOut, ScrollText } from "lucide-react";
 import { DiagnosticsButton } from "@/components/settings/diagnostics-button";
 import { BRAND } from "@/lib/brand";
 
-type Patch = Partial<Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet">> & { ipfsKey?: string; rpcKey?: string; rpcBackupKey?: string };
+type Patch = Partial<Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "grpcTokenSet">> & { ipfsKey?: string; rpcKey?: string; rpcBackupKey?: string; grpcToken?: string };
 
 const numOf = (s: string) => Number(String(s).replace(",", "."));
 
@@ -57,7 +57,7 @@ export function SettingsView() {
         {isAdmin ? (
           <>
             Slippage, priority fee, propinas, tema y teclado son personales. El resto se aplica a todas las cuentas.
-            <span className="block">Las claves de RPC y Pinata se cifran en el servidor y no vuelven a mostrarse.</span>
+            <span className="block">Las claves de RPC, Yellowstone gRPC y Pinata se cifran en el servidor y no vuelven a mostrarse.</span>
             {profile === "test" && <span className="block">En pruebas, el RPC y los metadatos son locales.</span>}
           </>
         ) : (
@@ -74,6 +74,7 @@ export function SettingsView() {
       ) : (
         <div className="mt-6 space-y-5">
           {isAdmin && <RpcSection s={s} save={save} />}
+          {isAdmin && <GrpcSection s={s} save={save} profile={profile} />}
           {isAdmin && <IpfsSection s={s} save={save} profile={profile} />}
           <TradingSection s={s} save={save} admin={isAdmin} />
           <JitoSection s={s} save={save} profile={profile} admin={isAdmin} />
@@ -265,6 +266,99 @@ function RpcSection({ s, save }: { s: SettingsDto; save: (p: Patch, what: string
       <div className="mt-4 flex items-center justify-between gap-3">
         <p className="text-[11.5px] text-faint">Al guardar se reconecta y se reinician los vigilantes del Live.</p>
         <SaveBtn busy={busy} disabled={!dirty || bad} onClick={submit} />
+      </div>
+    </Section>
+  );
+}
+
+function GrpcSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, what: string) => Promise<boolean>; profile?: string }) {
+  const g = useChain((c) => c.status?.grpc);
+  const refreshStatus = useChain((c) => c.refreshStatus);
+  const [endpoint, setEndpoint] = useState(s.grpcEndpoint ?? "");
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [test, setTest] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sincroniza el formulario con lo guardado
+    setEndpoint(s.grpcEndpoint ?? "");
+  }, [s.grpcEndpoint]);
+
+  const epErr = httpOk(endpoint) ? null : "URL http(s):// completa";
+  const dirty = endpoint !== (s.grpcEndpoint ?? "") || token !== "";
+  const run = async () => {
+    setBusy("test");
+    try {
+      setTest(await api<{ ok: boolean; message: string }>("/settings/grpc/test", { method: "POST", body: { ...(endpoint ? { endpoint } : {}), ...(token ? { token } : {}) } }));
+    } catch (e) {
+      setTest({ ok: false, message: (e as ApiError).message });
+    }
+    setBusy(null);
+  };
+  return (
+    <Section
+      id="grpc"
+      kicker="Streaming"
+      title="Yellowstone gRPC"
+      aside={
+        g?.configured ? (
+          <span className={`chip num h-7 ${g.connected ? "border-buy/30 text-buy" : "border-warn/30 text-warn"}`} title={g.error ?? g.host ?? ""}>
+            <Radio className="size-3" aria-hidden />
+            {g.connected ? `${g.host ?? "gRPC"} · ${g.latencyMs ?? "N/D"} ms` : "Reconectando"}
+          </span>
+        ) : (
+          <span className="chip h-7 text-muted">Apagado</span>
+        )
+      }
+    >
+      <p className="mb-3.5 text-[12.5px] text-muted">
+        Streaming binario directo desde Geyser (p. ej. Shyft Build). Entrega transacciones completas en el Live sin gastar peticiones del RPC y acelera la detección de creación y bundles. Si falla o queda vacío, se usa el WebSocket y el sondeo automáticamente.
+        {profile === "test" && " En el perfil de pruebas solo admite direcciones locales (127.0.0.1)."}
+      </p>
+      {g?.configured && !g.connected && g.error && (
+        <p className="mb-3.5 flex items-start gap-2 rounded-[var(--radius-sm)] border border-warn/30 bg-[var(--warn-soft,transparent)] p-2.5 text-[12.5px] text-warn">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden /> {g.error}
+        </p>
+      )}
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
+        <Field id="grpc-endpoint" label="Endpoint gRPC" error={epErr} hint="URL regional del panel de Shyft (p. ej. https://grpc.ny.shyft.to). Vacío = apagado.">
+          <input id="grpc-endpoint" value={endpoint} onChange={(e) => (setEndpoint(e.target.value.trim()), setTest(null))} placeholder="https://grpc.ny.shyft.to" spellCheck={false} className="field num h-9 text-[12.5px]" aria-invalid={!!epErr} />
+        </Field>
+        <SecretInput
+          id="grpc-token"
+          label="Token gRPC (x-token)"
+          set={!!s.grpcTokenSet}
+          value={token}
+          onChange={(v) => (setToken(v), setTest(null))}
+          onClear={async () => {
+            if (await save({ grpcToken: "" }, "Token de gRPC")) void refreshStatus();
+          }}
+          hint="Se envía en la cabecera x-token y queda cifrado en el servidor."
+        />
+      </div>
+      <div className="mt-4 flex items-center justify-between gap-3">
+        <p aria-live="polite" className={`flex items-center gap-1.5 text-[12px] ${test ? (test.ok ? "text-buy" : "text-sell") : "text-faint"}`}>
+          {test ? (test.ok ? <CheckCircle2 className="size-3.5" aria-hidden /> : <XCircle className="size-3.5" aria-hidden />) : null}
+          {test?.message ?? "«Probar» envía un ping gRPC sin guardar los cambios."}
+        </p>
+        <div className="flex gap-2">
+          <button type="button" onClick={run} disabled={busy !== null || !!epErr || (!endpoint && !s.grpcEndpoint)} className="btn h-9 px-3 text-[12.5px]">
+            {busy === "test" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ShieldCheck className="size-3.5" aria-hidden />} Probar
+          </button>
+          <SaveBtn
+            busy={busy === "save"}
+            disabled={!dirty || !!epErr}
+            onClick={async () => {
+              setBusy("save");
+              const ok = await save({ ...(endpoint !== (s.grpcEndpoint ?? "") ? { grpcEndpoint: endpoint } : {}), ...(token ? { grpcToken: token } : {}) }, "Yellowstone gRPC");
+              setBusy(null);
+              if (ok) {
+                setToken("");
+                void refreshStatus();
+              }
+            }}
+          />
+        </div>
       </div>
     </Section>
   );

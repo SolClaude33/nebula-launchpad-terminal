@@ -60,7 +60,7 @@ const toAdminUser = (r: Row): AdminUser => ({
   running: r.running,
 });
 
-export function systemLoad(db: DB, extra: { vanityRunning: number; liveIndexers: number; limits: AdminSystem["limits"] }, now = Date.now()): AdminSystem {
+export function systemLoad(db: DB, extra: { vanityRunning: number; liveIndexers: number; limits: AdminSystem["limits"]; grpc?: AdminSystem["grpc"] }, now = Date.now()): AdminSystem {
   const n = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
   return {
     load: {
@@ -77,6 +77,7 @@ export function systemLoad(db: DB, extra: { vanityRunning: number; liveIndexers:
       sessions: n("SELECT COUNT(*) AS n FROM app_session WHERE expires_at > ?", now),
     },
     limits: extra.limits,
+    grpc: extra.grpc,
   };
 }
 
