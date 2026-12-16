@@ -1,4 +1,4 @@
-// E2E-11 Instant Trade con atajos (órdenes reales contra Surfpool) · E2E-23 el Dashboard muestra el P&L de la API
+// E2E-11 Instant Trade con atajos, dev y «Nuke all» (órdenes reales contra Surfpool) · E2E-23 el Dashboard muestra el P&L de la API
 import { expect, test } from "@playwright/test";
 import { json, makeWallets, seedLaunch, shared, loginApi, loginUi } from "./helpers";
 
@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   await json(a, "POST", "/dev/airdrop", { walletIds: [dev.id], sol: 3 });
   await json(a, "POST", "/dev/airdrop", { walletIds: holders.map((h) => h.id), sol: 2 });
   const { mint } = await seedLaunch(a, { symbol: "LIVE", dev, holders, devBuySol: 0.3, holderSol: 0.1 });
-  shared.set({ liveMint: mint, liveFolder: folder.id, liveHolders: holders.map((h) => h.id) });
+  shared.set({ liveMint: mint, liveFolder: folder.id, liveHolders: holders.map((h) => h.id), liveDev: dev.id });
 });
 
 test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el monto rápido desde la carpeta y el P&L se actualiza", async ({ page }) => {
@@ -58,6 +58,37 @@ test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el mont
   const last = ((await json(await loginApi(), "GET", "/activity?kind=trade&limit=5")).items as { kind: string; detail: string }[]).find((x) => x.kind === "trade.buy")!;
   expect(last.detail).toMatch(/Instant Trade|instant/i);
   expect(last.detail).toContain("0.05 SOL por wallet");
+});
+
+test("E2E-11b · Instant Trade: «25 %» de Dev solo vende la dev; «Nuke all» pide un segundo clic y vende todo", async ({ page }) => {
+  const { liveMint, liveHolders, liveDev } = shared.get();
+  const tokens = async () => {
+    const pos = await json(await loginApi(), "GET", `/live/${liveMint}/position`);
+    return Object.fromEntries((pos.items as { walletId: string; tokens: string }[]).map((i) => [i.walletId, BigInt(i.tokens)]));
+  };
+  const sells = async () => ((await json(await loginApi(), "GET", "/activity?kind=trade&limit=200")).items as { kind: string }[]).filter((x) => x.kind === "trade.sell").length;
+  await loginUi(page, `/t/${liveMint}`);
+  const panel = page.getByRole("region", { name: "Instant Trade" });
+  await expect(panel).toBeVisible({ timeout: 60_000 });
+  await panel.getByRole("button", { name: "Expandir panel" }).click();
+  const t0 = await tokens();
+  expect(t0[liveDev]).toBeGreaterThan(0n);
+
+  await panel.getByRole("button", { name: "Vender el 25 % de la dev" }).click();
+  await expect.poll(async () => (await tokens())[liveDev], { timeout: 90_000 }).toBeLessThan(t0[liveDev]);
+  const t1 = await tokens();
+  for (const id of liveHolders) expect(t1[id]).toBe(t0[id]);
+  // ~75 % de lo que tenía (la venta es del saldo de ese momento)
+  expect(Number(t1[liveDev]) / Number(t0[liveDev])).toBeCloseTo(0.75, 1);
+
+  // un clic arma, no vende
+  const before = await sells();
+  await panel.getByRole("button", { name: "Nuke all" }).click();
+  await expect(panel.getByRole("button", { name: /Seguro/ })).toBeVisible();
+  await page.waitForTimeout(1_500);
+  expect(await sells()).toBe(before);
+  await panel.getByRole("button", { name: /Seguro/ }).click();
+  await expect.poll(async () => Object.values(await tokens()).every((v) => v === 0n), { timeout: 90_000 }).toBe(true);
 });
 
 test("E2E-23 · el Dashboard enseña los mismos trades y P&L que calcula la API", async ({ page }) => {
