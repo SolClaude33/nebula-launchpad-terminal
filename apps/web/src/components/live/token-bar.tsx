@@ -41,7 +41,6 @@ export function TokenBar({ mint }: { mint: string }) {
   const token = useLive((s) => s.token);
   const stats = useLive((s) => s.stats);
   const holders = useLive((s) => s.holders);
-  const trades = useLive((s) => s.trades);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
   const { mc, chg } = useHourChange();
   const name = token?.name ?? info.metadata?.name ?? "Token sin nombre";
@@ -50,7 +49,8 @@ export function TokenBar({ mint }: { mint: string }) {
   const venue = VENUE[info.venue];
   const tags = [info.mayhem ? "Mayhem" : "Classic", token?.feeMode ? (token.feeMode === "shared" ? "Reparto" : token.feeMode === "holders" ? "Holder rewards" : "Creator fees") : null, token?.own ? BRAND : null].filter(Boolean);
   const supply = Number(info.supply) / 10 ** info.decimals;
-  const ath = useMemo(() => trades.reduce((a, t) => Math.max(a, Number(t.mc)), 0), [trades]);
+  const seconds = useLive((s) => s.seconds);
+  const ath = useMemo(() => seconds.reduce((a, t) => Math.max(a, t.high), 0), [seconds]);
   // Top 10: los mayores holders sin la curva ni el pool (cuentas del sistema), sobre la supply
   const top10 = useMemo(() => {
     if (!holders) return null;
@@ -62,23 +62,10 @@ export function TokenBar({ mint }: { mint: string }) {
       .reduce((a, b) => a + b, 0);
     return (sum / Number(info.supply)) * 100;
   }, [holders, info.supply]);
-  const flow = useMemo(() => {
-    let buys = 0;
-    let sells = 0;
-    let buySol = 0;
-    let sellSol = 0;
-    for (const t of trades) {
-      if (t.side === "buy") {
-        buys++;
-        buySol += Number(t.lamports);
-      } else {
-        sells++;
-        sellSol += Number(t.lamports);
-      }
-    }
-    return { buys, sells, buySol, sellSol };
-  }, [trades]);
-  const flowTotal = flow.buySol + flow.sellSol;
+  const flowTotal = Number(stats?.volumeLamports ?? 0);
+  const buys = stats?.buys ?? 0;
+  const buySol = Number(stats?.buyLamports ?? 0);
+  const flow = { buys, sells: (stats?.trades ?? 0) - buys, buySol, sellSol: flowTotal - buySol };
   const priceSol = info.priceLamports / 1e9;
 
   const cells: { k: string; v: React.ReactNode; t: string; cls?: string }[] = [
@@ -156,7 +143,10 @@ export function TokenBar({ mint }: { mint: string }) {
           <dd className="row-span-2">
             <GraduationOrbit pct={info.graduationPct} target={info.venue === "curve" ? fmtMoney(info.graduationMcLamports, solUsd) : info.venue === "pumpswap" ? "PumpSwap" : "migrando"} size={42} />
           </dd>
-          <dd className="text-[13px] leading-none font-medium whitespace-nowrap">{venue.label}</dd>
+          <dd className="flex items-baseline gap-1.5 text-[13px] leading-none font-medium whitespace-nowrap">
+            <b className="num text-[14px] font-semibold">{Math.max(0, Math.min(100, info.graduationPct)).toLocaleString("es-ES", { maximumFractionDigits: 1 })} %</b>
+            {info.venue === "curve" ? "Curva" : venue.label}
+          </dd>
           <dd className="mt-1 text-[11px] leading-none text-faint">{info.venue === "curve" ? `Graduación a ${fmtMoney(info.graduationMcLamports, solUsd)}` : venue.hint}</dd>
         </div>
       </dl>
@@ -165,7 +155,7 @@ export function TokenBar({ mint }: { mint: string }) {
       <div className="ml-auto hidden w-[210px] shrink-0 xl:block" title="Compras y ventas de los trades indexados de este token">
         <p className="num flex items-baseline justify-between text-[11.5px] leading-none">
           <span className="text-buy">
-            {flow.buys} compras · {fmtSol(lamToSol(flow.buySol), 2)}
+            {flow.buys} compras
           </span>
           <span className="text-sell">{flow.sells} ventas</span>
         </p>
@@ -177,7 +167,10 @@ export function TokenBar({ mint }: { mint: string }) {
             </>
           )}
         </div>
-        <p className="num mt-1.5 text-right text-[11px] leading-none text-faint">{fmtSol(lamToSol(flow.sellSol), 2)} vendidos</p>
+        <p className="num mt-1.5 flex justify-between text-[11px] leading-none text-faint">
+          <span>{fmtSol(lamToSol(flow.buySol), 2)}</span>
+          <span>{fmtSol(lamToSol(flow.sellSol), 2)}</span>
+        </p>
       </div>
     </section>
   );

@@ -6,7 +6,7 @@ import { useId } from "react";
  * Progreso de la bonding curve dibujado con el anillo de la marca: un aro completo que se va encendiendo desde
  * arriba, con una cuenta de luz en la punta (la del símbolo). `pct` sale de las reservas reales de la curva (tokens
  * vendidos sobre los vendibles), no del market cap. Por debajo de 90 px es la versión compacta de la columna del
- * Live: solo el aro y el porcentaje.
+ * Live: el porcentaje se muestra al lado del aro en la barra del token.
  */
 export function GraduationOrbit({ pct, target, size = 168 }: { pct: number; target: string; size?: number }) {
   const id = useId();
@@ -46,23 +46,17 @@ export function GraduationOrbit({ pct, target, size = 168 }: { pct: number; targ
         <circle cx={sx} cy={sy} r={stroke * 1.7} fill={`url(#${id}-halo)`} />
         <circle cx={sx} cy={sy} r={stroke * 0.42} fill="var(--star)" />
       </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        <span className="num leading-none font-semibold tracking-[-0.03em]" style={{ fontSize: small ? 13 : size * 0.19 }}>
-          {(p * 100).toFixed(small && p >= 0.1 ? 0 : 1).replace(".", ",")}
-          <span className="font-medium text-muted" style={{ fontSize: small ? 9.5 : size * 0.1 }}>
+      {!small && <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <span className="num leading-none font-semibold tracking-[-0.03em]" style={{ fontSize: size * 0.19 }}>
+          {(p * 100).toFixed(1).replace(".", ",")}
+          <span className="font-medium text-muted" style={{ fontSize: size * 0.1 }}>
             {" "}
             %
           </span>
         </span>
         {size >= 140 && <span className="mt-1.5 text-[10.5px] font-medium text-faint">hacia graduar</span>}
-        {small ? (
-          <span className="mt-0.5 text-[8.5px] font-semibold tracking-[0.04em] text-faint uppercase">curva</span>
-        ) : (
-          <span className="num mt-1 text-muted" style={{ fontSize: Math.max(9.5, size * 0.085) }}>
-            {target}
-          </span>
-        )}
-      </div>
+        <span className="num mt-1 text-muted" style={{ fontSize: Math.max(9.5, size * 0.085) }}>{target}</span>
+      </div>}
     </div>
   );
 }

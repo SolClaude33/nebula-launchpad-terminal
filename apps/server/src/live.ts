@@ -10,7 +10,7 @@ import type { ChainEvent, RawTx, TokenInfo } from "./chain/types";
 
 const POLL_MS = 2000;
 const IDLE_MS = 60_000;
-const BACKFILL_MAX = 1000;
+const PAGE_SIZE = 100;
 const INFO_TTL_MS = 1000;
 const HOLDERS_TTL_MS = 10_000;
 const SOL_USD_TTL_MS = 15_000;
@@ -59,6 +59,10 @@ type Watcher = {
   busy: boolean;
   /** Se pidió un repaso mientras otro corría (kick): se repite al terminar, no se pierde. */
   again: boolean;
+  historyTimer?: NodeJS.Timeout;
+  historyBusy?: boolean;
+  historyError?: boolean;
+  totals?: { latest: number; n: number; vol: number; buys: number; buyVol: number; first: number | null };
   info: Swr<TokenInfo>;
   solUsd: Swr<{ usd: number; publishedAt: number } | null>;
   holders: { at: number; v: Awaited<ReturnType<Chain["reader"]["holders"]>> } | null;
@@ -74,7 +78,7 @@ const per = (m: Map<string, Swr<unknown>>, userId: string) => {
   return c;
 };
 
-export type TradeRow = { seq: number; signature: string; venue: "curve" | "pumpswap"; side: "buy" | "sell"; lamports: string; tokens: string; user: string; ts: number; mc: string };
+export type TradeRow = { seq: number; slot: number; signature: string; venue: "curve" | "pumpswap"; side: "buy" | "sell"; lamports: string; tokens: string; user: string; ts: number; mc: string };
 
 const ser = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
 
@@ -152,6 +156,7 @@ export class Live {
     const w = this.watchers.get(mint);
     if (!w) return;
     clearInterval(w.timer);
+    clearTimeout(w.historyTimer);
     w.unsub?.();
     this.watchers.delete(mint);
   }
@@ -185,39 +190,91 @@ export class Live {
     }
   }
 
-  /** Firmas nuevas del mint (y, la primera vez, el historial hasta BACKFILL_MAX) más las propias de la tabla tx. */
-  private async sync(mint: string, chain: Chain) {
+  /** La cola del RPC puede devolver null para una firma confirmada. Se reintenta sin bloquear las demás páginas. */
+  private async readSignatures(mint: string, w: Watcher, signatures: string[], historical = false) {
     const db = this.db();
-    const st = db.prepare("SELECT newest, backfilled FROM live_mint WHERE mint = ?").get(mint) as { newest: string | null; backfilled: number } | undefined;
     const seen = db.prepare("SELECT 1 FROM live_sig WHERE mint = ? AND signature = ?");
-    const fresh: string[] = [];
-    let newest: string | null = null;
-    let before: string | undefined;
-    const limit = st?.backfilled ? 100 : BACKFILL_MAX;
-    for (let total = 0; total < limit; ) {
-      const page = await chain.reader.signatures(mint, { until: st?.newest ?? undefined, before, limit: Math.min(100, limit - total) });
-      if (page.length === 0) break;
-      newest ??= page[0].signature;
-      for (const s of page) if (!s.err && !seen.get(mint, s.signature)) fresh.push(s.signature);
-      total += page.length;
-      before = page[page.length - 1].signature;
-      if (page.length < 100) break;
+    const fresh = [...new Set(signatures)].filter((sig) => !seen.get(mint, sig));
+    for (let i = 0; i < fresh.length; i += 10) {
+      if (this.watchers.get(mint) !== w) return;
+      const batch = fresh.slice(i, i + 10);
+      const rows = await w.chain.reader.transactions(batch);
+      if (this.watchers.get(mint) !== w) return;
+      this.ingest(mint, rows, historical);
+      for (const sig of batch) {
+        if (!seen.get(mint, sig)) db.prepare("INSERT OR REPLACE INTO live_missing VALUES(?, ?, ?)").run(mint, sig, Date.now() + 30_000);
+      }
     }
-    // Las firmas propias confirmadas (ticket, Instant Trade, lanzamientos) siempre se indexan
+  }
+
+  /** El cursor de novedades se mueve solo al cubrir todo el intervalo, incluso tras mucho tiempo sin abrir el Live. */
+  private async sync(mint: string, chain: Chain) {
+    const w = this.watchers.get(mint);
+    if (!w || w.chain !== chain) return;
+    const db = this.db();
+    const st = db.prepare("SELECT newest FROM live_mint WHERE mint = ?").get(mint) as { newest: string | null } | undefined;
+    const until = st?.newest ?? undefined;
     // owner: firmas de la cadena de cualquier cuenta; solo alimentan el índice público del mint
     const own = db.prepare("SELECT signature FROM tx WHERE mint = ? AND status = 'CONFIRMED' AND signature IS NOT NULL").all(mint) as { signature: string }[];
-    for (const o of own) if (!seen.get(mint, o.signature) && !fresh.includes(o.signature)) fresh.push(o.signature);
-    // de la más antigua a la más nueva, para que el orden de inserción siga el de la cadena
-    fresh.reverse();
-    for (let i = 0; i < fresh.length; i += 50) this.ingest(mint, await chain.reader.transactions(fresh.slice(i, i + 50)));
-    db.prepare(
-      `INSERT INTO live_mint(mint, newest, backfilled, updated_at) VALUES(?, ?, 1, ?)
-       ON CONFLICT(mint) DO UPDATE SET newest = COALESCE(excluded.newest, live_mint.newest), backfilled = 1, updated_at = excluded.updated_at`,
-    ).run(mint, newest, Date.now());
+    let newest: string | undefined;
+    let before: string | undefined;
+    do {
+      const page = await chain.reader.signatures(mint, { until, before, limit: PAGE_SIZE });
+      if (this.watchers.get(mint) !== w) return;
+      newest ??= page[0]?.signature;
+      const signatures = page.filter((s) => !s.err).map((s) => s.signature).reverse();
+      if (!before) signatures.push(...own.map((o) => o.signature));
+      await this.readSignatures(mint, w, signatures);
+      if (this.watchers.get(mint) !== w) return;
+      const last = page.at(-1)?.signature;
+      if (last && last === before) throw new Error("El RPC no avanzó en el historial.");
+      before = last;
+      if (!until || page.length < PAGE_SIZE) break;
+    } while (before);
+    // Puede haber otra sincronización en curso (Launch Guard). No atrasar el cursor que guardó.
+    if (newest) db.prepare(
+      `INSERT INTO live_mint(mint, newest, oldest, backfilled, updated_at) VALUES(?, ?, ?, 0, ?)
+       ON CONFLICT(mint) DO UPDATE SET newest = excluded.newest, oldest = COALESCE(live_mint.oldest, excluded.oldest),
+       updated_at = excluded.updated_at WHERE live_mint.newest IS ?`,
+    ).run(mint, newest, before ?? null, Date.now(), until ?? null);
+  }
+
+  /** Un lector histórico por mint. El sondeo en vivo y las órdenes nunca esperan a que termine el historial. */
+  private backfill(mint: string, w: Watcher) {
+    if (w.historyBusy || w.historyTimer || this.watchers.get(mint) !== w) return;
+    const db = this.db();
+    const state = db.prepare("SELECT oldest, backfilled FROM live_mint WHERE mint = ?").get(mint) as { oldest: string; backfilled: number } | undefined;
+    const missing = db.prepare("SELECT signature FROM live_missing WHERE mint = ? AND retry_at <= ? LIMIT 10").all(mint, Date.now()) as { signature: string }[];
+    if ((!state?.oldest || state.backfilled) && !missing.length) return;
+    w.historyBusy = true;
+    const read = async () => {
+      if (missing.length) {
+        await this.readSignatures(mint, w, missing.map((r) => r.signature), true);
+        if (this.watchers.get(mint) !== w) return;
+        db.prepare("DELETE FROM live_missing WHERE mint = ? AND signature IN (SELECT signature FROM live_sig WHERE mint = ?)").run(mint, mint);
+      }
+      if (!state?.oldest || state.backfilled) return;
+      const page = await w.chain.reader.signatures(mint, { before: state.oldest, limit: PAGE_SIZE });
+      if (this.watchers.get(mint) !== w) return;
+      const last = page.at(-1)?.signature;
+      if (last === state.oldest) throw new Error("El RPC no avanzó en el historial.");
+      await this.readSignatures(mint, w, page.filter((s) => !s.err).map((s) => s.signature).reverse(), true);
+      if (this.watchers.get(mint) !== w) return;
+      db.prepare("UPDATE live_mint SET oldest = COALESCE(?, oldest), backfilled = ? WHERE mint = ? AND oldest = ?").run(last ?? null, last ? 0 : 1, mint, state.oldest);
+    };
+    void read().then(() => { w.historyError = false; }, () => { w.historyError = true; }).finally(() => {
+      w.historyBusy = false;
+      if (this.watchers.get(mint) !== w) return;
+      w.historyTimer = setTimeout(() => {
+        w.historyTimer = undefined;
+        if (Date.now() - w.lastAccess < IDLE_MS) this.backfill(mint, w);
+      }, w.historyError ? 4000 : 250);
+      w.historyTimer.unref?.();
+    });
   }
 
   /** Decodifica e inserta (idempotente: una firma se procesa una sola vez por mint). */
-  ingest(mint: string, txs: RawTx[]) {
+  ingest(mint: string, txs: RawTx[], historical = false) {
     const w = this.watchers.get(mint);
     const chain = w?.chain ?? this.chain.get();
     const info = w?.info.v;
@@ -238,7 +295,7 @@ export class Live {
       }
     })();
     // Un trade cambia reservas, venue y holders: se refrescan en segundo plano (la lectura no espera)
-    if (changed && w) {
+    if (changed && w && !historical) {
       w.info.at = 0;
       w.holders = null;
       for (const c of w.holdersView.values()) c.at = 0;
@@ -254,18 +311,44 @@ export class Live {
     return cached(w.solUsd, SOL_USD_TTL_MS, () => w.chain.reader.solUsd().catch(() => null));
   }
 
+  /** Página compacta anterior al primer trade visible. El tope de secuencia separa esta foto del sondeo en vivo. */
+  history(mint: string, before: number, through: number) {
+    const rows = this.db().prepare(
+      `SELECT ts, slot, seq, CAST(mc AS REAL), CAST(lamports AS REAL) FROM live_trade
+       WHERE mint = ? AND seq <= ? AND (ts, slot, seq) < (SELECT ts, slot, seq FROM live_trade WHERE mint = ? AND seq = ?)
+       ORDER BY ts DESC, slot DESC, seq DESC LIMIT 5000`,
+    ).raw().all(mint, through, mint, before) as number[][];
+    return { points: rows, before: rows.length === 5000 ? rows[rows.length - 1][2] : null };
+  }
+
   /** Estado del token y trades nuevos desde el cursor `after` (seq). */
   async snapshot(userId: string, mint: string, after = 0) {
     const w = this.watch(mint);
     const info = await this.info(mint, w);
     const db = this.db();
-    // primera carga: los últimos 2.000 trades; después, solo lo nuevo
+    this.backfill(mint, w);
+    // La secuencia es el cursor de inserción. Las páginas antiguas también entran por el sondeo.
     const rows = (
       after > 0
-        ? db.prepare("SELECT seq, signature, venue, side, lamports, tokens, user, ts, mc FROM live_trade WHERE mint = ? AND seq > ? ORDER BY seq LIMIT 500").all(mint, after)
-        : db.prepare("SELECT * FROM (SELECT seq, signature, venue, side, lamports, tokens, user, ts, mc FROM live_trade WHERE mint = ? ORDER BY seq DESC LIMIT 2000) ORDER BY seq").all(mint)
+        ? db.prepare("SELECT seq, slot, signature, venue, side, lamports, tokens, user, ts, mc FROM live_trade WHERE mint = ? AND seq > ? ORDER BY seq LIMIT 500").all(mint, after)
+        : db.prepare("SELECT * FROM (SELECT seq, slot, signature, venue, side, lamports, tokens, user, ts, mc FROM live_trade WHERE mint = ? ORDER BY ts DESC, slot DESC, seq DESC LIMIT 2000) ORDER BY ts, slot, seq").all(mint)
     ) as TradeRow[];
-    const stats = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(CAST(lamports AS INTEGER)), 0) AS vol, MIN(ts) AS first FROM live_trade WHERE mint = ?").get(mint) as { n: number; vol: number; first: number | null };
+    const history = db.prepare("SELECT backfilled, EXISTS(SELECT 1 FROM live_missing WHERE mint = ?) AS missing FROM live_mint WHERE mint = ?").get(mint, mint) as { backfilled: number; missing: number } | undefined;
+    // Sumar solo lo nuevo por cursor. El índice público es de solo inserción, incluso al recuperar páginas antiguas.
+    const stats = (w.totals ??= { latest: 0, n: 0, vol: 0, buys: 0, buyVol: 0, first: null });
+    const delta = db.prepare(
+      `SELECT MAX(seq) AS latest, COUNT(*) AS n, SUM(CAST(lamports AS INTEGER)) AS vol,
+       COUNT(*) FILTER (WHERE side = 'buy') AS buys, COALESCE(SUM(CAST(lamports AS INTEGER)) FILTER (WHERE side = 'buy'), 0) AS buyVol,
+       MIN(ts) AS first FROM live_trade WHERE mint = ? AND seq > ?`,
+    ).get(mint, stats.latest) as typeof stats;
+    if (delta.n) {
+      stats.latest = delta.latest;
+      stats.n += delta.n;
+      stats.vol += delta.vol;
+      stats.buys += delta.buys;
+      stats.buyVol += delta.buyVol;
+      if (delta.first !== null) stats.first = Math.min(stats.first ?? delta.first, delta.first);
+    }
     const own = new Map(this.wallets(userId).map((x) => [x.address, x]));
     const launch = db.prepare("SELECT id, config, created_at FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId) as { id: string; config: string; created_at: number } | undefined;
     const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
@@ -274,16 +357,20 @@ export class Live {
     // La dev del lanzamiento propio. `info.creator` no sirve: con Holder Rewards o con reparto de comisiones el
     // creador de la curva es una cuenta del programa, no la dev
     const devAddress = cfg?.devWalletId ? ([...own.values()].find((x) => x.id === cfg.devWalletId)?.address ?? null) : null;
+    // Congelar el cursor antes de esperar al precio: otra petición podría haber avanzado el acumulado.
+    const summary = { trades: stats.n, volumeLamports: String(stats.vol), buys: stats.buys, buyLamports: String(stats.buyVol) };
+    const cursor = after === 0 ? stats.latest : rows.at(-1)?.seq ?? after;
     const solUsd = await this.solUsd(w);
     return ser({
       info,
       // nombre: el del lanzamiento propio; si no, la extensión de metadatos en cadena
       token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, launchId: launch?.id ?? null, devAddress },
       trades: rows.map((r) => ({ ...r, own: own.get(r.user) ? { id: own.get(r.user)!.id, label: own.get(r.user)!.label } : null })),
-      cursor: rows.length ? rows[rows.length - 1].seq : after,
-      stats: { trades: stats.n, volumeLamports: String(stats.vol) },
+      cursor,
+      historyBefore: after === 0 && summary.trades > rows.length ? rows[0].seq : null,
+      stats: summary,
       solUsd,
-      live: { ws: !!w.unsub, error: w.error },
+      live: { ws: !!w.unsub, error: w.error, history: w.historyError || history?.missing ? "retrying" : history && !history.backfilled ? "loading" : "ready" },
       at: Date.now(),
     });
   }
@@ -328,7 +415,7 @@ export class Live {
     const unit = 10 ** info.decimals;
     // en migración no hay precio de mercado: se usa el market cap de graduación
     const price = info.priceLamports || (Number(info.marketCapLamports) / Number(info.supply)) * unit;
-    const rows = this.db().prepare("SELECT user, side, lamports, tokens FROM live_trade WHERE mint = ? ORDER BY seq").all(mint) as { user: string; side: string; lamports: string; tokens: string }[];
+    const rows = this.db().prepare("SELECT user, side, lamports, tokens FROM live_trade WHERE mint = ? AND user IN (SELECT address FROM wallet WHERE user_id = ? AND archived = 0) ORDER BY ts, slot, seq").all(mint, userId) as { user: string; side: string; lamports: string; tokens: string }[];
     const basis = new Map<string, { cost: number; tok: number; realized: number }>();
     for (const r of rows) {
       const b = basis.get(r.user) ?? { cost: 0, tok: 0, realized: 0 };
@@ -376,7 +463,7 @@ export class Live {
   async tradesNow(mint: string) {
     const w = this.watch(mint);
     await this.sync(mint, w.chain);
-    return this.db().prepare("SELECT user, side, lamports, ts FROM live_trade WHERE mint = ? ORDER BY seq").all(mint) as { user: string; side: string; lamports: string; ts: number }[];
+    return this.db().prepare("SELECT user, side, lamports, ts FROM live_trade WHERE mint = ? ORDER BY ts, slot, seq").all(mint) as { user: string; side: string; lamports: string; ts: number }[];
   }
 
   /** Tras una orden propia: indexa ya sus firmas sin esperar al siguiente sondeo. */

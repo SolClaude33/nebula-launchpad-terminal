@@ -2,7 +2,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type BuildOpts, type Ctx } from "../src/app";
-import { openDb } from "../src/db";
+import Database from "better-sqlite3";
+import { openDb, MIGRATIONS } from "../src/db";
 
 export const PW = "correct horse battery staple";
 export const ORIGIN = "http://127.0.0.1:4317";
@@ -68,6 +69,17 @@ export async function makeApp(dataDir = tmpDir()) {
 /** Dueño de los envíos en los tests de la capa de cadena (bloque 3: cada envío lleva su cuenta). */
 export const OWNER = "u-test";
 /** Base nueva con la cuenta `OWNER` activa. */
+export function ownerDbAtVersion(version: number) {
+  if (version < 1 || version >= MIGRATIONS.length) throw new Error("Versión histórica no válida");
+  const db = new Database(":memory:");
+  db.pragma("foreign_keys = OFF");
+  for (const migration of MIGRATIONS.slice(0, version)) db.exec(migration);
+  db.pragma("foreign_keys = ON");
+  db.pragma(`user_version = ${version}`);
+  db.prepare("INSERT INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, 'u-test', 'x', 'user', 0, 0, 0)").run(OWNER);
+  return db;
+}
+
 export function ownerDb(dir = tmpDir()) {
   const db = openDb(dir);
   db.prepare("INSERT OR IGNORE INTO app_user(id, username, pw_hash, role, must_change_password, created_at, updated_at) VALUES(?, 'u-test', 'x', 'user', 0, 0, 0)").run(OWNER);

@@ -17,14 +17,14 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { lamToSol, useLive, type Trade } from "@/lib/live";
+import { lamToSol, useLive } from "@/lib/live";
 import { fmtSol, fmtUsd } from "@/lib/format";
 import { candleColors, chartOptions, css, markText, volumeColor } from "@/lib/chart-theme";
 
-/** `vol`: SOL movidos en la vela (compras y ventas). */
-type Candle = { time: number; open: number; high: number; low: number; close: number; vol: number };
+import { candlesOf, type Candle } from "@/lib/live-candles";
 
 const FRAMES = [
+  { id: "Todo", sec: 0 },
   { id: "1s", sec: 1 },
   { id: "5s", sec: 5 },
   { id: "15s", sec: 15 },
@@ -38,8 +38,6 @@ const FRESH_BARS = 90;
 const freshBarsOf = (sec: number) => (sec === 1 ? 180 : FRESH_BARS);
 /** Posiciones mínimas a la vista: con pocas velas, estas no se estiran hasta parecer bloques. */
 const MIN_SLOTS = 44;
-/** Velas a la vista al abrir un token con mucha historia. */
-const VIEW_BARS = 130;
 /**
  * Alto mínimo de la escala de precios, como fracción del valor: sin esto, con poco movimiento (compras de céntimos
  * recién lanzado) la escala automática estira un 0,1 % hasta llenar el gráfico y las velas parecen saltos enormes.
@@ -53,33 +51,14 @@ const LABEL_SPACING = 14;
 /** El eje y la cruz en la hora local del equipo (lightweight-charts usa UTC por defecto). */
 const clock = (t: Time, seconds: boolean) => new Date((t as number) * 1000).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
 
-/** Velas del market cap a partir de los trades indexados: cada vela abre donde cerró la anterior. */
-function candlesOf(trades: Trade[], sec: number, toValue: (mcLamports: number) => number): Candle[] {
-  const out: Candle[] = [];
-  let prev: number | null = null;
-  for (const t of trades) {
-    const v = toValue(Number(t.mc));
-    const sol = lamToSol(t.lamports);
-    const time = Math.floor(t.ts / 1000 / sec) * sec;
-    const last = out[out.length - 1];
-    if (last && last.time === time) {
-      last.high = Math.max(last.high, v);
-      last.low = Math.min(last.low, v);
-      last.close = v;
-      last.vol += sol;
-    } else if (last && time < last.time) {
-      // un trade rezagado de una vela anterior: se aplica a la última sin reordenar
-      last.high = Math.max(last.high, v);
-      last.low = Math.min(last.low, v);
-      last.vol += sol;
-    } else {
-      const open = prev ?? v;
-      out.push({ time, open, close: v, high: Math.max(open, v), low: Math.min(open, v), vol: sol });
-    }
-    prev = v;
-  }
-  return out;
+/** «Todo» conserva el detalle disponible y agrupa la historia larga en velas legibles. */
+function wholeFrame(start: number, end: number, count: number) {
+  if (count <= 180) return 1;
+  const step = (end - start) / 180;
+  return [1, 5, 15, 60, 300, 900, 3600, 14400, 86400].find((v) => v >= step) ?? Math.ceil(step / 86400) * 86400;
 }
+
+const intervalLabel = (s: number) => s < 60 ? s + "s" : s < 3600 ? s / 60 + "m" : s < 86400 ? s / 3600 + "h" : s / 86400 + "d";
 
 /** Venta programada del lanzamiento, tal como llega en su vista (`lib/launch-run.ts`). */
 type PlannedSell = { mcUsd?: number | null; pct: number; status: string };
@@ -96,24 +75,19 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const [bubbles, setBubbles] = useState(true);
   const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator ?? null);
   const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-  const [frame, setFrame] = useState<FrameId>("15s");
-  const createdAt = useLive((s) => s.token?.createdAt ?? null);
+  const [frame, setFrame] = useState<FrameId>("Todo");
+  const seconds = useLive((s) => s.seconds);
+  const history = useLive((s) => s.history ? "loading" : s.feed?.history);
   const symbol = useLive((s) => s.token?.symbol ?? s.info?.metadata?.symbol ?? "");
-  const autoFrame = useRef(false);
-  useEffect(() => {
-    if (autoFrame.current || createdAt === null) return;
-    autoFrame.current = true;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- se elige una sola vez al conocer la edad del token
-    if (Date.now() - createdAt < 20 * 60_000) setFrame("1s");
-  }, [createdAt]);
+  const [lockedSec, lockSec] = useState<number | null>(null);
   const [hover, setHover] = useState<Candle | null>(null);
   const trades = useLive((s) => s.trades);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
-  const sec = FRAMES.find((f) => f.id === frame)!.sec;
+  const sec = lockedSec ?? (FRAMES.find((f) => f.id === frame)!.sec || wholeFrame(seconds[0]?.time ?? 0, seconds.at(-1)?.time ?? 0, seconds.length));
   // En USD si hay precio de SOL; si no, en SOL
   const toValue = useMemo(() => (solUsd ? (mc: number) => lamToSol(mc) * solUsd : (mc: number) => lamToSol(mc)), [solUsd]);
   const fmtValue = useMemo(() => (solUsd ? (v: number) => fmtUsd(v) : (v: number) => fmtSol(v, 1)), [solUsd]);
-  const data = useMemo(() => candlesOf(trades, sec, toValue), [trades, sec, toValue]);
+  const data = useMemo(() => candlesOf(seconds, sec, toValue), [seconds, sec, toValue]);
   const ownTrades = useMemo(() => trades.filter((t) => t.own), [trades]);
   // Entrada media de las wallets propias (market cap de sus compras, ponderado por SOL), mientras quede posición
   const holding = useLive((s) => !!s.position?.items.some((w) => w.tokens !== "0"));
@@ -143,9 +117,9 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   }, [ownTrades, toValue]);
   const ath = useMemo(() => {
     let m = 0;
-    for (const t of trades) m = Math.max(m, Number(t.mc));
+    for (const bar of seconds) m = Math.max(m, bar.high);
     return m > 0 ? toValue(m) : null;
-  }, [trades, toValue]);
+  }, [seconds, toValue]);
   // Objetivos de las ventas por market cap aún pendientes, agrupados por valor
   const targets = useMemo(() => {
     const by = new Map<number, { n: number; pct: number }>();
@@ -173,7 +147,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const follow = useRef(true);
   const [moved, setMoved] = useState(false);
   // lo último pintado: para no repetir setData cuando el sondeo trae los mismos trades
-  const painted = useRef({ sig: "", frame: null as FrameId | null, fresh: false, len: 0 });
+  const painted = useRef<{ data: Candle[]; frame: FrameId; fresh: boolean; now: number; sec: number } | null>(null);
   // la última colocación automática: se repite si cambia el tamaño del gráfico (ventana, divisor, barra lateral)
   const placed = useRef<{ total: number; fresh: boolean } | null>(null);
   // ¿caben las etiquetas de las operaciones propias junto a las flechas?
@@ -185,7 +159,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     if (!ts) return;
     placed.current = { total, fresh: isFresh };
     if (isFresh) ts.setVisibleLogicalRange({ from: -2.5, to: Math.max(MIN_SLOTS, total) + 1.5 });
-    else ts.setVisibleLogicalRange({ from: total - Math.max(MIN_SLOTS, Math.min(total, VIEW_BARS)), to: total + 3.5 });
+    else ts.setVisibleLogicalRange({ from: Math.min(-2.5, total - MIN_SLOTS), to: total + 3.5 });
   }, []);
 
   // Crear el gráfico una vez
@@ -195,8 +169,8 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     const c = createChart(
       host,
       chartOptions({
-        timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 4, barSpacing: 10, maxBarSpacing: 34, minBarSpacing: 2, tickMarkFormatter: (t: Time) => clock(t, secRef.current < 60) },
-        localization: { priceFormatter: (p: number) => fmtRef.current(p), locale: "es-ES", timeFormatter: (t: Time) => clock(t, true) },
+        timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 4, barSpacing: 10, maxBarSpacing: 34, minBarSpacing: 0.001, tickMarkFormatter: (t: Time, kind: number) => kind <= 2 || secRef.current >= 86400 ? new Date(Number(t) * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : clock(t, secRef.current < 60) },
+        localization: { priceFormatter: (p: number) => fmtRef.current(p), locale: "es-ES", timeFormatter: (t: Time) => new Date(Number(t) * 1000).toLocaleDateString("es-ES") + " " + clock(t, true) },
       }),
     );
     const s = c.addSeries(CandlestickSeries, {
@@ -226,7 +200,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     chart.current = c;
     series.current = s;
     volume.current = vol;
-    painted.current = { sig: "", frame: null, fresh: false, len: 0 }; // fuerza setData completo tras (re)montar
+    painted.current = null; // fuerza setData completo tras (re)montar
     lines.current = [];
     markers.current = createSeriesMarkers(s, []);
     c.subscribeCrosshairMove((p) => {
@@ -240,6 +214,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
 
     // El operador movió la vista: rueda (zoom) o arrastre con el botón pulsado
     const take = () => {
+      lockSec(secRef.current);
       follow.current = false;
       setMoved(true);
     };
@@ -258,7 +233,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     const mo = new MutationObserver(() => {
       c.applyOptions(chartOptions());
       s.applyOptions(candleColors());
-      painted.current = { sig: "", frame: null, fresh: false, len: 0 }; // repinta el volumen con los colores nuevos
+      painted.current = null; // repinta el volumen con los colores nuevos
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
@@ -291,6 +266,7 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   const onFrame = (id: FrameId) => {
     follow.current = true;
     setMoved(false);
+    lockSec(null);
     setFrame(id);
   };
 
@@ -304,32 +280,38 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
     const [up, down] = [volumeColor("buy"), volumeColor("sell")];
     const toVol = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.vol, color: c.close >= c.open ? up : down });
     const last = data[data.length - 1];
-    const sig = `${frame}|${solUsd ? "usd" : "sol"}|${data.length}|${last.time}|${last.open}|${last.high}|${last.low}|${last.close}|${last.vol}|${fresh ? nowSlot : ""}`;
     const was = painted.current;
-    if (sig === was.sig) return;
-    const reframed = was.frame !== frame || was.fresh !== fresh || was.len === 0;
+    const reframed = !was || was.frame !== frame || was.sec !== sec || was.fresh !== fresh;
+    if (!reframed && was.data === data && (!fresh || was.now === nowSlot)) return;
     let total = data.length;
-    if (fresh) {
+    const previous = was?.data ?? [];
+    const canAppend = !reframed && !fresh && data.length >= previous.length && data.length <= previous.length + 1 &&
+      previous.every((b, i) => {
+        const next = data[i];
+        return b.time === next.time && (i === data.length - 1 ||
+          (b.open === next.open && b.high === next.high && b.low === next.low && b.close === next.close && b.vol === next.vol));
+      });
+    if (canAppend) {
+      s.update(toBar(last));
+      v?.update(toVol(last));
+    } else {
+      const scale = chart.current?.timeScale();
+      const range = !follow.current && scale ? scale.getVisibleRange() : null;
       const gaps: { time: UTCTimestamp }[] = [];
-      for (let t = last.time + sec; t <= nowSlot && gaps.length < freshBars; t += sec) gaps.push({ time: t as UTCTimestamp });
+      if (fresh) for (let t = last.time + sec; t <= nowSlot && gaps.length < freshBars; t += sec) gaps.push({ time: t as UTCTimestamp });
       s.setData([...data.map(toBar), ...gaps]);
       v?.setData([...data.map(toVol), ...gaps]);
       total += gaps.length;
-    } else if (reframed || sig.split("|", 2).join("|") !== was.sig.split("|", 2).join("|") || Math.abs(data.length - was.len) > 1) {
-      s.setData(data.map(toBar));
-      v?.setData(data.map(toVol));
-    } else {
-      s.update(toBar(last));
-      v?.update(toVol(last));
+      if (range && range.from !== range.to && previous[0]?.time !== data[0].time) scale?.setVisibleRange(range);
     }
-    // recién lanzado: la vista crece con el reloj; con historia: se coloca al abrir y luego el gráfico la arrastra solo
-    if (follow.current && (fresh || reframed)) place(total, fresh);
-    painted.current = { sig, frame, fresh, len: data.length };
+    if (follow.current && (fresh || reframed || previous.length !== data.length)) place(total, fresh);
+    painted.current = { data, frame, fresh, now: nowSlot, sec };
   }, [data, frame, solUsd, fresh, freshBars, nowSlot, sec, place]);
 
   const recenter = () => {
     follow.current = true;
     setMoved(false);
+    lockSec(null);
     const gaps = fresh ? Math.min(freshBars, Math.max(0, Math.round((nowSlot - data[data.length - 1].time) / sec))) : 0;
     place(data.length + gaps, fresh);
     series.current?.priceScale().applyOptions({ autoScale: true });
@@ -387,34 +369,40 @@ export function PriceChart({ sells }: { sells?: PlannedSell[] }) {
   return (
     <div className="flex h-full flex-col">
       {/* Barra de herramientas: marco a la izquierda; burbujas y recentrar a la derecha (el market cap va en la barra del token) */}
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
+      <div className="@container flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
         <div role="radiogroup" aria-label="Marco temporal" className="flex">
           {FRAMES.map((f) => (
-            <button key={f.id} role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-2 py-1 text-[11.5px] normal-case">
+            <button key={f.id} role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-1.5 py-1 text-[11.5px] normal-case @[440px]:px-2">
               {f.id}
             </button>
           ))}
         </div>
         <div className="ml-auto flex items-center gap-1">
+          {history && history !== "ready" && (
+            <span role="status" className="flex items-center gap-1 text-[11px] text-muted" title={history === "retrying" ? "Historial incompleto. Reintentando…" : "Cargando historial…"}>
+              <span className={`size-1.5 animate-pulse rounded-full ${history === "retrying" ? "bg-warn" : "bg-pick"}`} />
+              <span className="sr-only @[580px]:not-sr-only">{history === "retrying" ? "Reintentando historial…" : "Cargando historial…"}</span>
+            </span>
+          )}
           {moved && data.length > 0 && (
             <button onClick={recenter} className="mtab px-2 py-1 text-[11.5px] text-accent" title="Volver a la vista automática (sigue el último trade)">
-              <LocateFixed className="size-3.5" aria-hidden /> Recentrar
+              <LocateFixed className="size-3.5" aria-hidden /> <span className="sr-only @[490px]:not-sr-only">Recentrar</span>
             </button>
           )}
           <button onClick={() => setBubbles((b) => !b)} aria-pressed={bubbles} className="mtab px-2 py-1 text-[11.5px]" title="Burbujas de tus operaciones (B/S) y de la dev (DB/DS)">
-            <CircleDot className="size-3.5" aria-hidden /> Burbujas
+            <CircleDot className="size-3.5" aria-hidden /> <span className="sr-only @[420px]:not-sr-only">Burbujas</span>
           </button>
         </div>
       </div>
       <div className="relative min-h-0 flex-1">
         {/* zoom inverso: dentro, un píxel de CSS es un píxel de pantalla, que es lo que espera la librería del gráfico */}
         <div ref={el} className="absolute inset-0 [zoom:calc(1/var(--ui-zoom))]" aria-label="Gráfico de velas del market cap en vivo" role="img" />
-        {data.length === 0 && <p className="absolute inset-0 grid place-items-center text-[13px] text-muted">Aún no hay trades indexados de este token.</p>}
+        {data.length === 0 && <p className="absolute inset-0 grid place-items-center text-[13px] text-muted">{history === "loading" ? "Cargando historial…" : "Aún no hay trades indexados de este token."}</p>}
         {/* Leyenda de la vela (la del cursor o la última), como en los terminales: marco, OHLC, variación y volumen */}
         {shown && (
-          <div aria-live="off" className="num pointer-events-none absolute top-2 left-3 z-10 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[12px] whitespace-nowrap text-muted">
+          <div aria-live="off" className="num pointer-events-none absolute top-2 right-20 left-3 z-10 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[12px] whitespace-nowrap text-muted">
             <span className="font-semibold text-fg">{symbol ? `${symbol}/${solUsd ? "USD" : "SOL"}` : "Market cap"}</span>
-            <span>Market cap · {frame}</span>
+            <span>Market cap · {intervalLabel(sec)}</span>
             <span>
               A <span className={chg >= 0 ? "text-buy" : "text-sell"}>{fmtValue(shown.open)}</span>
             </span>

@@ -19,6 +19,45 @@ test.beforeAll(async () => {
   shared.set({ liveMint: mint, liveFolder: folder.id, liveHolders: holders.map((h) => h.id), liveDev: dev.id });
 });
 
+test("Live · curva despejada y anchos ajustables persistentes", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await loginUi(page, `/t/${shared.get().liveMint}`);
+  const ring = page.getByRole("img", { name: /Progreso hacia la graduación/ });
+  await expect(ring).toBeVisible();
+  expect(await ring.evaluate((svg) => svg.parentElement!.textContent)).toBe("");
+  await expect.poll(() => ring.evaluate((svg) => {
+    const rect = svg.getBoundingClientRect();
+    return svg.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+  await expect(page.getByRole("radio", { name: "Todo", exact: true })).toHaveAttribute("aria-checked", "true");
+  const chart = page.getByRole("region", { name: "Gráfico", exact: true });
+  const chartWidth = async () => (await chart.boundingBox())!.width;
+  const before = await chartWidth();
+  const trades = page.getByRole("separator", { name: "Redimensionar gráfico y trades" });
+  const side = page.getByRole("separator", { name: "Redimensionar panel de operación" });
+  const bar = (await trades.boundingBox())!;
+  await page.mouse.move(bar.x + 4, bar.y + 25);
+  await page.mouse.down();
+  await page.mouse.move(bar.x + 44, bar.y + 25, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(chartWidth).toBe(before + 40);
+  await side.press("ArrowRight");
+  await expect.poll(chartWidth).toBe(before + 56);
+  await page.reload();
+  await expect(chart).toBeVisible();
+  await expect.poll(chartWidth).toBe(before + 56);
+  await side.press("Home");
+  await trades.press("Home");
+  await page.getByRole("tab", { name: "Ticket", exact: true }).click();
+  for (const panel of [page.getByRole("region", { name: "Trades en vivo" }), page.getByRole("tabpanel", { name: "Ticket" })]) {
+    await expect(panel).toBeVisible();
+    expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await side.dblclick();
+  await trades.dblclick();
+  await expect.poll(chartWidth).toBe(before);
+});
+
 test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el monto rápido desde la carpeta y el P&L se actualiza", async ({ page }) => {
   const { liveMint, liveFolder, liveHolders } = shared.get();
   await loginUi(page, `/t/${liveMint}`);

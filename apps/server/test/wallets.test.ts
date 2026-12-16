@@ -60,9 +60,19 @@ describe("REQ-WAL-002 · importación", () => {
 });
 
 describe("REQ-FUND-001/004 · funders", () => {
+  it("crea un solo funder por operación", async () => {
+    const { call } = await ready();
+    expect((await call("POST", "/api/wallets", { count: 2, kind: "funder" })).status).toBe(400);
+    const res = await call("POST", "/api/wallets", { count: 1, kind: "funder" });
+    expect(res.status).toBe(200);
+    expect(res.json.created).toHaveLength(1);
+    expect(res.json.wallets.filter((w: W) => w.kind === "funder")).toHaveLength(1);
+  });
+
   it("siempre hay un predeterminado y no se puede borrar ni archivar", async () => {
     const { call } = await ready();
-    const f: W[] = (await call("POST", "/api/wallets", { count: 2, kind: "funder" })).json.wallets.filter((w: W) => w.kind === "funder");
+    await call("POST", "/api/wallets", { count: 1, kind: "funder" });
+    const f: W[] = (await call("POST", "/api/wallets", { count: 1, kind: "funder" })).json.wallets.filter((w: W) => w.kind === "funder");
     const def = f.find((w) => w.isDefaultFunder)!;
     expect(f.filter((w) => w.isDefaultFunder)).toHaveLength(1);
     expect((await call("PATCH", "/api/wallets", { ids: [def.id], archived: true })).status).toBe(409);

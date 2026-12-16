@@ -20,7 +20,8 @@ export const liveRoutes =
     // REQ-LIVE-001: estado del token y trades nuevos desde el cursor (la interfaz sondea cada segundo)
     app.get("/live/:mint", async (req) => {
       const { mint } = Mint.parse(req.params);
-      const { after } = z.object({ after: z.coerce.number().int().min(0).default(0) }).parse(req.query);
+      const { after, historyBefore, through } = z.object({ after: z.coerce.number().int().min(0).default(0), historyBefore: z.coerce.number().int().positive().optional(), through: z.coerce.number().int().positive().optional() }).parse(req.query);
+      if (historyBefore && through) return ctx.live.history(mint, historyBefore, through);
       return ctx.live.snapshot(uid(req), mint, after);
     });
     app.get("/live/:mint/holders", async (req) => ctx.live.holders(uid(req), Mint.parse(req.params).mint));

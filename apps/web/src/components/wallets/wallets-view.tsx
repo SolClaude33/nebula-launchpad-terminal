@@ -163,7 +163,7 @@ export function WalletsView({ initialFolder = "all", openFund = false }: { initi
         <div className="flex h-10 shrink-0 items-center gap-3 border-b border-line px-4">
           <h1 className="text-[15px] font-semibold">{title}</h1>
           <p className="num truncate text-[11.5px] text-faint">
-            {ofKind.length} en total · {list.length} visibles · {selected.length} seleccionadas · saldo {fmtLamports(totalLamports, 3)}
+            {ofKind.length} en total · {list.length} visibles · {selected.length} {one ? "seleccionada" : "seleccionadas"} · saldo {fmtLamports(totalLamports, 3)}
           </p>
           <span className="ml-auto flex shrink-0 items-center gap-2 text-[13px] font-medium">
             <FolderIcon className="size-4 text-muted" aria-hidden /> {folderName}
@@ -218,7 +218,7 @@ export function WalletsView({ initialFolder = "all", openFund = false }: { initi
             <ToolBtn icon={Layers} label="Recolectar" disabled={none || chainOff} hint="Selecciona las wallets de origen" onClick={() => setDialog("collect")} />
             <ToolBtn icon={Recycle} label="Recuperar rent" disabled={none || chainOff} hint="Selecciona wallets" onClick={() => setDialog("reclaim")} />
             <span aria-hidden className="mx-1.5 h-5 w-px bg-line" />
-            <ToolBtn icon={ClipboardCopy} label={`Copiar ${selected.length ? "selección" : "todas"}`} disabled={list.length === 0} onClick={copyAddresses} />
+            <ToolBtn icon={ClipboardCopy} label="Copiar direcciones" disabled={list.length === 0} onClick={copyAddresses} />
             {profile === "test" && chainStatus?.mode !== "off" && (
               <button
                 disabled={none || airdropping}
@@ -232,30 +232,30 @@ export function WalletsView({ initialFolder = "all", openFund = false }: { initi
                 title="Solo en el perfil de pruebas, contra el validador local"
               >
                 {airdropping ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowDownToLine className="size-3.5" aria-hidden />}
-                Airdrop de prueba · 10 SOL {selected.length ? `× ${selected.length}` : ""}
+                Airdrop de prueba · 10 SOL
               </button>
             )}
           </div>
-          {/* acciones sobre la selección */}
-          {!none && (
-            <div className="flex flex-wrap items-center gap-0.5 border-t border-line bg-[color-mix(in_oklab,var(--pick)_6%,transparent)] px-1.5 py-1">
-              <span className="telemetry px-2 text-[10px] text-pick">Selección · {selected.length}</span>
-              {one && <ToolBtn icon={Pencil} label="Renombrar" onClick={() => setDialog("rename")} />}
-              <ToolBtn icon={Tag} label="Rol" onClick={() => setDialog("role")} />
-              <ToolBtn icon={FolderPlus} label="Carpeta" onClick={() => setDialog("folder")} />
-              {kind === "funder" && one && !selected[0].isDefaultFunder && <ToolBtn icon={Star} label="Predeterminado" onClick={() => run(() => api("/funders/default", { method: "POST", body: { id: selected[0].id } }), "Funder predeterminado cambiado")} />}
-              {selected.every((w) => w.archived) ? (
+          {/* La barra conserva su altura al cambiar la selección, incluso en ventanas estrechas. */}
+          <div className="flex flex-wrap items-center gap-0.5 border-t border-line bg-[color-mix(in_oklab,var(--pick)_6%,transparent)] px-1.5 py-1">
+            <span className={`telemetry w-28 shrink-0 px-2 text-[10px] tabular-nums ${none ? "text-muted" : "text-pick"}`}>Selección · {selected.length}</span>
+            <ToolBtn icon={Pencil} label="Renombrar" disabled={!one} hint="Selecciona una wallet" onClick={() => setDialog("rename")} />
+            <ToolBtn icon={Tag} label="Rol" disabled={none} onClick={() => setDialog("role")} />
+            <ToolBtn icon={FolderPlus} label="Carpeta" disabled={none} onClick={() => setDialog("folder")} />
+            {kind === "funder" && <ToolBtn icon={Star} label="Predeterminado" disabled={!one || selected[0].isDefaultFunder || selected[0].archived} onClick={() => run(() => api("/funders/default", { method: "POST", body: { id: selected[0].id } }), "Funder predeterminado cambiado")} />}
+            <div className="w-24 shrink-0">
+              {!none && selected.every((w) => w.archived) ? (
                 <ToolBtn icon={ArchiveRestore} label="Restaurar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: false } }), "Restauradas")} />
               ) : (
-                <ToolBtn icon={Archive} label="Archivar" onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: true } }).then(() => setSel(new Set())), "Archivadas")} />
+                <ToolBtn icon={Archive} label="Archivar" disabled={none} onClick={() => run(() => api("/wallets", { method: "PATCH", body: { ids, archived: true } }).then(() => setSel(new Set())), "Archivadas")} />
               )}
-              <ToolBtn icon={KeyRound} label="Exportar" onClick={exportKeys} />
-              <ToolBtn icon={Trash2} label="Borrar" tone="sell" onClick={() => setDialog("delete")} />
-              <button onClick={() => setSel(new Set())} className="ml-auto flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12px] text-muted hover:bg-surface-2 hover:text-fg">
-                <X className="size-3.5" aria-hidden /> Quitar selección
-              </button>
             </div>
-          )}
+            <ToolBtn icon={KeyRound} label="Exportar" disabled={none} onClick={exportKeys} />
+            <ToolBtn icon={Trash2} label="Borrar" disabled={none} tone="sell" onClick={() => setDialog("delete")} />
+            <button disabled={none} onClick={() => setSel(new Set())} className="ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-[12px] text-muted hover:bg-surface-2 hover:text-fg disabled:cursor-not-allowed disabled:opacity-40">
+              <X className="size-3.5" aria-hidden /> Quitar selección
+            </button>
+          </div>
         </div>
 
         <div className="mx-3 mt-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-md)] border border-line">
@@ -609,20 +609,20 @@ function RenameRow({ folder, onDone }: { folder: FolderDto; onDone: () => Promis
 }
 
 function CreateDialog({ kind, folders, roles, onClose, onDone }: { kind: Kind; folders: FolderDto[]; roles: string[]; onClose: () => void; onDone: () => Promise<void> }) {
-  const [count, setCount] = useState(kind === "funder" ? "1" : "10");
+  const [count, setCount] = useState("10");
   const [role, setRole] = useState(kind === "funder" ? "" : "holder");
   const [folderId, setFolderId] = useState("");
   const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
-  const n = Number(count);
+  const n = kind === "funder" ? 1 : Number(count);
   const invalid = !Number.isInteger(n) || n < 1 || n > 100;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (invalid) return;
+    if (invalid || busy) return;
     setBusy(true);
     try {
       await api("/wallets", { method: "POST", body: { count: n, role: role || null, folderId: folderId || null, labelPrefix: prefix || undefined, kind } });
-      toast({ tone: "info", title: `${n} ${kind === "funder" ? (n === 1 ? "funder creado" : "funders creados") : "wallets creadas"}`, body: "Claves generadas y cifradas en el servidor." });
+      toast({ tone: "info", title: kind === "funder" ? "Funder creado" : n === 1 ? "1 wallet creada" : `${n} wallets creadas`, body: "Claves generadas y cifradas en el servidor." });
       await onDone();
     } catch (err) {
       toast({ tone: "error", title: "No se pudo crear", body: (err as ApiError).message });
@@ -632,15 +632,15 @@ function CreateDialog({ kind, folders, roles, onClose, onDone }: { kind: Kind; f
   return (
     <Modal title={kind === "funder" ? "Crear funder" : "Crear wallets"} labelId="create-title" onClose={onClose}>
       <form onSubmit={submit} className="mt-4 space-y-3">
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block text-[13px]">
+        <div className={`grid gap-3 ${kind === "wallet" ? "grid-cols-2" : ""}`}>
+          {kind === "wallet" && <label className="block text-[13px]">
             <span className="mb-1.5 block font-medium">Cantidad</span>
             <input autoFocus inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value)} aria-invalid={invalid} className="field num h-10" />
             <span className={`mt-1 block text-[11.5px] ${invalid ? "text-sell" : "text-faint"}`}>De 1 a 100</span>
-          </label>
+          </label>}
           <label className="block text-[13px]">
             <span className="mb-1.5 block font-medium">Prefijo del nombre</span>
-            <input value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder={kind === "funder" ? "Funder" : "Wallet"} maxLength={24} className="field h-10" />
+            <input autoFocus={kind === "funder"} value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder={kind === "funder" ? "Funder" : "Wallet"} maxLength={24} className="field h-10" />
           </label>
         </div>
         {kind === "wallet" && (
@@ -675,7 +675,7 @@ function CreateDialog({ kind, folders, roles, onClose, onDone }: { kind: Kind; f
           </button>
           <button type="submit" disabled={invalid || busy} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
             {busy && <Loader2 className="mr-1.5 inline size-3.5 animate-spin" aria-hidden />}
-            Crear {invalid ? "" : n}
+            {kind === "funder" ? "Crear funder" : invalid ? "Crear" : `Crear ${n}`}
           </button>
         </div>
       </form>

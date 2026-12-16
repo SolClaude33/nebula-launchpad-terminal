@@ -7,7 +7,7 @@ import { createChain } from "../src/chain";
 import { RpcPool } from "../src/chain/rpc";
 import { migrate, MIGRATIONS } from "../src/db";
 import { addPaused, pausedList } from "../src/tasks";
-import { OWNER, ownerDb, PW } from "./helpers";
+import { OWNER, ownerDb, ownerDbAtVersion, PW } from "./helpers";
 import { accounts, buy, flip, gate, market, portfolio, post, trade } from "./isolation-helpers";
 
 // Permite forzar en el servidor el UUID de una orden que ya existe.
@@ -37,12 +37,11 @@ describe("M2 · ids exclusivos y pausas antiguas", () => {
   });
 
   it("la migración reserva los tres tipos de vista previa existentes", () => {
-    const db = ownerDb();
+    const db = ownerDbAtVersion(MIGRATIONS.findIndex((sql) => sql.includes("CREATE INDEX client_id_by_id")) + 1);
     try {
       db.prepare("INSERT INTO operation(id, kind, status, plan, fee_total, created_at, updated_at, user_id) VALUES('o', 'transfer', 'PREVIEW', '{}', 0, 1, 1, ?)").run(OWNER);
       db.prepare("INSERT INTO claim(id, status, created_at, updated_at, user_id) VALUES('c', 'PREVIEW', 2, 2, ?)").run(OWNER);
       db.prepare("INSERT INTO reclaim(id, status, to_wallet_id, created_at, updated_at, user_id) VALUES('r', 'PREVIEW', 'w', 3, 3, ?)").run(OWNER);
-      db.pragma(`user_version = ${MIGRATIONS.findIndex((sql) => sql.includes("CREATE INDEX client_id_by_id")) + 1}`);
       migrate(db);
       expect(db.prepare("SELECT kind, id FROM client_id WHERE user_id = ? ORDER BY created_at").all(OWNER)).toEqual([
         { kind: "operation", id: "o" }, { kind: "claim", id: "c" }, { kind: "reclaim", id: "r" },

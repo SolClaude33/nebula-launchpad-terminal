@@ -15,7 +15,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "ext", label: "Externos" },
 ];
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const COLS = "grid-cols-[72px_58px_minmax(0,1fr)_40px]";
+const COLS = "grid-cols-[50px_46px_minmax(0,1fr)_32px] @[280px]:grid-cols-[72px_58px_minmax(0,1fr)_40px]";
 
 function useNow(ms = 1000) {
   const [now, setNow] = useState(() => Date.now());
@@ -46,13 +46,13 @@ export function TradeFeed() {
       <div className="flex items-center border-b border-line px-2 py-1">
         <div role="radiogroup" aria-label="Filtro de trades" className="flex">
           {FILTERS.map((f) => (
-            <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)} className="mtab px-2 py-1 text-[11px] aria-checked:bg-primary aria-checked:text-white">
+            <button key={f.id} role="radio" aria-checked={filter === f.id} onClick={() => setFilter(f.id)} className="mtab px-1 py-1 @[285px]:px-2 text-[11px] aria-checked:bg-primary aria-checked:text-white">
               {f.label}
             </button>
           ))}
         </div>
         <span className="telemetry ml-auto flex items-center gap-1.5 pr-1.5 text-[9.5px] whitespace-nowrap" title={feed?.error ? `Último error del indexer: ${feed.error}` : feed?.ws ? "WebSocket de logs del RPC + sondeo cada 2 s" : "Sondeo de firmas cada 2 s"}>
-          <span className={`size-1.5 rounded-full ${feed?.error ? "bg-warn" : "animate-pulse bg-buy"}`} /> {feed?.error ? "reintentando" : "en vivo"}
+          <span className={`size-1.5 rounded-full ${feed?.error ? "bg-warn" : "animate-pulse bg-buy"}`} /> <span className="sr-only @[302px]:not-sr-only">{feed?.error ? "reintentando" : "en vivo"}</span>
         </span>
       </div>
       <div aria-hidden className={`telemetry grid ${COLS} gap-2 px-3 py-1 text-[9px]`}>

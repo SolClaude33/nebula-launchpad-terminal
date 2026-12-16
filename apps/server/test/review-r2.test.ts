@@ -12,7 +12,7 @@ import type { RpcPool } from "../src/chain/rpc";
 import type { PreparedTx } from "../src/chain/types";
 import { migrate, MIGRATIONS } from "../src/db";
 import { pausedList } from "../src/tasks";
-import { buildTestApp, HOST, loginCookie, ORIGIN, OWNER, ownerDb, PW, tmpDir } from "./helpers";
+import { buildTestApp, HOST, loginCookie, ORIGIN, OWNER, ownerDb, ownerDbAtVersion, PW, tmpDir } from "./helpers";
 import { accounts, buy, config, draft, finished, flip, gate, market, portfolio, post, secret, type Call } from "./isolation-helpers";
 
 type Ctx = Awaited<ReturnType<typeof accounts>>["ctx"];
@@ -64,10 +64,8 @@ describe("B1 · prevuelos intercalados", () => {
 
 describe("B2 · migración: ids de tareas borradas con órdenes hijas", () => {
   it("reserva el taskId de las órdenes de automatización aunque la tarea ya no exista", () => {
-    const db = ownerDb(tmpDir());
-    db.exec("DROP INDEX client_id_by_id; DELETE FROM client_id;");
+    const db = ownerDbAtVersion(MIGRATIONS.findIndex((sql) => sql.includes("CREATE INDEX client_id_by_id")));
     db.prepare("INSERT INTO trade_order(id, mint, side, status, config, created_at, updated_at, user_id) VALUES('auto-tborrada-1-1', 'm', 'buy', 'COMPLETED', ?, 0, 0, ?)").run(JSON.stringify({ taskId: "tborrada" }), OWNER);
-    db.pragma(`user_version = ${MIGRATIONS.findIndex((sql) => sql.includes("CREATE INDEX client_id_by_id"))}`);
     migrate(db);
     expect(db.prepare("SELECT user_id FROM client_id WHERE kind = 'task' AND id = 'tborrada'").get()).toEqual({ user_id: OWNER });
     expect(() => claimId(db, "task", "tborrada", "otra-cuenta")).toThrow();

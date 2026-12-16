@@ -71,6 +71,7 @@ export const walletRoutes =
     // REQ-WAL-001: crear de 1 a 100 wallets por operación
     app.post("/wallets", async (req) => {
       const body = CreateWalletsBody.parse(req.body);
+      if (body.kind === "funder" && body.count !== 1) throw Object.assign(new Error("Solo puedes crear un funder por operación."), { statusCode: 400 });
       const db = ctx.db();
       const me = uid(req);
       ownedFolder(db, me, body.folderId);
@@ -89,7 +90,7 @@ export const walletRoutes =
         });
         if (body.kind === "funder") ensureDefaultFunder(db, me);
       })();
-      logActivity(db, me, "wallets.create", `${body.count} ${body.kind === "funder" ? "funders" : "wallets"} creadas`);
+      logActivity(db, me, "wallets.create", body.kind === "funder" ? "Funder creado" : `${body.count} wallets creadas`);
       return { created, wallets: listWallets(db, me, false) };
     });
 

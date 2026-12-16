@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import type { FolderDto, WalletDto } from "@nebula/shared";
+import { mergeSeconds, type Point, type Second } from "./live-candles";
 import { api, ApiError } from "@/lib/api";
 import { fmtSol, fmtUsd } from "@/lib/format";
 
@@ -24,7 +25,7 @@ export type TokenInfo = {
   padFeeBps: number;
   metadata: { name: string; symbol: string; uri: string } | null;
 };
-export type Trade = { seq: number; signature: string; venue: "curve" | "pumpswap"; side: "buy" | "sell"; lamports: string; tokens: string; user: string; ts: number; mc: string; own: { id: string; label: string } | null };
+export type Trade = { seq: number; slot: number; signature: string; venue: "curve" | "pumpswap"; side: "buy" | "sell"; lamports: string; tokens: string; user: string; ts: number; mc: string; own: { id: string; label: string } | null };
 export type Holder = { owner: string; amount: string; system: string | null; own: { id: string; label: string; role: string | null } | null };
 export type PosItem = { walletId: string; label: string; address: string; role: string | null; lamports: string; tokens: string; costLamports: number; valueLamports: number; realizedLamports: number };
 type Snapshot = {
@@ -32,9 +33,10 @@ type Snapshot = {
   token: { name: string | null; symbol: string | null; own: boolean; devAddress?: string | null; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
   trades: Trade[];
   cursor: number;
-  stats: { trades: number; volumeLamports: string };
+  historyBefore: number | null;
+  stats: { trades: number; volumeLamports: string; buys: number; buyLamports: string };
   solUsd: { usd: number; publishedAt: number } | null;
-  live: { ws: boolean; error: string | null };
+  live: { ws: boolean; error: string | null; history: "ready" | "loading" | "retrying" };
 };
 
 type LiveState = {
@@ -44,6 +46,8 @@ type LiveState = {
   stats: Snapshot["stats"] | null;
   solUsd: Snapshot["solUsd"];
   feed: Snapshot["live"] | null;
+  seconds: Second[];
+  history: { before: number; through: number } | null;
   trades: Trade[];
   cursor: number;
   holders: { complete: boolean; count: number; items: Holder[] } | null;
@@ -73,6 +77,8 @@ export const useLive = create<LiveState>((set, get) => ({
   solUsd: null,
   feed: null,
   trades: [],
+  seconds: [],
+  history: null,
   cursor: 0,
   holders: null,
   position: null,
@@ -81,26 +87,23 @@ export const useLive = create<LiveState>((set, get) => ({
   picked: [],
   setPicked: (ids) => set({ picked: ids }),
   error: null,
-  reset: (mint) => set({ mint, info: null, token: null, stats: null, feed: null, trades: [], cursor: 0, holders: null, position: null, picked: [], error: null }),
+  reset: (mint) => set({ mint, info: null, token: null, stats: null, feed: null, trades: [], seconds: [], history: null, cursor: 0, holders: null, position: null, picked: [], error: null }),
   tick: async () => {
     const { mint, cursor } = get();
     if (!mint) return;
     try {
       const s = await api<Snapshot>(`/live/${mint}?after=${cursor}`);
-      if (get().mint !== mint) return;
+      if (get().mint !== mint || get().cursor !== cursor) return;
       set((st) => {
-        // Dos lecturas pueden cruzarse (el sondeo y el refresco tras una orden piden con el mismo cursor): los trades
-        // se añaden por su clave (firma + posición), nunca dos veces, y el cursor no retrocede.
-        let trades = st.trades;
-        if (cursor === 0 && st.cursor === 0) trades = s.trades;
-        else if (s.trades.length) {
-          const seen = new Set(st.trades.map((t) => `${t.signature}-${t.seq}`));
-          const fresh = s.trades.filter((t) => !seen.has(`${t.signature}-${t.seq}`));
-          if (fresh.length) trades = [...st.trades, ...fresh].slice(-MAX_TRADES);
-        }
+        // Si dos sondeos se cruzan solo se acepta la respuesta del cursor vigente. Así no se duplica volumen.
+        const trades = s.trades.length
+          ? [...st.trades, ...s.trades].sort((a, b) => a.ts - b.ts || a.slot - b.slot || a.seq - b.seq).slice(-MAX_TRADES)
+          : st.trades;
+        const seconds = mergeSeconds(st.seconds, s.trades.map((t) => [t.ts, t.slot, t.seq, Number(t.mc), Number(t.lamports)]));
+        const history = s.historyBefore ? { before: s.historyBefore, through: s.cursor } : st.history;
         // con el sondeo a 350 ms casi siempre llega lo mismo: se conserva la referencia para no repintar en balde
         const keep = <T,>(prev: T, next: T) => (prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
-        return { info: keep(st.info, s.info), token: keep(st.token, s.token), stats: keep(st.stats, s.stats), solUsd: keep(st.solUsd, s.solUsd), feed: keep(st.feed, s.live), cursor: Math.max(st.cursor, s.cursor), trades, error: null };
+        return { info: keep(st.info, s.info), token: keep(st.token, s.token), stats: keep(st.stats, s.stats), solUsd: keep(st.solUsd, s.solUsd), feed: keep(st.feed, s.live), cursor: s.cursor, trades, seconds, history, error: null };
       });
     } catch (e) {
       const err = e as ApiError;
@@ -152,11 +155,32 @@ export function useLiveFeed(mint: string, enabled = true, eager = false) {
       if (alive) t = setTimeout(loop, document.hidden ? 2000 : st.error ? 1000 : eager && !st.info ? 300 : LIVE_POLL_MS);
     };
     void loop();
+    // La lectura local de velas antiguas no bloquea los nuevos trades. Cada página pertenece a la foto inicial.
+    let reading = false;
+    const controller = new AbortController();
+    const loadHistory = async () => {
+      const { history } = useLive.getState();
+      if (!alive || reading || !history || useLive.getState().mint !== mint) return;
+      reading = true;
+      try {
+        const page = await api<{ points: Point[]; before: number | null }>(`/live/${mint}?historyBefore=${history.before}&through=${history.through}`, { signal: controller.signal });
+        if (alive && useLive.getState().history === history) {
+          useLive.setState((s) => ({ seconds: mergeSeconds(s.seconds, page.points), history: page.before ? { ...history, before: page.before } : null }));
+        }
+      } catch {
+        // La página se vuelve a pedir en el siguiente intervalo.
+      } finally {
+        reading = false;
+      }
+    };
+    const pages = setInterval(loadHistory, 150);
     void useLive.getState().loadSide();
     const side = setInterval(() => void useLive.getState().loadSide(), 4000);
     return () => {
       alive = false;
       clearTimeout(t);
+      clearInterval(pages);
+      controller.abort();
       clearInterval(side);
     };
   }, [mint, enabled, eager]);
@@ -203,7 +227,7 @@ export const fmtMoney = (lamports: number | string, solUsd: number | null, compa
 /** Market cap actual (lamports) y su variación (%) respecto al primer trade indexado de la última hora. */
 export function useHourChange() {
   const mc = useLive((s) => Number(s.info?.marketCapLamports ?? 0));
-  const trades = useLive((s) => s.trades);
+  const seconds = useLive((s) => s.seconds);
   const [now, setNow] = useState(0);
   useEffect(() => {
     const tick = () => setNow(Date.now());
@@ -211,7 +235,7 @@ export function useHourChange() {
     const first = setTimeout(tick, 0);
     return () => (clearInterval(id), clearTimeout(first));
   }, []);
-  const ref = trades.find((t) => t.ts >= now - 3600_000);
-  const base = ref ? Number(ref.mc) : 0;
+  const ref = seconds.find((t) => t.time * 1000 >= now - 3600_000);
+  const base = ref?.first[3] ?? 0;
   return { mc, chg: base > 0 ? ((mc - base) / base) * 100 : null };
 }

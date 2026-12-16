@@ -10,6 +10,7 @@ import { useChain } from "@/lib/chain";
 import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
 import { toast } from "@/lib/toast";
 import { useAmbient, useTokenTint } from "@/lib/token-image";
+import { usePanelSizes } from "@/components/live/panel-sizes";
 import { TokenBar } from "@/components/live/token-bar";
 import { QuickPanel } from "@/components/live/quick-panel";
 import { TradeFeed } from "@/components/live/trade-feed";
@@ -54,6 +55,7 @@ export function Workspace() {
   const error = useLive((s) => s.error);
   const venue = useLive((s) => s.info?.venue);
   const [launchClosed, setLaunchClosed] = useState(false);
+  const { container, separator, side: sideWidth, feed: feedWidth } = usePanelSizes();
   const [split, setSplit] = useState(0.62);
   const [side, setSideState] = useState<Side>("quick");
   const [showInstant, setShowInstant] = useState(true);
@@ -129,15 +131,16 @@ export function Workspace() {
       )}
       <TokenBar mint={address} />
 
-      <div className="flex min-h-0 flex-1 gap-2">
+      <div ref={container} className="flex min-h-0 flex-1 [--side:300px] [--feed:300px] xl:[--side:320px] min-[94rem]:[--side:360px] min-[94rem]:[--feed:340px] min-[112rem]:[--side:400px] min-[112rem]:[--feed:380px]">
         {/* Izquierda: el gráfico con la lista de trades al lado y, debajo, «Mis wallets» · Holders · Todos los trades */}
         <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 gap-2" style={{ height: `${split * 100}%` }}>
+          <div className="flex min-h-0" style={{ height: `${split * 100}%` }}>
             <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
               <PriceChart sells={launchView && launchView.mint === address ? launchView.sells : undefined} />
             </section>
             {/* la lista de trades junto al gráfico desde 1200 px; por debajo queda la pestaña «Todos los trades» */}
-            <div className="isle hidden min-h-0 w-[300px] shrink-0 flex-col min-[75rem]:flex min-[94rem]:w-[340px] min-[112rem]:w-[380px]">
+            {separator("feed")}
+            <div style={{ width: feedWidth }} className="isle @container hidden min-h-0 w-[var(--feed)] shrink-0 flex-col min-[75rem]:flex">
               <TradeFeed />
             </div>
           </div>
@@ -160,8 +163,9 @@ export function Workspace() {
           </section>
         </div>
 
-        {/* Derecha, fija: operar (rápido o ticket) y tu posición en el token */}
-        <aside aria-label="Operar" className="isle flex w-[300px] shrink-0 flex-col xl:w-[320px] min-[94rem]:w-[360px] min-[112rem]:w-[400px]">
+        {separator("side")}
+        {/* Derecha: operar (rápido o ticket) y tu posición en el token */}
+        <aside aria-label="Operar" style={{ width: sideWidth }} className="isle @container flex min-w-0 w-[var(--side)] shrink-0 flex-col">
           <div className="shrink-0 border-b border-line px-2.5 py-2">
             <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
               {(

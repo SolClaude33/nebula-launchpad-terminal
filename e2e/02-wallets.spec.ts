@@ -26,8 +26,18 @@ test("E2E-03 · crear 10 wallets en una carpeta, rol Holder, filtrar y copiar di
   // filtrar por la carpeta, seleccionar todas y asignar el rol holder
   await page.getByRole("navigation", { name: "Carpetas" }).getByText("Lote E2E").click();
   await expect(page.getByText(/10 visibles/)).toBeVisible();
-  await page.getByLabel("Seleccionar todas las visibles").check();
+  const selectAll = page.getByLabel("Seleccionar todas las visibles");
+  const rename = page.getByRole("button", { name: "Renombrar", exact: true });
+  await expect(rename).toBeDisabled();
+  const before = await selectAll.boundingBox();
+  const single = page.getByRole("checkbox", { name: /^Seleccionar Lote/ }).first();
+  await single.check();
+  await expect(rename).toBeEnabled();
+  expect((await selectAll.boundingBox())?.y).toBe(before?.y);
+  await single.uncheck();
+  await selectAll.check();
   await expect(page.getByText(/10 seleccionadas/)).toBeVisible();
+  expect((await selectAll.boundingBox())?.y).toBe(before?.y);
   await page.getByRole("button", { name: "Rol" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "holder", exact: true }).click();
   // filtro por rol en «Todas»
@@ -35,7 +45,7 @@ test("E2E-03 · crear 10 wallets en una carpeta, rol Holder, filtrar y copiar di
   await page.getByLabel("Filtrar por rol").selectOption("holder");
   await expect(page.getByText(/10 visibles/)).toBeVisible();
   await page.getByLabel("Seleccionar todas las visibles").uncheck().catch(() => {});
-  await page.getByRole("button", { name: /Copiar (todas|selección)/ }).click();
+  await page.getByRole("button", { name: "Copiar direcciones" }).click();
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   const lines = clip.split(/\r?\n/).filter(Boolean); // el portapapeles de Windows devuelve \r\n
   expect(lines).toHaveLength(10);
@@ -45,6 +55,19 @@ test("E2E-03 · crear 10 wallets en una carpeta, rol Holder, filtrar y copiar di
   expect(lote).toHaveLength(10);
   expect(lote.every((w) => w.role === "holder" && w.folderIds.length === 1)).toBe(true);
   expect(new Set(lines)).toEqual(new Set(lote.map((w) => w.address)));
+});
+
+test("Crear funder abre el formulario de una sola wallet", async ({ page }) => {
+  await loginUi(page, "/wallets?folder=funders");
+  await page.getByRole("button", { name: "Crear", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Crear funder" });
+  await expect(dialog.getByLabel("Cantidad")).toHaveCount(0);
+  await dialog.getByPlaceholder("Funder").fill("Tesorería E2E");
+  await dialog.getByRole("button", { name: "Crear funder", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const a = await api();
+  const wallets = (await json(a, "GET", "/wallets")).wallets as { label: string; kind: string }[];
+  expect(wallets.filter((wallet) => wallet.kind === "funder" && wallet.label.startsWith("Tesorería E2E"))).toHaveLength(1);
 });
 
 test("E2E-17 · exportar una clave (sin volver a pedir la contraseña) queda en la actividad y no aparece en ningún log", async ({ page }) => {

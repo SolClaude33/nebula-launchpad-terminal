@@ -416,6 +416,14 @@ export const MIGRATIONS: string[] = [
   `
   CREATE TABLE IF NOT EXISTS user_profile (user_id TEXT PRIMARY KEY REFERENCES app_user(id) ON DELETE CASCADE, display_name TEXT NOT NULL DEFAULT '', avatar BLOB, avatar_type TEXT, updated_at INTEGER NOT NULL);
   `,
+  // Las bases antiguas marcaban completo el historial al alcanzar las primeras 1.000 firmas.
+  // Al reabrir el token se recorren las páginas de nuevo, sin descargar transacciones ya vistas.
+  `
+  ALTER TABLE live_mint ADD COLUMN oldest TEXT;
+  UPDATE live_mint SET newest = NULL, backfilled = 0;
+  CREATE INDEX live_trade_time ON live_trade(mint, ts, slot, seq);
+  CREATE TABLE live_missing(mint TEXT NOT NULL, signature TEXT NOT NULL, retry_at INTEGER NOT NULL, PRIMARY KEY(mint, signature));
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */

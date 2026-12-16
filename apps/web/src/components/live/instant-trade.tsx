@@ -104,7 +104,7 @@ export function InstantTrade() {
         const z = uiZoom();
         const rightCol = document.querySelector<HTMLElement>('aside[aria-label="Operar"]')?.offsetWidth ?? 320;
         // por defecto: esquina inferior derecha del gráfico, justo encima de las pestañas (no tapa la tabla ni el feed)
-        const sepTop = document.querySelector('[role="separator"][aria-label^="Redimensionar"]')?.getBoundingClientRect().top;
+        const sepTop = document.querySelector('[role="separator"][aria-orientation="horizontal"][aria-label^="Redimensionar"]')?.getBoundingClientRect().top;
         const floor = sepTop !== undefined ? sepTop / z : window.innerHeight / z - 28;
         const base = p.x < 0 ? { x: window.innerWidth / z - rightCol - 320 - 72, y: floor - (p.min ? 42 : 380) - 34 } : { x: p.x, y: p.y };
         return { ...p, ...clamp(base.x, base.y, p.min) };

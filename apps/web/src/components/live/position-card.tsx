@@ -48,7 +48,7 @@ export function PositionCard() {
 
   return (
     <section aria-label="Tu posición" className="shrink-0 p-3">
-      <dl className="grid grid-cols-2 overflow-hidden rounded-[var(--radius-md)] bg-fill text-center min-[94rem]:grid-cols-4">
+      <dl className="grid grid-cols-2 overflow-hidden rounded-[var(--radius-md)] bg-fill text-center @[350px]:grid-cols-4">
         <div className="flex flex-col-reverse px-1 py-2" title="Suma de las compras de tus wallets en este token (trades indexados)">
           <dt className="mt-0.5 text-[11px] text-faint">Comprado</dt>
           <dd className="num text-[13px] text-buy">{fmtSol(lamToSol(own.bought), 2)}</dd>

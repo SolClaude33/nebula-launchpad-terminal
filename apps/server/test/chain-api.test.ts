@@ -13,7 +13,7 @@ describe("API de cadena", () => {
     const a: App = await makeApp();
     apps.push(a);
     expect((await a.call("GET", "/api/chain/status")).json).toMatchObject({ profile: "test", mode: "mock", healthy: true, solUsd: { usd: 150 } });
-    const ws = (await a.call("POST", "/api/wallets", { count: 3, kind: "funder" })).json.wallets;
+    const ws = (await a.call("POST", "/api/wallets", { count: 3 })).json.wallets;
     const ids = ws.map((w: { id: string }) => w.id);
     expect((await a.call("POST", "/api/dev/airdrop", { walletIds: ids.slice(0, 2), sol: 10 })).json.ok).toBe(2);
     const b = (await a.call("GET", "/api/wallets/balances")).json.balances;
