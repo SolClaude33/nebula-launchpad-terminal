@@ -33,3 +33,6 @@ export function alpha(hex: string, a: number) {
 
 /** Volumen en el pie del gráfico, en su propia escala; translúcido para no competir con las velas. */
 export const volumeColor = (side: "buy" | "sell") => alpha(css(side === "buy" ? "--buy" : "--sell"), 0.45);
+
+/** Texto de una burbuja de operación: DB/DS para la dev (la creadora), B/S para el resto. */
+export const markText = (side: "buy" | "sell", dev: boolean) => (dev ? (side === "buy" ? "DB" : "DS") : side === "buy" ? "B" : "S");

@@ -7,7 +7,7 @@
 // parezca un gráfico en vivo.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CandlestickSeries, HistogramSeries, createChart, createSeriesMarkers, type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type SeriesMarker, type Time, type UTCTimestamp } from "lightweight-charts";
-import { candleColors, chartOptions, css, volumeColor } from "@/lib/chart-theme";
+import { candleColors, chartOptions, css, markText, volumeColor } from "@/lib/chart-theme";
 import { fmtLamports, useChain } from "@/lib/chain";
 import { fmtAfter, fmtMc, useDraft } from "@/lib/draft";
 import { simulationOf, useSimulation, type SimActor, type SimPoint, type SimRole } from "@/lib/simulate";
@@ -129,7 +129,6 @@ export function secondsOf(points: SimPoint[], start: number, val: (l: string) =>
   return out;
 }
 
-const markText = (kind: "buy" | "sell", role: SimRole | undefined) => (role === "dev" ? (kind === "buy" ? "DB" : "DS") : kind === "buy" ? "B" : "S");
 
 function Plot({ points, start, actors, label, mcText, usd, solUsd, stale }: { points: SimPoint[]; start: string; actors: Map<string, SimActor>; label: (a: SimActor | undefined) => string; mcText: (l: string | bigint) => string; usd: boolean; solUsd: number | null; stale: boolean }) {
   const el = useRef<HTMLDivElement>(null);
@@ -221,7 +220,7 @@ function Plot({ points, start, actors, label, mcText, usd, solUsd, stale }: { po
       position: g.kind === "buy" ? "belowBar" : "aboveBar",
       shape: "circle",
       color: css(g.kind === "sell" ? "--sell" : g.role === "dev" ? "--accent-a" : g.role === "bundle" ? "--accent-b" : "--buy"),
-      text: markText(g.kind, g.role) + (g.n > 1 ? `×${g.n}` : ""),
+      text: markText(g.kind, g.role === "dev") + (g.n > 1 ? `×${g.n}` : ""),
       size: 1.4,
     }));
     markers.current?.setMarkers(m.sort((a, b) => (a.time as number) - (b.time as number)));

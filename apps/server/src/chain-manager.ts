@@ -4,10 +4,19 @@ import type { DB } from "./db";
 import { readSecret, resolveRpcUrl, scrub, settingsFor, storedSettings } from "./settings";
 import type { Vault } from "./signer";
 import { ChainConfigError, createChain, type Chain } from "./chain";
-import type { Endpoint } from "./chain/rpc";
+import { isLoopback, type Endpoint } from "./chain/rpc";
 import { JITO_MIN_TIP_LAMPORTS, bundleTipFor, tipFor, type JitoConfig } from "./chain/jito";
 import type { PreparedTx } from "./chain/types";
 import { solToLamports } from "./chain/types";
+
+/**
+ * Un WebSocket local con un HTTP remoto es el valor por defecto que quedó al cambiar solo la URL HTTP (p. ej. a
+ * Shyft en el servidor): ese WS nunca conecta y el Live se queda en el sondeo de 2 s. Se descarta y web3.js deriva el
+ * `wss://` del HTTP (mismo host y la misma consulta, con su clave).
+ */
+export function wsFor(ep: Endpoint): Endpoint {
+  return ep.ws && isLoopback(ep.ws) && !isLoopback(ep.http) ? { http: ep.http } : ep;
+}
 
 export type ChainState = { mode: "rpc" | "mock" | "off"; healthy: boolean; host: string | null; latencyMs: number | null; usingBackup: boolean; error: string | null };
 
@@ -32,7 +41,7 @@ export class ChainManager {
     };
     const eps: Endpoint[] = [{ http: res(s.rpcPrimaryHttp, key, "principal"), ws: s.rpcPrimaryWs ? res(s.rpcPrimaryWs, key, "principal") : undefined }];
     if (s.rpcBackupHttp) eps.push({ http: res(s.rpcBackupHttp, backupKey, "de respaldo"), ws: s.rpcBackupWs ? res(s.rpcBackupWs, backupKey, "de respaldo") : undefined });
-    return eps;
+    return eps.map(wsFor);
   }
 
   /** ¿Alguna URL usa {key}? Entonces al bloquear se desconecta (la clave no se queda en memoria). */

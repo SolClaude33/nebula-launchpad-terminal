@@ -61,6 +61,8 @@ type LiveState = {
 };
 
 const MAX_TRADES = 4000;
+/** Sondeo del Live con la pestaña a la vista. */
+export const LIVE_POLL_MS = 350;
 const inflight = new Set<string>();
 
 export const useLive = create<LiveState>((set, get) => ({
@@ -96,7 +98,9 @@ export const useLive = create<LiveState>((set, get) => ({
           const fresh = s.trades.filter((t) => !seen.has(`${t.signature}-${t.seq}`));
           if (fresh.length) trades = [...st.trades, ...fresh].slice(-MAX_TRADES);
         }
-        return { info: s.info, token: s.token, stats: s.stats, solUsd: s.solUsd, feed: s.live, cursor: Math.max(st.cursor, s.cursor), trades, error: null };
+        // con el sondeo a 350 ms casi siempre llega lo mismo: se conserva la referencia para no repintar en balde
+        const keep = <T,>(prev: T, next: T) => (prev !== null && JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+        return { info: keep(st.info, s.info), token: keep(st.token, s.token), stats: keep(st.stats, s.stats), solUsd: keep(st.solUsd, s.solUsd), feed: keep(st.feed, s.live), cursor: Math.max(st.cursor, s.cursor), trades, error: null };
       });
     } catch (e) {
       const err = e as ApiError;
@@ -130,7 +134,7 @@ export const useLive = create<LiveState>((set, get) => ({
 
 /**
  * Arranca el sondeo del mint mientras el workspace está montado (`enabled`: falso mientras el token aún no existe).
- * `eager` (lanzamiento propio recién creado): mientras no hay datos se reintenta cada 300 ms en lugar de cada segundo.
+ * `eager` (lanzamiento propio recién creado): mientras no hay datos se reintenta cada 300 ms.
  */
 export function useLiveFeed(mint: string, enabled = true, eager = false) {
   useEffect(() => {
@@ -142,7 +146,10 @@ export function useLiveFeed(mint: string, enabled = true, eager = false) {
     let t: ReturnType<typeof setTimeout>;
     const loop = async () => {
       await useLive.getState().tick();
-      if (alive) t = setTimeout(loop, eager && !useLive.getState().info ? 300 : 1000);
+      // 350 ms con la pestaña a la vista (el snapshot es una lectura local con cursor); oculta, cada 2 s; tras un
+      // error, cada segundo
+      const st = useLive.getState();
+      if (alive) t = setTimeout(loop, document.hidden ? 2000 : st.error ? 1000 : eager && !st.info ? 300 : LIVE_POLL_MS);
     };
     void loop();
     void useLive.getState().loadSide();
