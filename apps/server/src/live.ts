@@ -9,6 +9,8 @@ import type { Chain } from "./chain";
 import type { ChainEvent, RawTx, TokenInfo } from "./chain/types";
 
 const POLL_MS = 2000;
+/** Con Yellowstone gRPC conectado como canal principal, el sondeo HTTP de respaldo pasa a cada 15 s. */
+const GRPC_SYNC_MS = 15_000;
 const IDLE_MS = 60_000;
 const PAGE_SIZE = 100;
 const INFO_TTL_MS = 1000;
@@ -59,6 +61,7 @@ type Watcher = {
   busy: boolean;
   /** Se pidió un repaso mientras otro corría (kick): se repite al terminar, no se pierde. */
   again: boolean;
+  lastSyncAt: number;
   historyTimer?: NodeJS.Timeout;
   historyBusy?: boolean;
   historyError?: boolean;
@@ -111,7 +114,7 @@ export class Live {
     if (!w) {
       const timer = setInterval(() => void this.tick(mint), POLL_MS);
       timer.unref?.();
-      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, info: swr(), solUsd: swr(), holders: null, holdersView: new Map(), position: new Map(), error: null };
+      w = { chain, lastAccess: Date.now(), unsub: null, timer, busy: false, again: false, lastSyncAt: 0, info: swr(), solUsd: swr(), holders: null, holdersView: new Map(), position: new Map(), error: null };
       this.watchers.set(mint, w);
       const ww = w;
       if (chain.reader.onLogs) {
@@ -149,8 +152,8 @@ export class Live {
     w.holders = null;
     for (const c of [...w.holdersView.values(), ...w.position.values()]) c.at = 0;
     void this.info(mint, w).catch(() => {});
-    void this.tick(mint);
-    for (const ms of [500, 1500]) setTimeout(() => void this.tick(mint), ms).unref?.();
+    void this.tick(mint, true);
+    for (const ms of [500, 1500]) setTimeout(() => void this.tick(mint, true), ms).unref?.();
   }
 
   stop(mint: string) {
@@ -166,7 +169,7 @@ export class Live {
     for (const m of [...this.watchers.keys()]) this.stop(m);
   }
 
-  private async tick(mint: string) {
+  private async tick(mint: string, forceSync = false) {
     const w = this.watchers.get(mint);
     if (!w) return;
     if (w.busy) {
@@ -178,7 +181,14 @@ export class Live {
     try {
       // el estado del token se refresca aquí, fuera de las peticiones de la interfaz
       if (Date.now() - w.info.at >= INFO_TTL_MS) await this.info(mint, w).catch(() => {});
-      await this.sync(mint, w.chain);
+      // Cuando Yellowstone gRPC está conectado como canal principal, los trades llegan por streaming:
+      // el sondeo de firmas por RPC HTTP queda como red de seguridad cada 15 s (o al instante tras un kick).
+      const grpcLive = !!w.chain.grpcStatus?.()?.connected;
+      const syncDue = forceSync || w.lastSyncAt === 0 || !grpcLive || Date.now() - w.lastSyncAt >= GRPC_SYNC_MS;
+      if (syncDue) {
+        await this.sync(mint, w.chain);
+        w.lastSyncAt = Date.now();
+      }
       w.error = null;
     } catch (e) {
       w.error = (e as Error).message;

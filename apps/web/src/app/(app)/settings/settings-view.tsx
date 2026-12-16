@@ -73,8 +73,8 @@ export function SettingsView() {
         </div>
       ) : (
         <div className="mt-6 space-y-5">
-          {isAdmin && <RpcSection s={s} save={save} />}
           {isAdmin && <GrpcSection s={s} save={save} profile={profile} />}
+          {isAdmin && <RpcSection s={s} save={save} />}
           {isAdmin && <IpfsSection s={s} save={save} profile={profile} />}
           <TradingSection s={s} save={save} admin={isAdmin} />
           <JitoSection s={s} save={save} profile={profile} admin={isAdmin} />
@@ -298,7 +298,7 @@ function GrpcSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
   return (
     <Section
       id="grpc"
-      kicker="Streaming"
+      kicker="Canal principal · Streaming"
       title="Yellowstone gRPC"
       aside={
         g?.configured ? (
@@ -312,7 +312,7 @@ function GrpcSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
       }
     >
       <p className="mb-3.5 text-[12.5px] text-muted">
-        Streaming binario directo desde Geyser (p. ej. Shyft Build). Entrega transacciones completas en el Live sin gastar peticiones del RPC y acelera la detección de creación y bundles. Si falla o queda vacío, se usa el WebSocket y el sondeo automáticamente.
+        Canal principal en tiempo real (Geyser, p. ej. Shyft Build): entrega transacciones completas en el Live, acelera el snipe/bundles y suministra blockhashes recientes sin pasar por el WebSocket. El RPC HTTP de abajo se usa para enviar/simular transacciones, historial y respaldo automático si gRPC cae.
         {profile === "test" && " En el perfil de pruebas solo admite direcciones locales (127.0.0.1)."}
       </p>
       {g?.configured && !g.connected && g.error && (

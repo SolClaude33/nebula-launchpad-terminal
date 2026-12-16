@@ -37,7 +37,7 @@ class FakeStream extends EventEmitter implements GrpcStream {
   }
 }
 
-function makeFakeFactory(opts: { pingError?: Error; version?: string; failSubscribeOnce?: boolean } = {}) {
+function makeFakeFactory(opts: { pingError?: Error; version?: string; failSubscribeOnce?: boolean; blockhash?: { blockhash: string; lastValidBlockHeight: string }; blockhashError?: Error } = {}) {
   const streams: FakeStream[] = [];
   const calls: { endpoint: string; token?: string }[] = [];
   let subAttempts = 0;
@@ -57,6 +57,10 @@ function makeFakeFactory(opts: { pingError?: Error; version?: string; failSubscr
       },
       async getVersion() {
         return opts.version ?? JSON.stringify({ version: { package: "yellowstone-grpc-geyser", version: "2.1.0" } });
+      },
+      async getLatestBlockhash() {
+        if (opts.blockhashError) throw opts.blockhashError;
+        return opts.blockhash ?? { blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi", lastValidBlockHeight: "321000" };
       },
       _client: { close() {} },
     };
@@ -294,6 +298,22 @@ describe("Yellowstone gRPC · multiplexado, snipe, keepalive y reconexión", () 
     expect(fake.streams.length).toBeGreaterThanOrEqual(2);
     expect(grpc.isConnected()).toBe(true);
     expect(fake.streams[1].written[0]?.transactions?.live?.accountInclude).toEqual([mint]);
+  });
+
+  it("sirve getLatestBlockhash por gRPC cuando está sano y devuelve null para caer al RPC HTTP si falla", async () => {
+    const okFake = makeFakeFactory();
+    const okGrpc = new YellowstoneGrpc({ endpoint: "https://grpc.ny.shyft.to", token: "tok-bh-123456", clientFactory: okFake.factory });
+    open.push({ close: () => okGrpc.stop() });
+    // Antes del probe inicial (sin conexión comprobada), devuelve null
+    expect(await okGrpc.getLatestBlockhash()).toBeNull();
+    expect(await okGrpc.probe()).toBe(true);
+    expect(await okGrpc.getLatestBlockhash()).toEqual({ blockhash: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi", lastValidBlockHeight: 321000 });
+
+    const errFake = makeFakeFactory({ blockhashError: new Error("UNAVAILABLE") });
+    const errGrpc = new YellowstoneGrpc({ endpoint: "https://grpc.ny.shyft.to", token: "tok-bh-123456", clientFactory: errFake.factory });
+    open.push({ close: () => errGrpc.stop() });
+    await errGrpc.probe();
+    expect(await errGrpc.getLatestBlockhash()).toBeNull();
   });
 });
 

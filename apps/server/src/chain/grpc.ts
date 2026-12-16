@@ -38,6 +38,7 @@ export type GrpcClientLike = {
   subscribe(): Promise<GrpcStream>;
   ping(count: number): Promise<number>;
   getVersion(): Promise<string>;
+  getLatestBlockhash?: (commitment?: CommitmentLevel) => Promise<{ blockhash: string; lastValidBlockHeight: string }>;
   _client?: { close?: () => void };
 };
 
@@ -240,8 +241,32 @@ export class YellowstoneGrpc {
   isConnected(): boolean {
     if (this.stopped) return false;
     const needsConfirmed = this.hasDemand("confirmed");
-    if (needsConfirmed) return this.confirmedStream.connected;
+    if (needsConfirmed) {
+      if (this.confirmedStream.connected) return true;
+      // Mientras abre el primer stream (y el probe inicial fue OK sin errores), no abrir WS de respaldo antes de tiempo
+      if (this.probeOk && !this.lastError && (this.confirmedStream.connecting || this.confirmedStream.debounceTimer !== null)) return true;
+      return false;
+    }
     return this.probeOk || this.confirmedStream.connected || this.processedStream.connected;
+  }
+
+  /**
+   * Obtiene el blockhash reciente directo por Yellowstone gRPC (evita un viaje JSON-RPC HTTP al firmar/lanzar).
+   * Devuelve null si el cliente no lo soporta o si gRPC está caído, para caer al RPC HTTP.
+   */
+  async getLatestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number } | null> {
+    if (this.stopped || !this.client.getLatestBlockhash || (!this.probeOk && !this.confirmedStream.connected && !this.processedStream.connected)) return null;
+    try {
+      const r = await Promise.race([
+        this.client.getLatestBlockhash(CommitmentLevel.CONFIRMED),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 2_000).unref?.()),
+      ]);
+      const height = Number(r.lastValidBlockHeight);
+      if (!r.blockhash || !Number.isFinite(height)) return null;
+      return { blockhash: r.blockhash, lastValidBlockHeight: height };
+    } catch {
+      return null;
+    }
   }
 
   status(): GrpcStatus {

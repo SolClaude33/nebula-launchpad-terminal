@@ -166,8 +166,10 @@ export class SolanaSender implements TxSender {
         }
       }
     } catch {}
+    // Si Yellowstone gRPC está conectado como canal principal, no abrimos suscripciones WS redundantes.
+    const useWsFallback = !this.opts.grpc?.isConnected();
     try {
-      conn = (this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null;
+      conn = useWsFallback ? ((this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null) : null;
       if (conn && typeof conn.onSignature === "function") {
         for (const level of levels) {
           const sub = { id: -1, fired: false };
@@ -218,13 +220,20 @@ export class SolanaSender implements TxSender {
     };
   }
 
+  /** Blockhash reciente: primero por Yellowstone gRPC si está sano; si no, por el RPC HTTP. */
+  private async latestBlockhash(): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
+    const viaGrpc = await this.opts.grpc?.getLatestBlockhash().catch(() => null);
+    if (viaGrpc) return viaGrpc;
+    return this.pool.run((c) => c.getLatestBlockhash("confirmed"));
+  }
+
   private async build(tx: PreparedTx, key: string, owner: string, opts?: { tipLamports?: bigint; price?: number; blockhash?: { blockhash: string; lastValidBlockHeight: number }; requireTip?: boolean }) {
     // fijada al construir (o antes, por quien pidió el blockhash): un cambio de Ajustes a mitad no cambia una tx ya armada
     const price = opts?.price ?? this.opts.priorityMicroLamports(owner);
     // la propina también, antes de esperar el blockhash: precio y propina salen de los mismos Ajustes
     let tipLamports = opts?.tipLamports ?? tipFor(tx.kind, this.jitoConfig(owner));
     const { instructions } = tx.payload as PumpPayload;
-    const { blockhash, lastValidBlockHeight } = opts?.blockhash ?? (await this.pool.run((c) => c.getLatestBlockhash("confirmed")));
+    const { blockhash, lastValidBlockHeight } = opts?.blockhash ?? (await this.latestBlockhash());
     const compile = (tip: bigint) =>
       new TransactionMessage({
         payerKey: new PublicKey(tx.payer),
@@ -270,7 +279,7 @@ export class SolanaSender implements TxSender {
     const price = this.opts.priorityMicroLamports(owner);
     const jito = this.jitoConfig(owner);
     const tips = items.map(({ tx }) => tipFor(tx.kind, jito));
-    const block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));
+    const block = await this.latestBlockhash();
     const out: Presigned[] = [];
     for (const [i, it] of items.entries()) {
       const built = await this.build(it.tx, it.idempotencyKey, owner, { blockhash: block, price, tipLamports: tips[i] });
@@ -526,7 +535,7 @@ export class SolanaSender implements TxSender {
     const price = this.opts.priorityMicroLamports(owner);
     let block: { blockhash: string; lastValidBlockHeight: number };
     try {
-      block = await this.pool.run((c) => c.getLatestBlockhash("confirmed"));
+      block = await this.latestBlockhash();
     } catch {
       return { status: "pending", signatures: [], bundleId: null, message: "El RPC no responde; no se ha enviado el bundle." };
     }
