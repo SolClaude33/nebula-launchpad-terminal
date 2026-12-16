@@ -31,12 +31,12 @@ export const chainRoutes =
     app.get("/chain/status", async (req) => {
       // la propina es de cada cuenta; Jito activado y el RPC, de todos
       const me = req.user?.id ?? null;
-      const isAdmin = req.user?.role === "admin" && ctx.auth.adminSessionAlive(req.sessionId);
       const j = ctx.chain.jito(me);
-      const st = ctx.chain.state();
-      const mode = st.mode;
+      const mode = ctx.chain.state().mode;
       const solUsd = mode === "off" ? null : await solUsdQuick();
-      // Cuentas no-admin: solo ven si gRPC está activo/conectado y su latencia; nunca host, errores ni actividad global
+      // Revalidar rol de admin DESPUÉS de cualquier await: una cuenta degradada mientras llegaba solUsd no ve datos de admin
+      const st = ctx.chain.state();
+      const isAdmin = req.user?.role === "admin" && ctx.auth.adminSessionAlive(req.sessionId);
       const grpc = isAdmin ? st.grpc : { configured: st.grpc.configured, connected: st.grpc.connected, latencyMs: st.grpc.latencyMs };
       return { profile: ctx.profile, ...st, grpc, solUsd, sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
     });

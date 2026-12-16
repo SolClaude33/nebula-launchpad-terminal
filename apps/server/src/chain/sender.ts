@@ -166,12 +166,12 @@ export class SolanaSender implements TxSender {
         }
       }
     } catch {}
-    // Solo se omite el WebSocket para los niveles cuyo stream gRPC ya respondió y está sano; el resto mantiene respaldo WS.
-    const wsLevels = levels.filter((level) => !this.opts.grpc?.isStreamReady(level));
+    // El WebSocket corre como red de seguridad en paralelo durante el envío: si el stream gRPC cae tras el alta
+    // o el filtro nuevo todavía viaja al servidor, no se pierde el aviso; el primero en llegar dispara `onOk` una sola vez.
     try {
-      conn = wsLevels.length > 0 ? ((this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null) : null;
+      conn = (this.pool as unknown as { current?: () => import("@solana/web3.js").Connection }).current?.() ?? null;
       if (conn && typeof conn.onSignature === "function") {
-        for (const level of wsLevels) {
+        for (const level of levels) {
           const sub = { id: -1, fired: false };
           sub.id = conn.onSignature(
             signature,

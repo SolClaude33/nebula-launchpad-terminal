@@ -99,12 +99,14 @@ export function sameOrigin(a: string | null | undefined, b: string | null | unde
   }
 }
 
+const GRPC_QUERY_TOKEN_KEYS = /^(api[-_]?key|apikey|key|token|x[-_]?token|access[-_]?token|auth)$/i;
+
 /**
  * Valida y normaliza un endpoint de Yellowstone gRPC:
- * - Rechaza credenciales en userinfo (`user:pass@host`).
- * - En `mainnet` exige `https://` (nunca enviar `x-token` en claro por HTTP). En `test` exige loopback.
- * - Si el usuario pegó una query con `?api_key=…`/`?token=…`, extrae el token y deja el origen limpio.
- * - Si la URL lleva un token incrustado en ruta o subdominio, la rechaza en lugar de persistirla en claro.
+ * - Solo acepta el origen (`https://host[:puerto]`, o `http://127.0.0.1[:puerto]` en `test`), sin ruta ni userinfo.
+ * - Rechaza credenciales en userinfo, cualquier ruta no vacía, subdominios con token o parámetros desconocidos.
+ * - Si el usuario pegó una query con un único parámetro de token conocido (`api_key`, `x-token`, `token`, etc.),
+ *   extrae el token y devuelve únicamente `u.origin` limpio.
  */
 export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: string; token: string | null } {
   const trimmed = raw.trim();
@@ -127,18 +129,27 @@ export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: str
   if (profile === "mainnet" && u.protocol !== "https:") {
     throw Object.assign(new Error("En mainnet, el endpoint gRPC debe usar https:// para proteger el x-token."), { statusCode: 400 });
   }
-  const split = splitRpcKey(trimmed);
-  if (split.key) {
-    remember(split.key);
-    // Solo se permite extraer si la clave venía en la query; si estaba en ruta o subdominio no se puede limpiar de forma segura.
-    const cleanNoQuery = `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}`;
-    const recheck = splitRpcKey(cleanNoQuery);
-    if (recheck.key) {
-      throw Object.assign(new Error("La URL de gRPC lleva un token en la ruta o subdominio. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to) y pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
-    }
-    return { url: cleanNoQuery, token: split.key };
+  if (u.pathname && u.pathname !== "/") {
+    throw Object.assign(new Error("El endpoint gRPC debe ser solo el origen sin ruta (p. ej. https://grpc.ny.shyft.to); pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
   }
-  return { url: `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname}${u.search}`, token: null };
+  if (u.hash) {
+    throw Object.assign(new Error("El endpoint gRPC no debe incluir fragmentos (#)."), { statusCode: 400 });
+  }
+  // Comprobar si el subdominio parece una credencial
+  if (splitRpcKey(u.origin).key) {
+    throw Object.assign(new Error("La URL de gRPC lleva un token en el subdominio. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to) y pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
+  }
+  const params = [...u.searchParams];
+  let extractedToken: string | null = null;
+  if (params.length > 0) {
+    if (params.length === 1 && GRPC_QUERY_TOKEN_KEYS.test(params[0][0]) && params[0][1].trim().length > 0) {
+      extractedToken = params[0][1].trim();
+      remember(extractedToken);
+    } else {
+      throw Object.assign(new Error("El endpoint gRPC no admite parámetros en la URL; escribe solo el origen (p. ej. https://grpc.ny.shyft.to) y pega el token en su campo."), { statusCode: 400 });
+    }
+  }
+  return { url: u.origin, token: extractedToken };
 }
 
 /** Ejecuta una promesa con plazo máximo y limpia siempre el timer (opcionalmente cancela la llamada en vuelo). */
@@ -437,7 +448,13 @@ export class YellowstoneGrpc {
     if (!set) map.set(signature, (set = new Set()));
     set.add(cb);
     const target = level === "processed" ? this.processedStream : this.confirmedStream;
-    this.scheduleSync(target);
+    // Las firmas en PROCESSED (snipe anticipado / bundles) se sincronizan al instante, sin debounce
+    if (level === "processed") {
+      if (target.idleTimer) (clearTimeout(target.idleTimer), (target.idleTimer = null));
+      void this.syncStream(target);
+    } else {
+      this.scheduleSync(target);
+    }
     let active = true;
     return () => {
       if (!active) return;
@@ -762,7 +779,11 @@ export async function testGrpcConnection(opts: {
     return { ok: false, message: scrub((e as Error)?.message ?? String(e)) };
   }
   if (!normalized.url) return { ok: false, message: "Indica el endpoint de Yellowstone gRPC antes de probar." };
-  const token = (opts.token?.trim() || normalized.token || undefined);
+  const explicitToken = opts.token?.trim() || undefined;
+  if (explicitToken && normalized.token && explicitToken !== normalized.token) {
+    return { ok: false, message: "La URL de gRPC lleva un token distinto del indicado en el campo de token." };
+  }
+  const token = normalized.token ?? explicitToken;
   if (token) remember(token);
   const factory = opts.clientFactory ?? defaultGrpcClientFactory;
   const client = factory(normalized.url, token);
@@ -776,13 +797,13 @@ export async function testGrpcConnection(opts: {
       if (raw) {
         try {
           const parsed = JSON.parse(raw) as { version?: { package?: string; version?: string } };
-          version = parsed.version?.version ?? raw.slice(0, 48);
+          version = scrub(String(parsed.version?.version ?? raw.slice(0, 48))).slice(0, 48);
         } catch {
-          version = raw.slice(0, 48);
+          version = scrub(raw.slice(0, 48)).slice(0, 48);
         }
       }
     } catch {}
-    return { ok: true, latencyMs, version, message: version ? `Conectado · ${latencyMs} ms (${version})` : `Conectado · ${latencyMs} ms` };
+    return { ok: true, latencyMs, version, message: scrub(version ? `Conectado · ${latencyMs} ms (${version})` : `Conectado · ${latencyMs} ms`) };
   } catch (e) {
     return { ok: false, message: scrub(`No se pudo conectar a gRPC: ${(e as Error)?.message ?? String(e)}`) };
   } finally {

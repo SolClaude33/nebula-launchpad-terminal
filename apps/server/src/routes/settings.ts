@@ -75,17 +75,18 @@ export const settingsRoutes =
       }
       if (plain.grpcEndpoint !== undefined) {
         const prevEndpoint = storedSettings(db).grpcEndpoint?.trim() || "";
+        const curTok = secrets.find((x) => x[0] === "grpcToken")![1];
         if (plain.grpcEndpoint === "") {
-          // Al apagar gRPC no hace falta borrar el token guardado, salvo que se pida explícitamente
+          // Al apagar gRPC se borra también el token anterior para que un nuevo destino posterior nunca lo herede
+          if (curTok === undefined) setSecret("grpcToken", "");
         } else {
           const norm = normalizeGrpcEndpoint(plain.grpcEndpoint, ctx.profile);
           plain.grpcEndpoint = norm.url;
-          const curTok = secrets.find((x) => x[0] === "grpcToken")![1];
           if (norm.token) {
             if (curTok && curTok !== norm.token) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
             setSecret("grpcToken", norm.token);
-          } else if (curTok === undefined && prevEndpoint && !sameOrigin(norm.url, prevEndpoint)) {
-            // Cambiar de origen sin aportar un nuevo token nunca debe enviar el x-token del proveedor anterior al nuevo destino
+          } else if (curTok === undefined && !(prevEndpoint && sameOrigin(norm.url, prevEndpoint))) {
+            // Exigir coincidencia positiva de origen para conservar un token guardado: A → apagado → B o A → B nunca hereda el secreto de A
             setSecret("grpcToken", "");
           }
         }
@@ -94,28 +95,36 @@ export const settingsRoutes =
       const next = { ...settingsFor(db, me.id), ...plain, ...prefs };
       if (next.jitoEnabled && !(solToLamports(next.jitoTipSol) >= JITO_MIN_TIP_LAMPORTS)) throw Object.assign(new Error(`La propina de Jito tiene que ser al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL (1.000 lamports).`), { statusCode: 400 });
       if (next.jitoBundleTipSol > 0 && solToLamports(next.jitoBundleTipSol) < JITO_MIN_TIP_LAMPORTS) throw Object.assign(new Error(`La propina del bundle de lanzamiento tiene que ser 0 (la misma que el resto) o al menos ${JITO_MIN_TIP_SOL.toLocaleString("es-ES", { maximumFractionDigits: 9 })} SOL.`), { statusCode: 400 });
-      if (Object.keys(plain).length) kvSet(db, "settings", JSON.stringify({ ...storedSettings(db), ...plain }));
-      if (Object.keys(prefs).length) saveUserSettings(db, me.id, prefs);
+      // Cifrar todos los secretos antes de abrir la transacción (si falla el cifrado, no se escribe nada en la base)
+      const sealedSecrets: [SecretName, Buffer | null][] = [];
       const changedSecrets: string[] = [];
       for (const [name, value] of secrets) {
         if (value === undefined) continue;
         changedSecrets.push(name);
-        if (value === "") db.prepare("DELETE FROM setting_secret WHERE name = ?").run(name);
+        if (value === "") sealedSecrets.push([name, null]);
         else {
           remember(value);
-          db.prepare("INSERT INTO setting_secret(name, ciphertext) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext").run(name, ctx.vault.sealSecret(name, value));
+          sealedSecrets.push([name, ctx.vault.sealSecret(name, value)]);
         }
       }
+      // REQ-LOG-001: se registran los nombres de lo que cambió, nunca los valores de los secretos
+      const names = [...Object.keys(prefs), ...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
+      const globalNames = names.filter((n) => !isUserSetting(n));
+      db.transaction(() => {
+        if (Object.keys(plain).length) kvSet(db, "settings", JSON.stringify({ ...storedSettings(db), ...plain }));
+        if (Object.keys(prefs).length) saveUserSettings(db, me.id, prefs);
+        for (const [name, cipher] of sealedSecrets) {
+          if (cipher === null) db.prepare("DELETE FROM setting_secret WHERE name = ?").run(name);
+          else db.prepare("INSERT INTO setting_secret(name, ciphertext) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET ciphertext = excluded.ciphertext").run(name, cipher);
+        }
+        logActivity(db, me.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
+        if (globalNames.length) audit(db, me.id, "settings.global", `Ajustes globales cambiados: ${globalNames.join(", ")}`);
+      })();
       // la priority fee y la propina se leen en cada envío (por cuenta): no hace falta reconectar
       if (Object.keys(plain).some((k) => k.startsWith("rpc") || k.startsWith("grpc")) || changedSecrets.some((n) => n.startsWith("rpc") || n.startsWith("grpc"))) {
         ctx.live.stopAll();
         ctx.chain.reload();
       }
-      // REQ-LOG-001: se registran los nombres de lo que cambió, nunca los valores de los secretos
-      const names = [...Object.keys(prefs), ...Object.keys(plain), ...changedSecrets.map((n) => `${n} (secreto)`)];
-      logActivity(db, me.id, "settings.update", `Ajustes cambiados: ${names.join(", ")}`);
-      const globalNames = names.filter((n) => !isUserSetting(n));
-      if (globalNames.length) audit(db, me.id, "settings.global", `Ajustes globales cambiados: ${globalNames.join(", ")}`);
       return read(me, req.sessionId);
     });
 
