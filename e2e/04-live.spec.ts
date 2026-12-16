@@ -74,15 +74,30 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   await expect(page.getByRole("button", { name: /Recentrar/ })).toBeHidden();
 });
 
-test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el monto rápido desde la carpeta y el P&L se actualiza", async ({ page }) => {
-  const { liveMint, liveFolder, liveHolders } = shared.get();
+test("E2E-11 · Instant Trade: lista de wallets por clic (sin atajos de teclado) compra y actualiza el P&L", async ({ page }) => {
+  const { liveMint, liveHolders } = shared.get();
   await loginUi(page, `/t/${liveMint}`);
   const panel = page.getByRole("region", { name: "Instant Trade" });
   await expect(panel).toBeVisible({ timeout: 60_000 });
   await panel.getByRole("button", { name: "Expandir panel" }).click();
-  await panel.getByLabel("Carpeta del Instant Trade").selectOption(liveFolder);
-  await expect(panel.getByText("seguro")).toBeVisible();
-  await page.locator("main").click({ position: { x: 5, y: 5 } }); // foco fuera de cualquier campo
+  // Sin atajos de teclado ni indicador «armado»/«seguro»
+  await expect(panel.getByText("armado")).toHaveCount(0);
+  await expect(panel.getByText("seguro")).toHaveCount(0);
+  const walletList = panel.getByRole("list", { name: "Wallets del Instant Trade" });
+  await expect(walletList).toBeVisible();
+  // Desmarcar todas y seleccionar las dos wallets «Rápida» con clic (clic de nuevo deselecciona y vuelve a seleccionar)
+  await panel.getByRole("button", { name: "Ninguna", exact: true }).click();
+  const w1 = walletList.getByRole("button", { name: /Rápida 0?1/ });
+  const w2 = walletList.getByRole("button", { name: /Rápida 0?2/ });
+  await w1.click();
+  await expect(w1).toHaveAttribute("aria-pressed", "true");
+  await w1.click();
+  await expect(w1).toHaveAttribute("aria-pressed", "false");
+  await w1.click();
+  await w2.click();
+  await expect(w1).toHaveAttribute("aria-pressed", "true");
+  await expect(w2).toHaveAttribute("aria-pressed", "true");
+
   const before = await tradeCount();
   const balances = async () => {
     const a = await loginApi();
@@ -91,24 +106,23 @@ test("E2E-11 · sin Espacio ninguna tecla compra; con Espacio + Q compra el mont
   };
   const b0 = await balances();
 
-  // Q sin Espacio: nada
-  await page.keyboard.press("q");
-  await page.waitForTimeout(2_500);
-  expect(await tradeCount()).toBe(before);
-
-  // Espacio armado + Q = compra de 0,05 SOL por wallet de la carpeta
+  // Espacio + Q ya no dispara ninguna compra
+  await page.locator("main").click({ position: { x: 5, y: 5 } });
   await page.keyboard.down("Space");
-  await expect(panel.getByText("armado")).toBeVisible();
   await page.keyboard.press("q");
   await page.keyboard.up("Space");
-  await expect(panel.getByText("seguro")).toBeVisible();
+  await page.waitForTimeout(1_500);
+  expect(await tradeCount()).toBe(before);
+
+  // Clic en el botón de compra rápida de 0,05 SOL
+  await panel.getByRole("button", { name: "Comprar 0,05 SOL en cada wallet" }).click();
   await expect.poll(tradeCount, { timeout: 90_000 }).toBe(before + 1);
   await expect.poll(async () => {
     const b1 = await balances();
     return liveHolders.every((id: string) => b1[id] > b0[id]);
   }, { timeout: 90_000 }).toBe(true);
-  // el P&L de la selección refleja la nueva posición (deja de ser un guion)
-  await expect(panel.getByText(/SOL/).first()).toBeVisible();
+  // el P&L de la selección refleja la nueva posición
+  await expect(panel.getByText(/P&L/).first()).toContainText(/SOL/);
   // la orden fue del Instant Trade y por 0,05 SOL
   const last = ((await json(await loginApi(), "GET", "/activity?kind=trade&limit=5")).items as { kind: string; detail: string }[]).find((x) => x.kind === "trade.buy")!;
   expect(last.detail).toMatch(/Instant Trade|instant/i);

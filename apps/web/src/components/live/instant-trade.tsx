@@ -1,61 +1,64 @@
 "use client";
 
-// Instant Trade: panel flotante y sencillo (como la referencia de Nicol). Compra con los montos del Live en cada
-// wallet de la selección, vende un % de cada una, vende un % de la dev, «Vender dev» (100 % de la dev) y «Nuke all»
-// (100 % de todas las wallets propias con tokens, dev incluida). Los dos últimos piden un segundo clic. Con Espacio
-// pulsado, Q W E R compran y A S D F venden (REQ-LIVE-004); sin Espacio ninguna tecla opera.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { GripHorizontal, Minus, SlidersHorizontal, Zap } from "lucide-react";
-import { lamToSol, useLive } from "@/lib/live";
-import { runOrder, useWalletPicker } from "@/lib/trade";
-import { fmtSol } from "@/lib/format";
+// Instant Trade: panel flotante y sencillo por clic (sin atajos de teclado por decisión de Nicol). Compra con los
+// montos del Live en cada wallet seleccionada, vende un % de cada una, vende un % de la dev, «Vender dev» (100 % de
+// la dev) y «Nuke all» (100 % de todas las wallets propias con tokens, dev incluida). La lista de wallets del panel
+// comparte la misma selección (`useLive.picked`) que «Mis wallets»: hacer clic selecciona o deselecciona cada wallet.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, GripHorizontal, Minus, SlidersHorizontal, Zap } from "lucide-react";
+import { lamToSol, toTokens, useLive } from "@/lib/live";
+import { runOrder } from "@/lib/trade";
+import { fmtSol, fmtTokens } from "@/lib/format";
 import { LiveNumber } from "@/components/live-number";
 import { useJitoTip } from "@/lib/chain";
 import { uiZoom } from "@/lib/ui-zoom";
 import { useSession } from "@/lib/session";
 import { userKey } from "@/lib/local-prefs";
 import { BUY_SLIP, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
+import { usePickedWallets } from "./wallet-checklist";
 
-type Layout = "qwerty" | "azerty" | "qwertz";
-const KEYS: Record<Layout, { buy: string[]; sell: string[] }> = {
-  qwerty: { buy: ["Q", "W", "E", "R"], sell: ["A", "S", "D", "F"] },
-  azerty: { buy: ["A", "Z", "E", "R"], sell: ["Q", "S", "D", "F"] },
-  qwertz: { buy: ["Q", "W", "E", "R"], sell: ["A", "S", "D", "F"] },
-};
 const SELL_PCTS = [25, 50, 75, 100];
 const DEV_PCTS = [25, 50, 75];
 /** Tiempo para el segundo clic de «Vender dev» y «Nuke all». */
 const CONFIRM_MS = 3000;
-// Por cuenta (`userKey`): quien entra en este navegador no hereda el teclado ni la posición de otra persona
+// Por cuenta (`userKey`): quien entra en este navegador no hereda la posición ni apariencia de otra persona
 const STORE = "instant.v2";
 
-type Prefs = { x: number; y: number; opacity: number; blur: number; layout: Layout; min: boolean };
-const DEFAULTS: Prefs = { x: -1, y: -1, opacity: 0.82, blur: 18, layout: "qwerty", min: true };
+type Prefs = { x: number; y: number; opacity: number; blur: number; min: boolean };
+const DEFAULTS: Prefs = { x: -1, y: -1, opacity: 0.82, blur: 18, min: true };
 type Action = { kind: "buy"; i: number } | { kind: "sell"; i: number } | { kind: "dev"; pct: number } | { kind: "nuke" };
 const keyOf = (a: Action) => (a.kind === "buy" || a.kind === "sell" ? `${a.kind}-${a.i}` : a.kind === "dev" ? `dev-${a.pct}` : "nuke");
+const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
 
 export function InstantTrade() {
   const ref = useRef<HTMLDivElement>(null);
   const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
-  const [armed, setArmed] = useState(false);
   const [settings, setSettings] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
   const presets = useBuyPresets((x) => x.values);
   const loadPresets = useBuyPresets((x) => x.load);
-  const { folders, scope, setScope, selected, pickedCount } = useWalletPicker("nebula.instant.scope");
+  const { all, selected } = usePickedWallets();
+  const picked = useLive((s) => s.picked);
+  const setPicked = useLive((s) => s.setPicked);
   const position = useLive((s) => s.position);
   const info = useLive((s) => s.info);
   const ready = !!info && !!position;
   const wallets = useLive((s) => s.wallets);
   const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator);
+  const decimals = info?.decimals ?? 6;
   const posBy = new Map((position?.items ?? []).map((p) => [p.walletId, p]));
   const own = wallets.map((w) => ({ ...w, tokens: BigInt(posBy.get(w.id)?.tokens ?? "0") }));
   const allHolding = own.filter((w) => w.tokens > 0n);
   const devHolding = allHolding.filter((w) => w.address === creator);
+  const addrById = useMemo(() => new Map(wallets.map((w) => [w.id, w.address])), [wallets]);
+  const sortedWallets = useMemo(
+    () => [...all].sort((a, b) => roleOrder(a.role) - roleOrder(b.role) || a.label.localeCompare(b.label, "es")),
+    [all],
+  );
   // P&L en vivo de la selección: valor actual menos coste base de los trades propios indexados
-  const ids = new Set(selected.map((w) => w.id));
-  const rows = (position?.items ?? []).filter((p) => ids.has(p.walletId));
+  const selIds = new Set(picked);
+  const rows = (position?.items ?? []).filter((p) => selIds.has(p.walletId));
   const pnl = lamToSol(rows.reduce((a, p) => a + p.valueLamports - p.costLamports, 0));
   const holding = selected.filter((w) => w.tokens > 0n).length;
   const blocked = info?.venue === "migrating";
@@ -63,6 +66,9 @@ export function InstantTrade() {
   const uid = useSession((s) => s.status?.user.id);
   const storeKey = userKey(uid, STORE);
   useEffect(() => loadPresets(uid), [loadPresets, uid]);
+
+  const toggleWallet = (id: string) => setPicked(selIds.has(id) ? picked.filter((x) => x !== id) : [...picked, id]);
+  const nonDevIds = useMemo(() => all.filter((w) => w.role !== "dev" && addrById.get(w.id) !== creator).map((w) => w.id), [all, addrById, creator]);
 
   // Cargar las preferencias de esta cuenta guardadas en este navegador
   useEffect(() => {
@@ -89,9 +95,9 @@ export function InstantTrade() {
 
   const clamp = useCallback((x: number, y: number, min = false) => {
     const el = ref.current;
-    const w = el?.offsetWidth ?? 320;
+    const w = el?.offsetWidth ?? 330;
     // aún sin montar: el alto del panel minimizado o desplegado
-    const h = el?.offsetHeight ?? (min ? 42 : 380);
+    const h = el?.offsetHeight ?? (min ? 42 : 480);
     const z = uiZoom();
     return { x: Math.max(8, Math.min(window.innerWidth / z - w - 8, x)), y: Math.max(8, Math.min(window.innerHeight / z - h - 8, y)) };
   }, []);
@@ -103,10 +109,9 @@ export function InstantTrade() {
         // Por defecto: esquina inferior derecha de la zona del gráfico, sin tapar el ticket.
         const z = uiZoom();
         const rightCol = document.querySelector<HTMLElement>('aside[aria-label="Operar"]')?.offsetWidth ?? 320;
-        // por defecto: esquina inferior derecha del gráfico, justo encima de las pestañas (no tapa la tabla ni el feed)
         const sepTop = document.querySelector('[role="separator"][aria-orientation="horizontal"][aria-label^="Redimensionar"]')?.getBoundingClientRect().top;
         const floor = sepTop !== undefined ? sepTop / z : window.innerHeight / z - 28;
-        const base = p.x < 0 ? { x: window.innerWidth / z - rightCol - 320 - 72, y: floor - (p.min ? 42 : 380) - 34 } : { x: p.x, y: p.y };
+        const base = p.x < 0 ? { x: window.innerWidth / z - rightCol - 330 - 72, y: floor - (p.min ? 42 : 480) - 24 } : { x: p.x, y: p.y };
         return { ...p, ...clamp(base.x, base.y, p.min) };
       });
     };
@@ -168,69 +173,27 @@ export function InstantTrade() {
     return () => clearTimeout(t);
   }, [confirm]);
 
-  // Atajos: mantener Espacio arma el teclado (REQ-LIVE-004)
-  useEffect(() => {
-    const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.closest("input,textarea,select,[contenteditable=true]") !== null);
-    const down = (e: KeyboardEvent) => {
-      if (typing(e.target)) return;
-      if (e.code === "Space") {
-        e.preventDefault();
-        if (!e.repeat) setArmed(true);
-        return;
-      }
-      if (!armed || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-      const k = e.key.toUpperCase();
-      const map = KEYS[prefs.layout];
-      const b = map.buy.indexOf(k);
-      const s = map.sell.indexOf(k);
-      if (b >= 0) {
-        e.preventDefault();
-        fire({ kind: "buy", i: b });
-      } else if (s >= 0) {
-        e.preventDefault();
-        fire({ kind: "sell", i: s });
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === "Space") setArmed(false);
-    };
-    const blur = () => setArmed(false);
-    window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", blur);
-    };
-  }, [armed, fire, prefs.layout]);
-
   if (!ready || prefs.x < 0) return null;
-  const keys = KEYS[prefs.layout];
   const busy = !!pending || blocked;
-  const kbd = (k: string) => <span className={`kbd h-4 min-w-4 text-[9px] ${armed ? "border-accent-b/60 text-accent-b" : ""}`}>{k}</span>;
   const label = (t: string, hint: string) => (
     <p className="mt-2.5 mb-1.5 flex items-baseline justify-between text-[12px] font-medium">
       {t} <span className="text-[11px] font-normal text-faint">{hint}</span>
     </p>
   );
-  const scopeName = scope === "all" ? "todas, sin dev" : scope === "picked" ? "marcadas" : (folders.find((f) => f.id === scope)?.name ?? "carpeta");
 
   return (
     <div
       ref={ref}
       role="region"
       aria-label="Instant Trade"
-      className={`glass fixed z-[60] w-[320px] rounded-[var(--radius-lg)] shadow-[var(--shadow-float)] transition-[box-shadow,border-color] duration-200 ${armed ? "border-accent-b/60 shadow-[0_0_0_1px_var(--accent-b),0_0_40px_-6px_color-mix(in_oklab,var(--accent-b)_55%,transparent),var(--shadow-float)]" : ""}`}
+      className="glass fixed z-[60] w-[330px] rounded-[var(--radius-lg)] shadow-[var(--shadow-float)] transition-[box-shadow,border-color] duration-200"
       style={{ left: prefs.x, top: prefs.y, backdropFilter: `blur(${prefs.blur}px) saturate(140%)`, WebkitBackdropFilter: `blur(${prefs.blur}px) saturate(140%)`, background: `color-mix(in oklab, var(--surface-1) ${Math.round(prefs.opacity * 100)}%, transparent)` }}
     >
       <div onPointerDown={onDragStart} className="flex cursor-grab touch-none items-center gap-2 px-3 py-2 select-none active:cursor-grabbing">
         <GripHorizontal className="size-4 text-faint" aria-hidden />
-        <Zap className={`size-3.5 ${armed ? "text-accent-b" : "text-accent"}`} aria-hidden />
+        <Zap className="size-3.5 text-accent" aria-hidden />
         <span className="text-[13px] font-semibold whitespace-nowrap">Instant Trade</span>
-        <span aria-live="polite" className={`telemetry ml-1 rounded px-1.5 py-0.5 text-[9.5px] whitespace-nowrap ${armed ? "bg-accent-b/15 text-accent-b" : "bg-surface-2"}`}>
-          {armed ? "armado" : "seguro"}
-        </span>
+        <span className="chip num ml-1 h-5 px-1.5 text-[10.5px]">{selected.length}</span>
         <div className="ml-auto flex items-center">
           <button onClick={() => setSettings((s) => !s)} aria-expanded={settings} aria-label="Ajustes del panel" className="btn-ghost grid size-7 place-items-center rounded-md">
             <SlidersHorizontal className="size-3.5" />
@@ -253,14 +216,6 @@ export function InstantTrade() {
                 <span className="text-muted">Desenfoque</span>
                 <input type="range" min={0} max={32} step={1} value={prefs.blur} onChange={(e) => save({ blur: Number(e.target.value) })} className="w-32 accent-[var(--primary)]" />
               </label>
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-muted">Teclado</span>
-                <select value={prefs.layout} onChange={(e) => save({ layout: e.target.value as Layout })} className="field h-7 w-32 py-0 text-[12px]">
-                  <option value="qwerty">QWERTY</option>
-                  <option value="azerty">AZERTY</option>
-                  <option value="qwertz">QWERTZ</option>
-                </select>
-              </label>
               <p className="text-[11px] text-faint">Los montos de compra son los del Live: se cambian en «Mis wallets».</p>
             </div>
           )}
@@ -268,9 +223,8 @@ export function InstantTrade() {
           {label("Comprar", "SOL en cada wallet")}
           <div className="grid grid-cols-4 gap-1.5">
             {presets.map((a, i) => (
-              <button key={i} onClick={() => fire({ kind: "buy", i })} disabled={busy || selected.length === 0 || !Number.isFinite(presetLamports(a))} aria-label={`Comprar ${a} SOL en cada wallet`} aria-keyshortcuts={`Space+${keys.buy[i]}`} className={`btn btn-buy h-10 justify-between gap-1 px-2.5 ${pending === `buy-${i}` ? "animate-pulse" : ""}`}>
-                <span className="num text-[13px] leading-none">{a}</span>
-                {kbd(keys.buy[i])}
+              <button key={i} onClick={() => fire({ kind: "buy", i })} disabled={busy || selected.length === 0 || !Number.isFinite(presetLamports(a))} aria-label={`Comprar ${a} SOL en cada wallet`} className={`btn btn-buy h-10 justify-center px-2 ${pending === `buy-${i}` ? "animate-pulse" : ""}`}>
+                <span className="num text-[13px] font-medium leading-none">{a}</span>
               </button>
             ))}
           </div>
@@ -278,9 +232,8 @@ export function InstantTrade() {
           {label("Vender", `% de cada wallet · ${holding}/${selected.length} con tokens`)}
           <div className="grid grid-cols-4 gap-1.5">
             {SELL_PCTS.map((p, i) => (
-              <button key={p} onClick={() => fire({ kind: "sell", i })} disabled={busy || holding === 0} aria-label={`Vender el ${p} % de cada wallet`} aria-keyshortcuts={`Space+${keys.sell[i]}`} className={`btn btn-sell h-10 justify-between gap-1 px-2.5 ${pending === `sell-${i}` ? "animate-pulse" : ""}`}>
-                <span className="num text-[13px] leading-none">{p}%</span>
-                {kbd(keys.sell[i])}
+              <button key={p} onClick={() => fire({ kind: "sell", i })} disabled={busy || holding === 0} aria-label={`Vender el ${p} % de cada wallet`} className={`btn btn-sell h-10 justify-center px-2 ${pending === `sell-${i}` ? "animate-pulse" : ""}`}>
+                <span className="num text-[13px] font-medium leading-none">{p}%</span>
               </button>
             ))}
           </div>
@@ -302,32 +255,66 @@ export function InstantTrade() {
             </button>
           </div>
 
-          <div className="mt-3 flex items-center gap-2 text-[12px] text-muted">
-            <select aria-label="Carpeta del Instant Trade" value={scope} onChange={(e) => setScope(e.target.value)} className="field h-7 min-w-0 flex-1 py-0 text-[12px]">
-              <option value="all">Todas, sin dev</option>
-              <option value="picked">Marcadas ({pickedCount})</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-            <span className={`num shrink-0 whitespace-nowrap ${pnl >= 0 ? "text-buy" : "text-sell"}`} title={`P&L en vivo de la selección (${scopeName})`}>
-              P&L <LiveNumber value={pnl} format={(v) => `${v >= 0 ? "+" : "−"}${fmtSol(Math.abs(v))}`} />
+          <div className="mt-3 flex items-center justify-between gap-2 text-[11.5px]">
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-fg">Wallets</span>
+              <span className="num text-faint">{selected.length}/{sortedWallets.length}</span>
+              <button type="button" onClick={() => setPicked(nonDevIds)} disabled={nonDevIds.length === 0} className="text-[11px] text-accent hover:underline disabled:opacity-40" title="Seleccionar todas menos la dev">
+                Todas
+              </button>
+              <span className="text-faint">·</span>
+              <button type="button" onClick={() => setPicked([])} disabled={selected.length === 0} className="text-[11px] text-muted hover:text-fg disabled:opacity-40" title="Deseleccionar todas">
+                Ninguna
+              </button>
+            </div>
+            <span className={`num shrink-0 whitespace-nowrap ${pnl >= 0 ? "text-buy" : "text-sell"}`} title="P&L en vivo de las wallets seleccionadas">
+              P&L <LiveNumber value={pnl} format={(v) => `${v >= 0 ? "+" : "-"}${fmtSol(Math.abs(v))}`} />
             </span>
           </div>
-          <p className="mt-2 text-[11px] leading-snug text-faint">
-            {blocked ? "Migrando a PumpSwap: se podrá operar cuando exista el pool." : (
-              <>
-                Mantén <span className="kbd">Espacio</span> y pulsa la tecla.
-                {tip > 0n && (
-                  <>
-                    {" "}Propina de Jito: <span className="num">{fmtSol(lamToSol(tip), 6)}</span> por wallet.
-                  </>
-                )}
-              </>
-            )}
-          </p>
+
+          <ul aria-label="Wallets del Instant Trade" className="scroll-thin mt-1.5 max-h-[144px] overflow-y-auto rounded-[var(--radius-sm)] border border-line bg-surface-2/40">
+            {sortedWallets.length === 0 && <li className="px-2.5 py-3 text-center text-[11.5px] text-muted">No hay wallets activas.</li>}
+            {sortedWallets.map((w) => {
+              const on = selIds.has(w.id);
+              const isDev = w.role === "dev" || addrById.get(w.id) === creator;
+              return (
+                <li key={w.id} className="border-b border-line/40 last:border-0">
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggleWallet(w.id)}
+                    className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] transition-colors ${on ? "bg-[color-mix(in_oklab,var(--pick)_14%,transparent)] text-fg" : "text-muted hover:bg-surface-2/70 hover:text-fg"}`}
+                  >
+                    <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-[5px] border transition-colors ${on ? "border-accent bg-[var(--primary)] text-white" : "border-line bg-surface-1/60"}`}>
+                      {on && <Check className="size-2.5 stroke-[3]" />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{w.label}</span>
+                    {isDev && <span className="chip h-4 shrink-0 border-accent-a/35 px-1 text-[9.5px] text-accent-a">dev</span>}
+                    <span className="num shrink-0 text-[11px] text-muted">
+                      {lamToSol(w.lamports.toString()).toLocaleString("es-ES", { maximumFractionDigits: 2 })} SOL
+                    </span>
+                    {w.tokens > 0n && (
+                      <span className="num shrink-0 text-[10.5px] text-buy">
+                        {fmtTokens(toTokens(w.tokens.toString(), decimals))}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+
+          {(blocked || tip > 0n) && (
+            <p className="mt-2 text-[11px] leading-snug text-faint">
+              {blocked ? (
+                "Migrando a PumpSwap: se podrá operar cuando exista el pool."
+              ) : (
+                <>
+                  Propina de Jito: <span className="num">{fmtSol(lamToSol(tip), 6)}</span> por wallet.
+                </>
+              )}
+            </p>
+          )}
         </div>
       )}
     </div>
