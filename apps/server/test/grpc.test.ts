@@ -482,13 +482,23 @@ describe("Yellowstone gRPC · ajustes globales, seguridad multiusuario y perfil 
     expect(r.ok).toBe(false);
     expect(r.message).toMatch(/local/i);
 
-    // getVersion que refleja el token sale redactado en version y message
-    const leakToken = "super-secret-version-token-999";
-    const leakFake = makeFakeFactory({ version: `geyser-${leakToken}` });
-    const rv = await testGrpcConnection({ endpoint: "https://grpc.ny.shyft.to", token: leakToken, profile: "mainnet", clientFactory: leakFake.factory });
-    expect(rv.ok).toBe(true);
-    expect(rv.version).not.toContain(leakToken);
-    expect(rv.message).not.toContain(leakToken);
+    // getVersion que refleja un token largo (>48 chars) o uno corto (5 chars) sale redactado en version y message
+    const longToken = "a".repeat(70);
+    const longFake = makeFakeFactory({ version: `${longToken}-tail` });
+    const rl = await testGrpcConnection({ endpoint: "https://grpc.ny.shyft.to", token: longToken, profile: "mainnet", clientFactory: longFake.factory });
+    expect(rl.ok).toBe(true);
+    expect(rl.version).not.toContain("a".repeat(20));
+    expect(rl.message).not.toContain("a".repeat(20));
+
+    const shortToken = "tk987";
+    const shortFake = makeFakeFactory({ version: `v-${shortToken}-ok` });
+    const rs = await testGrpcConnection({ endpoint: "https://grpc.ny.shyft.to", token: shortToken, profile: "mainnet", clientFactory: shortFake.factory });
+    expect(rs.ok).toBe(true);
+    expect(rs.version).not.toContain(shortToken);
+    expect(rs.message).not.toContain(shortToken);
+
+    // Subdominio corto igual al token conocido se rechaza
+    expect(() => normalizeGrpcEndpoint("https://tok123456789.grpc.example.com", "mainnet", "tok123456789")).toThrow(/subdominio|host/i);
   });
 
   it("un endpoint gRPC inválido en createChain no apaga el RPC principal", () => {
@@ -636,6 +646,17 @@ describe("Yellowstone gRPC · ajustes globales, seguridad multiusuario y perfil 
     expect(putB.json.grpcTokenSet).toBe(false);
     expect(fake.calls.at(-1)).toEqual({ endpoint: "https://grpc.ams.shyft.to", token: undefined });
 
+    // Carrera de dos pestañas: si la pestaña 1 cambió A → B, una pestaña 2 que aún veía A y rota grpcToken recibe 409
+    const staleRotate = await call("PUT", "/api/settings", { grpcToken: "tok-de-pestana-vieja-123", grpcExpectedOrigin: "https://grpc.ny.shyft.to" });
+    expect(staleRotate.status).toBe(409);
+    // Rotar grpcToken sin endpoint ni grpcExpectedOrigin también devuelve 409
+    const unboundRotate = await call("PUT", "/api/settings", { grpcToken: "tok-suelto-123456" });
+    expect(unboundRotate.status).toBe(409);
+    // Con el origen vigente sí permite rotar
+    const okRotate = await call("PUT", "/api/settings", { grpcEndpoint: "https://grpc.ams.shyft.to", grpcExpectedOrigin: "https://grpc.ams.shyft.to", grpcToken: "tok-ams-valido-123456" });
+    expect(okRotate.status).toBe(200);
+    expect(okRotate.json.grpcTokenSet).toBe(true);
+
     // Atomicidad: si falla sealSecret durante un PUT, no persiste el endpoint nuevo sin su secreto
     const origSeal = built.ctx.vault.sealSecret.bind(built.ctx.vault);
     built.ctx.vault.sealSecret = () => {
@@ -646,7 +667,7 @@ describe("Yellowstone gRPC · ajustes globales, seguridad multiusuario y perfil 
     expect(badPut.status).toBe(500);
     const afterBad = await call("GET", "/api/settings");
     expect(afterBad.json.grpcEndpoint).toBe("https://grpc.ams.shyft.to");
-    expect(afterBad.json.grpcTokenSet).toBe(false);
+    expect(afterBad.json.grpcTokenSet).toBe(true);
   });
 
   it("GET /chain/status revalida el rol admin después de await solUsdQuick()", async () => {

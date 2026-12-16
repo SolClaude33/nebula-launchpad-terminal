@@ -253,6 +253,8 @@ export const PutSettingsBody = SettingsFields.omit({ ipfsKeySet: true, rpcKeySet
     rpcKey: z.string().max(500).optional(),
     rpcBackupKey: z.string().max(500).optional(),
     grpcToken: z.string().max(500).optional(),
+    /** Origen gRPC que veía la pestaña antes de guardar: evita aplicar un token rotado sobre otro origen cambiado en otra pestaña (409). */
+    grpcExpectedOrigin: z.string().max(500).optional(),
   });
 
 /** Jito: Block Engine global por defecto y propina mínima que acepta (1.000 lamports, docs.jito.wtf). */

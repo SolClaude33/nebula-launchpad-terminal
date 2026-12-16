@@ -19,7 +19,7 @@ import { LogOut, ScrollText } from "lucide-react";
 import { DiagnosticsButton } from "@/components/settings/diagnostics-button";
 import { BRAND } from "@/lib/brand";
 
-type Patch = Partial<Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "grpcTokenSet">> & { ipfsKey?: string; rpcKey?: string; rpcBackupKey?: string; grpcToken?: string };
+type Patch = Partial<Omit<SettingsDto, "ipfsKeySet" | "rpcKeySet" | "rpcBackupKeySet" | "grpcTokenSet">> & { ipfsKey?: string; rpcKey?: string; rpcBackupKey?: string; grpcToken?: string; grpcExpectedOrigin?: string };
 
 const numOf = (s: string) => Number(String(s).replace(",", "."));
 
@@ -350,10 +350,20 @@ function GrpcSection({ s, save, profile }: { s: SettingsDto; save: (p: Patch, wh
             disabled={!dirty || !!epErr}
             onClick={async () => {
               setBusy("save");
-              const ok = await save({ ...(endpoint !== (s.grpcEndpoint ?? "") ? { grpcEndpoint: endpoint } : {}), ...(token ? { grpcToken: token } : {}) }, "Yellowstone gRPC");
+              const ok = await save(
+                {
+                  grpcEndpoint: endpoint,
+                  ...(token ? { grpcToken: token, grpcExpectedOrigin: s.grpcEndpoint ?? "" } : {}),
+                },
+                "Yellowstone gRPC",
+              );
               setBusy(null);
               if (ok) {
                 setToken("");
+                // Si se pegó una URL con query del mismo origen, limpiar el input al origen sin query
+                try {
+                  setEndpoint(endpoint ? new URL(endpoint).origin : "");
+                } catch {}
                 void refreshStatus();
               }
             }}

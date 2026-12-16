@@ -108,7 +108,7 @@ const GRPC_QUERY_TOKEN_KEYS = /^(api[-_]?key|apikey|key|token|x[-_]?token|access
  * - Si el usuario pegó una query con un único parámetro de token conocido (`api_key`, `x-token`, `token`, etc.),
  *   extrae el token y devuelve únicamente `u.origin` limpio.
  */
-export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: string; token: string | null } {
+export function normalizeGrpcEndpoint(raw: string, profile: Profile, knownToken?: string | null): { url: string; token: string | null } {
   const trimmed = raw.trim();
   if (!trimmed) return { url: "", token: null };
   let u: URL;
@@ -135,9 +135,10 @@ export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: str
   if (u.hash) {
     throw Object.assign(new Error("El endpoint gRPC no debe incluir fragmentos (#)."), { statusCode: 400 });
   }
-  // Comprobar si el subdominio parece una credencial
-  if (splitRpcKey(u.origin).key) {
-    throw Object.assign(new Error("La URL de gRPC lleva un token en el subdominio. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to) y pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
+  // Comprobar si el subdominio parece una credencial o contiene el token conocido
+  const tokCheck = knownToken?.trim();
+  if (splitRpcKey(u.origin).key || (tokCheck && tokCheck.length >= 4 && u.hostname.toLowerCase().includes(tokCheck.toLowerCase()))) {
+    throw Object.assign(new Error("La URL de gRPC lleva un token en el subdominio o host. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to) y pega el token en el campo Token gRPC (x-token)."), { statusCode: 400 });
   }
   const params = [...u.searchParams];
   let extractedToken: string | null = null;
@@ -145,6 +146,9 @@ export function normalizeGrpcEndpoint(raw: string, profile: Profile): { url: str
     if (params.length === 1 && GRPC_QUERY_TOKEN_KEYS.test(params[0][0]) && params[0][1].trim().length > 0) {
       extractedToken = params[0][1].trim();
       remember(extractedToken);
+      if (extractedToken.length >= 4 && u.hostname.toLowerCase().includes(extractedToken.toLowerCase())) {
+        throw Object.assign(new Error("La URL de gRPC lleva el token también en el host. Escribe solo el host base (p. ej. https://grpc.ny.shyft.to)."), { statusCode: 400 });
+      }
     } else {
       throw Object.assign(new Error("El endpoint gRPC no admite parámetros en la URL; escribe solo el origen (p. ej. https://grpc.ny.shyft.to) y pega el token en su campo."), { statusCode: 400 });
     }
@@ -774,7 +778,7 @@ export async function testGrpcConnection(opts: {
   if (opts.token) remember(opts.token);
   let normalized: { url: string; token: string | null };
   try {
-    normalized = normalizeGrpcEndpoint(opts.endpoint, opts.profile);
+    normalized = normalizeGrpcEndpoint(opts.endpoint, opts.profile, opts.token);
   } catch (e) {
     return { ok: false, message: scrub((e as Error)?.message ?? String(e)) };
   }
@@ -785,6 +789,15 @@ export async function testGrpcConnection(opts: {
   }
   const token = normalized.token ?? explicitToken;
   if (token) remember(token);
+  const safeText = (s: string) => {
+    // Redactar SIEMPRE antes de truncar (un token largo cortado a 48 chars no coincidiría después), y cubrir tokens cortos (<6 chars)
+    let out = scrub(s);
+    if (token && token.length >= 3) {
+      out = out.split(token).join("[redactado]");
+      out = out.split(encodeURIComponent(token)).join("[redactado]");
+    }
+    return out;
+  };
   const factory = opts.clientFactory ?? defaultGrpcClientFactory;
   const client = factory(normalized.url, token);
   const t = Date.now();
@@ -795,17 +808,17 @@ export async function testGrpcConnection(opts: {
     try {
       const raw = await withTimeout(() => client.getVersion(), 2_000, "timeout");
       if (raw) {
+        let extracted = raw;
         try {
           const parsed = JSON.parse(raw) as { version?: { package?: string; version?: string } };
-          version = scrub(String(parsed.version?.version ?? raw.slice(0, 48))).slice(0, 48);
-        } catch {
-          version = scrub(raw.slice(0, 48)).slice(0, 48);
-        }
+          if (parsed.version?.version) extracted = String(parsed.version.version);
+        } catch {}
+        version = safeText(extracted).slice(0, 48);
       }
     } catch {}
-    return { ok: true, latencyMs, version, message: scrub(version ? `Conectado · ${latencyMs} ms (${version})` : `Conectado · ${latencyMs} ms`) };
+    return { ok: true, latencyMs, version, message: safeText(version ? `Conectado · ${latencyMs} ms (${version})` : `Conectado · ${latencyMs} ms`) };
   } catch (e) {
-    return { ok: false, message: scrub(`No se pudo conectar a gRPC: ${(e as Error)?.message ?? String(e)}`) };
+    return { ok: false, message: safeText(`No se pudo conectar a gRPC: ${(e as Error)?.message ?? String(e)}`) };
   } finally {
     try {
       client._client?.close?.();

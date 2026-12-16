@@ -44,8 +44,8 @@ export const settingsRoutes =
       // Preferencias de la cuenta (cualquiera) aparte de lo global (solo el admin): una cuenta normal que toca algo
       // global recibe 403 y no se guarda nada
       const prefs = Object.fromEntries(Object.entries(body).filter(([k]) => isUserSetting(k)));
-      const { ipfsKey, rpcKey, rpcBackupKey, grpcToken, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
-      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined || grpcToken !== undefined) {
+      const { ipfsKey, rpcKey, rpcBackupKey, grpcToken, grpcExpectedOrigin, ...plain } = Object.fromEntries(Object.entries(body).filter(([k]) => !isUserSetting(k))) as typeof body;
+      if (Object.keys(plain).length || ipfsKey !== undefined || rpcKey !== undefined || rpcBackupKey !== undefined || grpcToken !== undefined || grpcExpectedOrigin !== undefined) {
         requireAdmin(me);
         // la foto de la sesión es de cuando llegó la petición: tras leer el cuerpo se vuelve a mirar en la base
         ctx.auth.assertAdminSession(req.sessionId);
@@ -73,19 +73,28 @@ export const settingsRoutes =
           setSecret(secret, s.key);
         }
       }
+      const prevGrpcEndpoint = storedSettings(db).grpcEndpoint?.trim() || "";
+      const curGrpcTok = secrets.find((x) => x[0] === "grpcToken")![1];
+      if (grpcExpectedOrigin !== undefined && grpcExpectedOrigin.trim() !== prevGrpcEndpoint) {
+        throw Object.assign(new Error("El endpoint gRPC cambió en otra pestaña. Recarga la página antes de guardar el token."), { statusCode: 409 });
+      }
+      if (curGrpcTok && plain.grpcEndpoint === undefined) {
+        // Rotar o guardar un grpcToken exige vincularlo explícitamente a un origen (para que nunca se aplique sobre otro cambiado en paralelo)
+        if (!prevGrpcEndpoint || grpcExpectedOrigin === undefined) {
+          throw Object.assign(new Error("Indica el endpoint gRPC (o recarga la página) al guardar o rotar el token."), { statusCode: 409 });
+        }
+      }
       if (plain.grpcEndpoint !== undefined) {
-        const prevEndpoint = storedSettings(db).grpcEndpoint?.trim() || "";
-        const curTok = secrets.find((x) => x[0] === "grpcToken")![1];
         if (plain.grpcEndpoint === "") {
           // Al apagar gRPC se borra también el token anterior para que un nuevo destino posterior nunca lo herede
-          if (curTok === undefined) setSecret("grpcToken", "");
+          if (curGrpcTok === undefined) setSecret("grpcToken", "");
         } else {
-          const norm = normalizeGrpcEndpoint(plain.grpcEndpoint, ctx.profile);
+          const norm = normalizeGrpcEndpoint(plain.grpcEndpoint, ctx.profile, curGrpcTok);
           plain.grpcEndpoint = norm.url;
           if (norm.token) {
-            if (curTok && curTok !== norm.token) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
+            if (curGrpcTok && curGrpcTok !== norm.token) throw Object.assign(new Error("La URL de gRPC lleva un token distinto del indicado en el campo de token."), { statusCode: 400 });
             setSecret("grpcToken", norm.token);
-          } else if (curTok === undefined && !(prevEndpoint && sameOrigin(norm.url, prevEndpoint))) {
+          } else if (curGrpcTok === undefined && !(prevGrpcEndpoint && sameOrigin(norm.url, prevGrpcEndpoint))) {
             // Exigir coincidencia positiva de origen para conservar un token guardado: A → apagado → B o A → B nunca hereda el secreto de A
             setSecret("grpcToken", "");
           }
