@@ -3,6 +3,7 @@
 // Montos de compra de los botones del Live (por wallet y «compra rápida»): cuatro valores en SOL que el operador
 // puede cambiar. Se guardan en este navegador y por cuenta (`userKey`); no viajan al servidor.
 import { create } from "zustand";
+import { PLAIN_DECIMAL_RE, parsePlainDecimal, solToLamportsExact } from "@nebula/shared";
 import { useChain } from "./chain";
 import { userKey } from "./local-prefs";
 
@@ -14,35 +15,15 @@ export const QUICK_SELL_PCTS = [5, 10, 25, 50, 75, 100] as const;
 /** Slippage de las órdenes de un clic (por wallet, rápidas e Instant Trade): indefinido mientras se sincroniza un cambio de ajustes. */
 export const useLiveSlippage = () => useChain((s) => (s.settingsPending ? undefined : s.status?.slippage));
 
-/** Decimal simple sin signo, sin hexadecimal (`0x`) ni notación científica (`1e3`). */
-export const PLAIN_DECIMAL_RE = /^\d+(?:[.,]\d+)?$/;
-
-/** Analiza un número decimal simple con coma o punto; rechaza hex, exponentes, signos y exceso de decimales. */
-export function parsePlainDecimal(text: string, maxDecimals?: number): number {
-  const trimmed = String(text ?? "").trim();
-  if (!PLAIN_DECIMAL_RE.test(trimmed)) return Number.NaN;
-  if (maxDecimals !== undefined) {
-    const sep = trimmed.search(/[.,]/);
-    if (sep >= 0 && trimmed.length - sep - 1 > maxDecimals) return Number.NaN;
-  }
-  const n = Number(trimmed.replace(",", "."));
-  return Number.isFinite(n) ? n : Number.NaN;
-}
-
-const MAX_SAFE_LAMPORTS = BigInt(Number.MAX_SAFE_INTEGER);
+export { PLAIN_DECIMAL_RE, parsePlainDecimal, solToLamportsExact };
 
 /**
  * SOL (decimal simple con coma o punto, hasta 9 decimales) → lamports exactos como entero seguro positivo;
  * devuelve NaN para hex (`0x10`), exponentes (`1e3`), más de 9 decimales (`0,0000000001`), cero o desbordamiento.
  */
 export const presetLamports = (text: string): number => {
-  const trimmed = String(text ?? "").trim();
-  if (!PLAIN_DECIMAL_RE.test(trimmed)) return Number.NaN;
-  const [whole, frac = ""] = trimmed.split(/[.,]/);
-  if (frac.length > 9) return Number.NaN;
-  const lamports = BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, "0"));
-  if (lamports <= 0n || lamports > MAX_SAFE_LAMPORTS) return Number.NaN;
-  return Number(lamports);
+  const lamports = solToLamportsExact(text);
+  return lamports === null ? Number.NaN : Number(lamports);
 };
 
 const read = (key: string): string[] => {

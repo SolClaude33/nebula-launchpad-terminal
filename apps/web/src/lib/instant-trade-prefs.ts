@@ -269,8 +269,8 @@ export function formatDecimalInput(v: number): string {
 }
 
 export function validateInstantTradingDraft(draft: InstantTradingDraft, jitoEnabled: boolean) {
-  const buy = parsePlainDecimal(draft.buy, 4);
-  const sell = parsePlainDecimal(draft.sell, 4);
+  const buy = parsePlainDecimal(draft.buy, 1);
+  const sell = parsePlainDecimal(draft.sell, 1);
   const prio = parsePlainDecimal(draft.prio, 9);
   const jitoTip = parsePlainDecimal(draft.jitoTip, 9);
 

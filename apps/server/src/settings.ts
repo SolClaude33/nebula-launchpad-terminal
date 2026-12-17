@@ -1,7 +1,7 @@
 // REQ-SET-001/002: ajustes en claro (kv `settings`) y secretos cifrados en la bóveda (tabla setting_secret).
 // Las URL del RPC se guardan con el marcador {key}; la clave real solo existe descifrada en memoria
 // mientras la bóveda está abierta, y cualquier texto que salga del proceso (logs, errores) pasa por `scrub`.
-import { DEFAULT_SLIPPAGE_PCT, RPC_KEY_PLACEHOLDER, type SettingsFields } from "@nebula/shared";
+import { DEFAULT_SLIPPAGE_PCT, floorSlippageTenth, RPC_KEY_PLACEHOLDER, type SettingsFields } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet } from "./db";
 import type { Vault } from "./signer";
@@ -58,7 +58,11 @@ export const isUserSetting = (k: string): k is UserSettingKey => (USER_SETTING_K
 function ownPrefs(db: DB, userId: string): Partial<StoredSettings> {
   try {
     const raw = JSON.parse((db.prepare("SELECT value FROM user_setting WHERE user_id = ?").get(userId) as { value: string } | undefined)?.value ?? "{}") as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(raw).filter(([k]) => isUserSetting(k))) as Partial<StoredSettings>;
+    const filtered = Object.fromEntries(Object.entries(raw).filter(([k]) => isUserSetting(k))) as Partial<StoredSettings>;
+    // Compatibilidad con ajustes guardados antes de exigir paso 0,1 %: truncar a la baja sin ampliar tolerancia
+    if (typeof filtered.slippageBuyPct === "number") filtered.slippageBuyPct = floorSlippageTenth(filtered.slippageBuyPct);
+    if (typeof filtered.slippageSellPct === "number") filtered.slippageSellPct = floorSlippageTenth(filtered.slippageSellPct);
+    return filtered;
   } catch {
     return {};
   }

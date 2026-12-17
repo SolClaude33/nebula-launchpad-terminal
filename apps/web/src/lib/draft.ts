@@ -2,7 +2,7 @@
 
 // Borrador del asistente de lanzamiento. Se autoguarda en la API local (REQ-LAUNCH-004);
 // el lanzamiento real lo prepara y ejecuta la API local con el draftId de este borrador.
-import { DEFAULT_SLIPPAGE_PCT, isSolanaAddress, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
+import { DEFAULT_SLIPPAGE_PCT, isSolanaAddress, parsePlainDecimal, SlippagePct, SLIPPAGE_RANGE, solToLamportsExact } from "@nebula/shared";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 import { effectiveAmountTextMap, exactSolText } from "./draft-bulk";
@@ -113,14 +113,8 @@ export const emptyDraft = (): Draft => ({
   guardWhitelist: "",
 });
 
-export const num = (s: string) => {
-  const v = Number(String(s).replace(",", "."));
-  return Number.isFinite(v) ? v : NaN;
-};
-export const toLamports = (s: string) => {
-  const v = num(s);
-  return Number.isNaN(v) || v < 0 ? 0n : BigInt(Math.round(v * 1e9));
-};
+export const num = (s: string) => parsePlainDecimal(s);
+export const toLamports = (s: string) => solToLamportsExact(s, { allowZero: true }) ?? 0n;
 
 /** Jito admite 5 transacciones por bundle; la creación ocupa una (docs.jito.wtf). */
 export const MAX_BUNDLE_BUYS = 4;
@@ -291,17 +285,18 @@ export function fieldErrors(d: Draft) {
   if (!urlOk(d.links.x, ["x.com", "twitter.com"])) e.x = "URL completa de x.com, p. ej. https://x.com/tu_token";
   if (!urlOk(d.links.telegram, ["t.me", "telegram.me"])) e.telegram = "URL completa de t.me, p. ej. https://t.me/tu_grupo";
   if (!urlOk(d.links.web)) e.web = "URL completa, con https://";
-  const dev = num(d.devBuy);
-  if (Number.isNaN(dev) || dev < 0) e.devBuy = "Indica un número ≥ 0.";
+  const devLam = solToLamportsExact(d.devBuy, { allowZero: true });
+  const dev = devLam === null ? NaN : Number(devLam) / 1e9;
+  if (devLam === null) e.devBuy = "Indica un número decimal válido ≥ 0 (hasta 9 decimales).";
   if (buysAfterCreate(d) && d.guardEnabled) {
-    const g = num(d.guardSol);
-    if (Number.isNaN(g) || g <= 0) e.guardSol = "Indica un umbral mayor que 0.";
+    const g = solToLamportsExact(d.guardSol);
+    if (g === null) e.guardSol = "Indica un umbral decimal válido mayor que 0 (hasta 9 decimales).";
     const sec = Number(d.guardSec);
     if (!Number.isInteger(sec) || sec < 1 || sec > 3600) e.guardSec = "Entre 1 y 3.600 segundos.";
     const bad = guardList(d).find((a) => !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a));
     if (bad) e.guardWhitelist = `Dirección no válida: ${bad.slice(0, 12)}…`;
   }
-  const slip = num(d.slippage);
+  const slip = parsePlainDecimal(d.slippage, 1);
   if (!SlippagePct.safeParse(slip).success) e.slippage = SLIPPAGE_RANGE;
   if (d.launchMode === "pro" && d.plan.some((id) => Number.isNaN(delayOf(d, id)))) e.delays = "Espera: milisegundos enteros entre 0 y 10.000 (10 s).";
   {
@@ -321,16 +316,14 @@ export function fieldErrors(d: Draft) {
   if (buysAfterCreate(d)) {
     const ids = [...bundle, ...d.plan];
     if (d.amountMode === "fixed") {
-      const a = num(d.fixedAmount);
-      if (Number.isNaN(a) || a <= 0) e.fixedAmount = "Indica un monto mayor que 0.";
+      if (solToLamportsExact(d.fixedAmount) === null) e.fixedAmount = "Indica un monto decimal válido mayor que 0 (hasta 9 decimales).";
     } else if (d.amountMode === "custom") {
-      const a = num(d.fixedAmount);
-      if (Number.isNaN(a) || a <= 0) e.fixedAmount = "Indica un monto mayor que 0.";
-      if (ids.some((id) => !(num(amountText(d, id)) > 0))) e.amounts = "Cada wallet del bundle y del snipe necesita un monto mayor que 0.";
+      if (solToLamportsExact(d.fixedAmount) === null) e.fixedAmount = "Indica un monto decimal válido mayor que 0 (hasta 9 decimales).";
+      if (ids.some((id) => solToLamportsExact(amountText(d, id)) === null)) e.amounts = "Cada wallet del bundle y del snipe necesita un monto decimal válido mayor que 0 (hasta 9 decimales).";
     } else {
-      const lo = num(d.rangeMin);
-      const hi = num(d.rangeMax);
-      if (Number.isNaN(lo) || Number.isNaN(hi) || lo <= 0 || hi < lo) e.range = "El máximo debe ser mayor o igual que el mínimo, y ambos > 0.";
+      const lo = solToLamportsExact(d.rangeMin);
+      const hi = solToLamportsExact(d.rangeMax);
+      if (lo === null || hi === null || hi < lo) e.range = "El máximo debe ser mayor o igual que el mínimo, y ambos > 0 (hasta 9 decimales).";
     }
   }
   return e;

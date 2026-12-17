@@ -26,7 +26,7 @@ const PARALLEL = 6;
 /** margen que el MAX deja en cada wallet además de fees y rent (REQ-COST-002) */
 const MAX_BUFFER = 1_000_000n;
 const CU_LIMIT = 400_000;
-const bps = (pct: number) => BigInt(Math.round(pct * 100));
+const bps = (pct: number) => BigInt(Math.floor(pct * 10 + 1e-9)) * 10n;
 /** compra mínima con la que se mide el coste fijo en PumpSwap */
 const PROBE_LAMPORTS = 1_000_000n;
 const WSOL_RENT = 2_039_280n;

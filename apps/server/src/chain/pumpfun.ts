@@ -29,9 +29,9 @@ import { parsePumpEvents } from "./events";
 
 const bn = (v: bigint) => new BN(v.toString());
 const big = (v: BN) => BigInt(v.toString());
-/** Igual que el SDK: el límite se calcula con el slippage en porcentaje (REQ-LAUNCH-012: se envía el valor configurado). */
-export const slipUp = (v: bigint, pct: number) => v + (v * BigInt(Math.floor(pct * 10))) / 1000n;
-export const slipDown = (v: bigint, pct: number) => v - (v * BigInt(Math.floor(pct * 10))) / 1000n;
+/** Igual que el SDK de Pump.fun: límite en pasos de 0,1 % (`Math.floor(pct * 10) / 1000`, sin ampliar tolerancia). */
+export const slipUp = (v: bigint, pct: number) => v + (v * BigInt(Math.floor(pct * 10 + 1e-9))) / 1000n;
+export const slipDown = (v: bigint, pct: number) => v - (v * BigInt(Math.floor(pct * 10 + 1e-9))) / 1000n;
 
 export type PumpPayload = { instructions: import("@solana/web3.js").TransactionInstruction[] };
 

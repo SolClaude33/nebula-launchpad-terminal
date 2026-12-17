@@ -748,7 +748,9 @@ export function InstantTrade() {
                     <p className="mt-0.5 flex items-center gap-1 text-[10.5px] text-warn">
                       <TriangleAlert className="size-3 shrink-0" aria-hidden /> Al 100 % puedes gastar hasta el doble.
                     </p>
-                  ) : null}
+                  ) : (
+                    <p className="mt-0.5 text-[10.5px] text-faint">0,1 a 100 %, pasos de 0,1 %.</p>
+                  )}
                 </div>
 
                 <div>

@@ -1,6 +1,16 @@
 import { z } from "zod";
 import { SlippagePct } from "./slippage";
-export { DEFAULT_SLIPPAGE_PCT, SlippagePct, SLIPPAGE_RANGE } from "./slippage";
+export {
+  DEFAULT_SLIPPAGE_PCT,
+  SLIPPAGE_STEP,
+  SlippagePct,
+  SLIPPAGE_RANGE,
+  isValidSlippageStep,
+  floorSlippageTenth,
+  PLAIN_DECIMAL_RE,
+  parsePlainDecimal,
+  solToLamportsExact,
+} from "./slippage";
 
 export const PROFILES = ["test", "mainnet"] as const;
 export type Profile = (typeof PROFILES)[number];

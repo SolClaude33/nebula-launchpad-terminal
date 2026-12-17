@@ -302,9 +302,16 @@ test("Slippage · guarda 100 %, rechaza valores superiores y envía el valor de 
     });
     await page.goto("/t/" + shared.get().liveMint);
     await page.getByRole("tab", { name: "Ticket", exact: true }).click();
-    await expect(page.locator("#ticket-slip")).toHaveValue("50");
+    // Ticket toma automáticamente el slippage personal por lado (75,5 compra · 100 venta), permite override manual y volver a preferencias
+    await expect(page.locator("#ticket-slip")).toHaveValue("75,5");
+    await page.locator("#ticket-slip").fill("1,29");
+    await expect(page.getByRole("button", { name: /Comprar con/ })).toBeDisabled();
+    await page.locator("#ticket-slip").fill("12,5");
+    await expect(page.getByText("Manual", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /Usar preferencias \(75,5 %\)/ }).click();
+    await expect(page.locator("#ticket-slip")).toHaveValue("75,5");
     await page.getByRole("radio", { name: "Vender", exact: true }).click();
-    await expect(page.locator("#ticket-slip")).toHaveValue("50");
+    await expect(page.locator("#ticket-slip")).toHaveValue("100");
     await page.getByRole("tab", { name: "Rápido", exact: true }).click();
     await page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first().click();
     await page.getByRole("button", { name: "Vender el 25 % con las wallets marcadas" }).click();

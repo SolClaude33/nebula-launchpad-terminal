@@ -1,45 +1,71 @@
 "use client";
 
-import { DEFAULT_SLIPPAGE_PCT, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
+import { parsePlainDecimal, SlippagePct, SLIPPAGE_RANGE, solToLamportsExact } from "@nebula/shared";
 import { useState } from "react";
-import { ArrowDownRight, ArrowUpRight, Info, Loader2 } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Info, Loader2, RotateCcw } from "lucide-react";
 import { lamToSol, useLive } from "@/lib/live";
 import { runOrder, useTradeQuote, type Side } from "@/lib/trade";
+import { useChain } from "@/lib/chain";
+import { useLiveSlippage } from "@/lib/live-presets";
+import { formatDecimalInput } from "@/lib/instant-trade-prefs";
+import { exactSolText } from "@/lib/draft-bulk";
 import { WalletChecklist, usePickedWallets } from "./wallet-checklist";
 import { fmtSol } from "@/lib/format";
-
-const toLamports = (v: string) => {
-  const n = Number(v.replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? BigInt(Math.round(n * 1e9)) : 0n;
-};
 
 export function TradeTicket() {
   const [side, setSide] = useState<Side>("buy");
   const { selected } = usePickedWallets();
   const venue = useLive((s) => s.info?.venue ?? "curve");
+  const liveSlip = useLiveSlippage();
+  const settingsPending = useChain((s) => s.settingsPending);
   const [amount, setAmount] = useState("0,1");
   const [pct, setPct] = useState(25);
-  const [slippage, setSlippage] = useState({ buy: String(DEFAULT_SLIPPAGE_PCT), sell: String(DEFAULT_SLIPPAGE_PCT) });
+  /** Override manual explícito por lado; `null` significa que sigue las preferencias personales del servidor. */
+  const [override, setOverride] = useState<{ buy: string | null; sell: string | null }>({ buy: null, sell: null });
   const [mode, setMode] = useState<"parallel" | "staggered">("parallel");
   const [busy, setBusy] = useState(false);
 
   const buy = side === "buy";
-  const lamports = toLamports(amount);
-  const slip = Number(slippage[side].replace(",", ".")) || 0;
+  const prefSlip = liveSlip ? liveSlip[side] : null;
+  const isManualSlip = override[side] !== null;
+  const slipText = override[side] ?? (prefSlip !== null ? formatDecimalInput(prefSlip) : "");
+
+  const parsedLamports = buy ? solToLamportsExact(amount) : 0n;
+  const lamports = parsedLamports ?? 0n;
+  const slip = parsePlainDecimal(slipText, 1);
   const holding = selected.filter((w) => w.tokens > 0n);
   const targets = buy ? selected : holding;
-  const slipError = !SlippagePct.safeParse(slip).success ? SLIPPAGE_RANGE : null;
-  const { quote, error: quoteError } = useTradeQuote(targets.length && !slipError && (!buy || lamports > 0n) ? { side, walletIds: targets.map((w) => w.id), ...(buy ? { lamportsEach: lamports.toString() } : { pct }), slippagePct: slip } : null);
+
+  const syncBlocked = settingsPending || !liveSlip
+    ? "Sincronizando preferencias de trading: espera confirmación antes de enviar."
+    : null;
+  const slipError = !syncBlocked && (!Number.isFinite(slip) || !SlippagePct.safeParse(slip).success) ? SLIPPAGE_RANGE : null;
+  const quoteInput =
+    !syncBlocked && targets.length && !slipError && (!buy || parsedLamports !== null)
+      ? { side, walletIds: targets.map((w) => w.id), ...(buy ? { lamportsEach: lamports.toString() } : { pct }), slippagePct: slip }
+      : null;
+  const { quote, error: quoteError } = useTradeQuote(quoteInput);
   const max = quote ? BigInt(quote.maxBuyPerWallet) : null;
   const okCount = quote ? quote.items.filter((i) => i.ok).length : targets.length;
 
-  const amountError = buy && lamports <= 0n ? "Indica un monto mayor que 0." : buy && max !== null && lamports > max ? `Supera el máximo por wallet (${fmtSol(lamToSol(max), 4)}).` : null;
+  const amountError =
+    buy && parsedLamports === null
+      ? "Indica un decimal simple mayor que 0 (hasta 9 decimales de SOL)."
+      : buy && max !== null && lamports > max
+        ? `Supera el máximo por wallet (${fmtSol(lamToSol(max), 4)}).`
+        : null;
   const emptySel = targets.length === 0 ? (buy ? "Marca al menos una wallet en la lista." : "Ninguna wallet marcada tiene tokens.") : null;
   const migrating = venue === "migrating" ? "La curva está completa y la migración a PumpSwap aún no ha ocurrido." : null;
-  const disabledReason = migrating ?? emptySel ?? amountError ?? slipError ?? (quote && okCount === 0 ? quote.items[0]?.reason ?? "Ninguna wallet puede operar." : null);
+  const disabledReason =
+    syncBlocked ??
+    migrating ??
+    emptySel ??
+    amountError ??
+    slipError ??
+    (quote && okCount === 0 ? quote.items[0]?.reason ?? "Ninguna wallet puede operar." : null);
 
   async function submit() {
-    if (disabledReason) return;
+    if (disabledReason || syncBlocked) return;
     setBusy(true);
     await runOrder({ side, walletIds: targets.map((w) => w.id), ...(buy ? { lamportsEach: lamports.toString() } : { pct }), slippagePct: slip, mode }, "ticket");
     setBusy(false);
@@ -89,7 +115,12 @@ export function TradeTicket() {
                 {v}
               </button>
             ))}
-            <button onClick={() => max !== null && setAmount((Math.floor(lamToSol(max) * 1e6) / 1e6).toLocaleString("es-ES", { maximumFractionDigits: 6 }))} disabled={max === null || max <= 0n} className="btn h-8 px-0 text-[11.5px]" title="Reserva fees, rent de las cuentas nuevas y un margen">
+            <button
+              onClick={() => max !== null && max > 0n && setAmount(exactSolText(max))}
+              disabled={max === null || max <= 0n}
+              className="btn h-8 px-0 text-[11.5px]"
+              title="Reserva fees, rent de las cuentas nuevas y un margen"
+            >
               MAX
             </button>
           </div>
@@ -112,16 +143,41 @@ export function TradeTicket() {
         </>
       )}
 
-      {slip === 100 && <p role="status" className="mt-2 text-xs text-warn">{buy ? "Al 100 % puedes gastar hasta el doble en la compra." : "Al 100 % puedes vender sin mínimo de SOL."}</p>}
+      {!syncBlocked && slip === 100 && <p role="status" className="mt-2 text-xs text-warn">{buy ? "Al 100 % puedes gastar hasta el doble en la compra." : "Al 100 % puedes vender sin mínimo de SOL."}</p>}
       <div className="mt-4 grid grid-cols-2 gap-2">
         <div>
-          <label htmlFor="ticket-slip" className="mb-1.5 block text-[12px] text-muted">
-            Slippage máx.
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-1">
+            <label htmlFor="ticket-slip" className="block text-[12px] text-muted">
+              Slippage máx.
+            </label>
+            {isManualSlip && (
+              <span className="chip h-4 border-accent/35 px-1.5 text-[9.5px] font-medium text-accent">
+                Manual
+              </span>
+            )}
+          </div>
           <div className="relative">
-            <input id="ticket-slip" inputMode="decimal" value={slippage[side]} onChange={(e) => setSlippage((s) => ({ ...s, [side]: e.target.value }))} aria-invalid={!!slipError} className="field num h-9 pr-8" />
+            <input
+              id="ticket-slip"
+              inputMode="decimal"
+              value={slipText}
+              placeholder={syncBlocked ? "…" : undefined}
+              disabled={!!syncBlocked}
+              onChange={(e) => setOverride((s) => ({ ...s, [side]: e.target.value }))}
+              aria-invalid={!!slipError}
+              className="field num h-9 pr-8 disabled:opacity-55"
+            />
             <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[12px] text-faint">%</span>
           </div>
+          {isManualSlip && prefSlip !== null && (
+            <button
+              type="button"
+              onClick={() => setOverride((s) => ({ ...s, [side]: null }))}
+              className="mt-1 inline-flex items-center gap-1 text-[10.5px] text-accent hover:underline"
+            >
+              <RotateCcw className="size-2.5" aria-hidden /> Usar preferencias ({formatDecimalInput(prefSlip)} %)
+            </button>
+          )}
         </div>
         <div>
           <span className="mb-1.5 block text-[12px] text-muted">Ejecución</span>
@@ -135,19 +191,19 @@ export function TradeTicket() {
         </div>
       </div>
 
-      <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 p-3 text-[12px]" aria-busy={!quote && !quoteError}>
-      <dl className="space-y-1.5">
-        <Row label={buy ? `Compras (${okCount} × ${fmtSol(lamToSol(lamports), 3)})` : `Recibes aprox. (${okCount} wallets)`} value={c ? fmtSol(lamToSol(c.volume), 4) : "N/D"} strong />
-        {quote && okCount > 0 && <Row label={buy ? "Máximo de compra sin gastos" : "Mínimo de venta sin gastos"} value={fmtSol(lamToSol(quote.items.reduce((sum, i) => i.ok ? sum + BigInt(i.limit) : sum, 0n)), 6)} />}
-        <Row label="Fee de red" value={c ? fmtSol(lamToSol(c.network), 6) : "N/D"} />
-        <Row label="Priority fee" value={c ? fmtSol(lamToSol(c.priority), 5) : "N/D"} />
-        {c && BigInt(c.jito) > 0n && <Row label="Propina Jito" value={fmtSol(lamToSol(c.jito), 6)} hint="Una por transacción, dentro de la misma tx (si falla, no se paga). Sale también por el Block Engine de Jito. Se configura en Ajustes." />}
-        {c && BigInt(c.rent) > 0n && <Row label="Rent de cuentas nuevas" value={fmtSol(lamToSol(c.rent), 5)} hint="Cuenta de token y cuentas del programa que crea la primera compra. La de token se recupera al cerrarla vacía." />}
-        <Row label={`Fee del pad${quote ? ` (${(quote.padFeeBps / 100).toLocaleString("es-ES")} %)` : ""}`} value={c ? fmtSol(lamToSol(c.padFee), 5) : "N/D"} hint="La informa el adaptador con las fees reales del programa; ya va incluida en el precio." />
-      </dl>
-      <dl className="mt-2.5 border-t border-line pt-2.5">
-        <Row label={buy ? "Total estimado" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "N/D"} strong />
-      </dl>
+      <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 p-3 text-[12px]" aria-busy={!quote && !quoteError && !syncBlocked}>
+        <dl className="space-y-1.5">
+          <Row label={buy ? `Compras (${okCount} × ${fmtSol(lamToSol(lamports), 3)})` : `Recibes aprox. (${okCount} wallets)`} value={c ? fmtSol(lamToSol(c.volume), 4) : "N/D"} strong />
+          {quote && okCount > 0 && <Row label={buy ? "Máximo de compra sin gastos" : "Mínimo de venta sin gastos"} value={fmtSol(lamToSol(quote.items.reduce((sum, i) => (i.ok ? sum + BigInt(i.limit) : sum), 0n)), 6)} />}
+          <Row label="Fee de red" value={c ? fmtSol(lamToSol(c.network), 6) : "N/D"} />
+          <Row label="Priority fee" value={c ? fmtSol(lamToSol(c.priority), 5) : "N/D"} />
+          {c && BigInt(c.jito) > 0n && <Row label="Propina Jito" value={fmtSol(lamToSol(c.jito), 6)} hint="Una por transacción, dentro de la misma tx (si falla, no se paga). Sale también por el Block Engine de Jito. Se configura en Ajustes." />}
+          {c && BigInt(c.rent) > 0n && <Row label="Rent de cuentas nuevas" value={fmtSol(lamToSol(c.rent), 5)} hint="Cuenta de token y cuentas del programa que crea la primera compra. La de token se recupera al cerrarla vacía." />}
+          <Row label={`Fee del pad${quote ? ` (${(quote.padFeeBps / 100).toLocaleString("es-ES")} %)` : ""}`} value={c ? fmtSol(lamToSol(c.padFee), 5) : "N/D"} hint="La informa el adaptador con las fees reales del programa; ya va incluida en el precio." />
+        </dl>
+        <dl className="mt-2.5 border-t border-line pt-2.5">
+          <Row label={buy ? "Total estimado" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "N/D"} strong />
+        </dl>
         {skipped.length > 0 && <p className="pt-1 text-[11.5px] text-warn">{skipped.length === 1 ? `${skipped[0].label} se omitirá: ${skipped[0].reason}` : `${skipped.length} wallets se omitirán (saldo o tokens insuficientes).`}</p>}
         {quoteError && <p className="pt-1 text-[11.5px] text-sell">{quoteError}</p>}
       </div>
@@ -164,7 +220,7 @@ export function TradeTicket() {
         {busy ? "Enviando…" : buy ? `Comprar con ${okCount} wallets` : `Vender ${pct} % en ${okCount} wallets`}
       </button>
       <p id="ticket-reason" className="mt-2 min-h-4 text-center text-[11.5px] text-faint">
-        {disabledReason ?? `Slippage ${slip.toLocaleString("es-ES")} %: se envía exactamente este valor.`}
+        {disabledReason ?? `Slippage ${slip.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %${isManualSlip ? " (manual)" : " (preferencias)"}: paso 0,1 %, exacto en curva y PumpSwap.`}
         {!disabledReason && targets.some((w) => w.role === "dev") && <span className="chip ml-1.5 h-5 border-warn/30 px-1.5 text-[10.5px] text-warn">incl. wallet dev</span>}
       </p>
     </section>
