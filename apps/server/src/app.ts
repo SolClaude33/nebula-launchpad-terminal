@@ -335,9 +335,13 @@ export async function buildApp(opts: BuildOpts) {
     (mint) => live!.kick(mint),
   );
   trading = new Trading(getDb, chainManager, vault, live, priority, (m) => logger.info(m));
-  reports = new ExecutionReports(getDb, chainManager, (m) => logger.info(m));
+  reports = new ExecutionReports(getDb, chainManager, (m) => logger.info(m), opts.clock ?? Date.now);
   trading.attachReports(reports);
   launches.attachReports(reports);
+  // Recuperación periódica de conciliaciones pendientes para todos los usuarios (sin permisos de admin ni reenvíos)
+  reports.start(15_000, () => vault.isUnlocked());
+  if (vault.isUnlocked()) void reports.reconcilePendingDb().catch(() => {});
+  vault.onUnlock(() => void reports?.reconcilePendingDb().catch(() => {}));
   trading.pauseAllRunning();
   vault.onLock(() => trading?.pauseAllRunning());
   // Ventas programadas de un lanzamiento: usan el mismo motor de órdenes. Nada pendiente sobrevive a un reinicio
@@ -442,6 +446,7 @@ export async function buildApp(opts: BuildOpts) {
     vault.stop();
     automations?.stop();
     pnl?.stop();
+    reports?.stop();
     launches?.stopScheduler();
     live?.stopAll();
     chainManager?.stop();

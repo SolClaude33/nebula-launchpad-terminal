@@ -1,7 +1,9 @@
 // Informe persistente y consultable de ejecución por firma, wallet y orden/lanzamiento.
 // Guarda en `kv` (aislado por user_id, sin migración SQLite) la cotización real que salió,
-// los tiempos medidos (preparación, envío, confirmación), reintentos, clasificación de fallos
-// y el resultado conciliado por firma desde metadatos + eventos confirmados.
+// los tiempos medidos (preparación, emisión, confirmación), intentos previos fallidos,
+// clasificación de fallos y el resultado conciliado por firma desde metadatos + eventos confirmados.
+// Incluye recuperación interna en segundo plano (sin permisos de admin y sin reenviar nunca órdenes)
+// para que usuarios normales también recuperen sus fills exactos tras retrasos del RPC o reinicios.
 import type { DB } from "./db";
 import { kvGet, kvSet } from "./db";
 import { notFound } from "./owner";
@@ -49,12 +51,28 @@ export type StoredFill = {
   jitoTipLamports?: string | null;
   jitoTipEstimated?: boolean;
   rentLamports?: string | null;
+  rentEstimated?: boolean;
+  otherSolLamports?: string | null;
   padFeeLamports?: string | null;
   expectedLamportsPerToken?: number | null;
   effectiveLamportsPerToken?: number | null;
   deviationPct?: number | null;
   priceDirection?: "favorable" | "adverse" | "neutral" | null;
   priceUnit?: string;
+};
+
+export type StoredPriorAttempt = {
+  signature: string | null;
+  quote?: StoredQuote | null;
+  timings?: StoredTimings | null;
+  presigned?: boolean;
+  early?: boolean;
+  code?: string | null;
+  programCode?: number | null;
+  errorCategory?: ErrorCategory | null;
+  reason?: string | null;
+  fill?: StoredFill | null;
+  at: number;
 };
 
 export type StoredAttemptMeta = {
@@ -74,6 +92,7 @@ export type StoredAttemptMeta = {
   signature?: string | null;
   expectedTipLamports?: string | null;
   fill?: StoredFill | null;
+  priorAttempts?: StoredPriorAttempt[];
   updatedAt: number;
 };
 
@@ -104,6 +123,7 @@ export type ReportEntry = {
   quote: StoredQuote | null;
   timings: StoredTimings | null;
   fill: StoredFill;
+  priorAttempts: StoredPriorAttempt[];
 };
 
 export type ReportTotals = {
@@ -112,15 +132,25 @@ export type ReportTotals = {
   skipped: number;
   pending: number;
   unreconciled: number;
+  isPartial: boolean;
   grossBuySolLamports: string;
+  grossBuyKnown: boolean;
   grossSellSolLamports: string;
+  grossSellKnown: boolean;
   netSolDeltaLamports: string;
+  netSolKnown: boolean;
   networkFeeLamports: string;
+  networkFeeKnown: boolean;
   jitoTipLamports: string;
+  jitoTipKnown: boolean;
   jitoTipHasEstimates: boolean;
   rentLamports: string;
   rentKnown: boolean;
+  rentHasEstimates: boolean;
+  otherSolLamports: string;
+  otherSolKnown: boolean;
   padFeeLamports: string;
+  padFeeKnown: boolean;
 };
 
 export type OrderExecutionReport = {
@@ -153,7 +183,9 @@ export type LaunchExecutionReport = {
   entries: ReportEntry[];
 };
 
-const MAX_RECONCILE_BATCH = 20;
+const RPC_CHUNK_SIZE = 20;
+const ON_DEMAND_MAX_SIGS = 200;
+const BG_MAX_SIGS = 60;
 const DEFAULT_DECIMALS = 6;
 const PRICE_UNIT = "lamports / token";
 
@@ -184,6 +216,8 @@ function emptyFill(reconciliation: ReconciliationState = "unavailable"): StoredF
     jitoTipLamports: null,
     jitoTipEstimated: false,
     rentLamports: null,
+    rentEstimated: false,
+    otherSolLamports: null,
     padFeeLamports: null,
     expectedLamportsPerToken: null,
     effectiveLamportsPerToken: null,
@@ -193,21 +227,100 @@ function emptyFill(reconciliation: ReconciliationState = "unavailable"): StoredF
   };
 }
 
+function mergePriorAttempts(prev: StoredPriorAttempt[] | undefined, incoming: StoredPriorAttempt[] | undefined): StoredPriorAttempt[] {
+  const list = [...(prev ?? [])];
+  for (const cand of incoming ?? []) {
+    const idx = list.findIndex((x) => (cand.signature ? x.signature === cand.signature : x.at === cand.at && x.reason === cand.reason));
+    if (idx >= 0) {
+      const existing = list[idx];
+      // Nunca degradar una conciliación ya cerrada del mismo intento previo
+      const fill =
+        existing.fill?.reconciliation === "reconciled" && cand.fill?.reconciliation !== "reconciled"
+          ? existing.fill
+          : cand.fill ?? existing.fill ?? null;
+      list[idx] = { ...existing, ...cand, fill };
+    } else {
+      list.push(cand);
+    }
+  }
+  return list.slice(-5);
+}
+
 function summarizeEntries(entries: ReportEntry[]): ReportTotals {
   let ok = 0;
   let failed = 0;
   let skipped = 0;
   let pending = 0;
   let unreconciled = 0;
+  let isPartial = false;
   let grossBuySol = 0n;
+  let grossBuyKnown = false;
   let grossSellSol = 0n;
+  let grossSellKnown = false;
   let netSol = 0n;
+  let netSolKnown = false;
   let networkFee = 0n;
+  let networkFeeKnown = false;
   let jitoTip = 0n;
+  let jitoTipKnown = false;
   let jitoTipHasEstimates = false;
   let rent = 0n;
   let rentKnown = false;
+  let rentHasEstimates = false;
+  let otherSol = 0n;
+  let otherSolKnown = false;
   let padFee = 0n;
+  let padFeeKnown = false;
+
+  const accountFill = (side: Side, f: StoredFill, isPriorFailed: boolean) => {
+    if (f.reconciliation !== "reconciled") {
+      if (!isPriorFailed || f.reconciliation === "pending") isPartial = true;
+      return;
+    }
+    if (!isPriorFailed && !f.failedOnChain) {
+      if (side === "buy" && f.grossIn !== null && f.grossIn !== undefined) {
+        grossBuySol += BigInt(f.grossIn);
+        grossBuyKnown = true;
+      }
+      if (side === "sell" && f.grossOut !== null && f.grossOut !== undefined) {
+        grossSellSol += BigInt(f.grossOut);
+        grossSellKnown = true;
+      }
+    }
+    if (f.netSolDelta !== null && f.netSolDelta !== undefined) {
+      netSol += BigInt(f.netSolDelta);
+      netSolKnown = true;
+    } else if (!isPriorFailed) {
+      isPartial = true;
+    }
+    if (f.networkFeeLamports !== null && f.networkFeeLamports !== undefined) {
+      networkFee += BigInt(f.networkFeeLamports);
+      networkFeeKnown = true;
+    } else if (!isPriorFailed) {
+      isPartial = true;
+    }
+    // Nunca sumar propinas de transacciones fallidas en cadena
+    if (!isPriorFailed && !f.failedOnChain && f.jitoTipLamports !== null && f.jitoTipLamports !== undefined) {
+      jitoTip += BigInt(f.jitoTipLamports);
+      jitoTipKnown = true;
+      if (f.jitoTipEstimated) jitoTipHasEstimates = true;
+    }
+    if (!isPriorFailed && !f.failedOnChain) {
+      if (f.rentLamports !== null && f.rentLamports !== undefined) {
+        rent += BigInt(f.rentLamports);
+        rentKnown = true;
+        if (f.rentEstimated) rentHasEstimates = true;
+      }
+      if (f.otherSolLamports !== null && f.otherSolLamports !== undefined && BigInt(f.otherSolLamports) !== 0n) {
+        otherSol += BigInt(f.otherSolLamports);
+        otherSolKnown = true;
+      }
+      if (f.padFeeLamports !== null && f.padFeeLamports !== undefined) {
+        padFee += BigInt(f.padFeeLamports);
+        padFeeKnown = true;
+      }
+    }
+  };
 
   for (const e of entries) {
     if (e.status === "OK") ok++;
@@ -215,25 +328,25 @@ function summarizeEntries(entries: ReportEntry[]): ReportTotals {
     else if (e.status === "SKIPPED" || e.status === "CANCELLED") skipped++;
     else pending++;
 
-    if (e.fill.reconciliation === "pending") unreconciled++;
+    if (e.fill.reconciliation === "pending") {
+      unreconciled++;
+      isPartial = true;
+    } else if (e.status === "OK" && e.fill.reconciliation !== "reconciled") {
+      isPartial = true;
+    }
 
-    if (e.fill.reconciliation === "reconciled") {
-      if (!e.fill.failedOnChain) {
-        if (e.side === "buy" && e.fill.grossIn) grossBuySol += BigInt(e.fill.grossIn);
-        if (e.side === "sell" && e.fill.grossOut) grossSellSol += BigInt(e.fill.grossOut);
+    accountFill(e.side, e.fill, false);
+
+    // Sumar fees reales de intentos previos fallidos en cadena (sin duplicar ni sumar tips fallidos)
+    for (const prior of e.priorAttempts ?? []) {
+      if (prior.signature && prior.fill) {
+        if (prior.fill.reconciliation === "pending") {
+          unreconciled++;
+          isPartial = true;
+        } else if (prior.fill.reconciliation === "reconciled" && prior.fill.failedOnChain) {
+          accountFill(e.side, prior.fill, true);
+        }
       }
-      if (e.fill.netSolDelta) netSol += BigInt(e.fill.netSolDelta);
-      if (e.fill.networkFeeLamports) networkFee += BigInt(e.fill.networkFeeLamports);
-      // Nunca sumar propinas de transacciones fallidas en cadena
-      if (!e.fill.failedOnChain && e.fill.jitoTipLamports) {
-        jitoTip += BigInt(e.fill.jitoTipLamports);
-        if (e.fill.jitoTipEstimated) jitoTipHasEstimates = true;
-      }
-      if (!e.fill.failedOnChain && e.fill.rentLamports !== null && e.fill.rentLamports !== undefined) {
-        rent += BigInt(e.fill.rentLamports);
-        rentKnown = true;
-      }
-      if (!e.fill.failedOnChain && e.fill.padFeeLamports) padFee += BigInt(e.fill.padFeeLamports);
     }
   }
 
@@ -243,33 +356,63 @@ function summarizeEntries(entries: ReportEntry[]): ReportTotals {
     skipped,
     pending,
     unreconciled,
+    isPartial,
     grossBuySolLamports: grossBuySol.toString(),
+    grossBuyKnown,
     grossSellSolLamports: grossSellSol.toString(),
+    grossSellKnown,
     netSolDeltaLamports: netSol.toString(),
+    netSolKnown,
     networkFeeLamports: networkFee.toString(),
+    networkFeeKnown,
     jitoTipLamports: jitoTip.toString(),
+    jitoTipKnown,
     jitoTipHasEstimates,
     rentLamports: rent.toString(),
     rentKnown,
+    rentHasEstimates,
+    otherSolLamports: otherSol.toString(),
+    otherSolKnown,
     padFeeLamports: padFee.toString(),
+    padFeeKnown,
   };
 }
 
 export class ExecutionReports {
   private inflight = new Map<string, Promise<void>>();
+  /** Backoff por firma para evitar inanición y bucles RPC con firmas temporalmente o permanentemente ausentes. */
+  private sigBackoff = new Map<string, { attempts: number; nextAt: number }>();
+  private timer: NodeJS.Timeout | null = null;
+  private bgRunning: Promise<number> | null = null;
 
   constructor(
     private db: () => DB,
     private chain: ChainManager,
     private log: (m: string) => void,
+    private clock: () => number = Date.now,
   ) {}
+
+  /** Arranca la recuperación periódica en segundo plano (sin permisos de admin; nunca reenvía nada). */
+  start(intervalMs = 15_000, isUnlocked?: () => boolean) {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      if (isUnlocked && !isUnlocked()) return;
+      void this.reconcilePendingDb().catch((e) => this.log(`Conciliación periódica: ${(e as Error).message}`));
+    }, intervalMs);
+    this.timer.unref?.();
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
 
   private loadBag(key: string): StoredBag | null {
     return parseBag(kvGet(this.db(), key) ?? null);
   }
 
   private saveBag(key: string, bag: StoredBag) {
-    bag.updatedAt = Date.now();
+    bag.updatedAt = this.clock();
     kvSet(this.db(), key, JSON.stringify(bag));
   }
 
@@ -283,13 +426,29 @@ export class ExecutionReports {
     opts: { preserveExistingQuote?: boolean } = {},
   ) {
     const k = orderKey(userId, orderId);
-    const bag = this.loadBag(k) ?? { v: 1, mint, updatedAt: Date.now(), items: {} };
+    const bag = this.loadBag(k) ?? { v: 1, mint, updatedAt: this.clock(), items: {} };
     const itemKey = String(ord);
     const prev = bag.items[itemKey];
-    const nextQuote = opts.preserveExistingQuote && prev?.quote ? prev.quote : patch.quote !== undefined ? patch.quote : prev?.quote;
+    const nextSignature = patch.signature !== undefined ? patch.signature : prev?.signature ?? null;
+    const sameSig = Boolean(prev?.signature && nextSignature && prev.signature === nextSignature);
+
+    // Nunca sobrescribir la cotización original si preserveExistingQuote o si es la misma firma ya registrada
+    const keepQuote = (opts.preserveExistingQuote || sameSig) && Boolean(prev?.quote);
+    const nextQuote = keepQuote ? prev!.quote : patch.quote !== undefined ? patch.quote : prev?.quote;
+
     const nextTimings: StoredTimings | null =
       prev?.timings || patch.timings ? { ...(prev?.timings ?? {}), ...(patch.timings ?? {}) } : null;
-    const nextFill = patch.fill !== undefined ? patch.fill : prev?.fill;
+
+    // Guarda de estado: nunca degradar una conciliación ya cerrada para la misma firma
+    let nextFill = patch.fill !== undefined ? patch.fill : prev?.fill;
+    if (
+      prev?.fill?.reconciliation === "reconciled" &&
+      (sameSig || (!patch.signature && prev.signature)) &&
+      nextFill?.reconciliation !== "reconciled"
+    ) {
+      nextFill = prev.fill;
+    }
+
     const code = patch.code !== undefined ? patch.code : prev?.code;
     const programCode = patch.programCode !== undefined ? patch.programCode : prev?.programCode;
     const reason = patch.reason !== undefined ? patch.reason : prev?.reason;
@@ -314,10 +473,11 @@ export class ExecutionReports {
       programCode: programCode ?? null,
       errorCategory,
       reason: reason ?? null,
-      signature: patch.signature !== undefined ? patch.signature : prev?.signature ?? null,
+      signature: nextSignature,
       expectedTipLamports: patch.expectedTipLamports !== undefined ? patch.expectedTipLamports : prev?.expectedTipLamports ?? null,
       fill: nextFill ?? null,
-      updatedAt: Date.now(),
+      priorAttempts: mergePriorAttempts(prev?.priorAttempts, patch.priorAttempts),
+      updatedAt: this.clock(),
     };
     this.saveBag(k, bag);
   }
@@ -332,12 +492,27 @@ export class ExecutionReports {
     opts: { preserveExistingQuote?: boolean } = {},
   ) {
     const k = launchKey(userId, launchId);
-    const bag = this.loadBag(k) ?? { v: 1, mint, updatedAt: Date.now(), items: {} };
+    const bag = this.loadBag(k) ?? { v: 1, mint, updatedAt: this.clock(), items: {} };
     const prev = bag.items[itemKey];
-    const nextQuote = opts.preserveExistingQuote && prev?.quote ? prev.quote : patch.quote !== undefined ? patch.quote : prev?.quote;
+    const nextSignature = patch.signature !== undefined ? patch.signature : prev?.signature ?? null;
+    const sameSig = Boolean(prev?.signature && nextSignature && prev.signature === nextSignature);
+
+    const keepQuote = (opts.preserveExistingQuote || sameSig) && Boolean(prev?.quote);
+    const nextQuote = keepQuote ? prev!.quote : patch.quote !== undefined ? patch.quote : prev?.quote;
+
     const nextTimings: StoredTimings | null =
       prev?.timings || patch.timings ? { ...(prev?.timings ?? {}), ...(patch.timings ?? {}) } : null;
-    const nextFill = patch.fill !== undefined ? patch.fill : prev?.fill;
+
+    // Guarda de estado: nunca degradar una conciliación ya cerrada para la misma firma
+    let nextFill = patch.fill !== undefined ? patch.fill : prev?.fill;
+    if (
+      prev?.fill?.reconciliation === "reconciled" &&
+      (sameSig || (!patch.signature && prev.signature)) &&
+      nextFill?.reconciliation !== "reconciled"
+    ) {
+      nextFill = prev.fill;
+    }
+
     const code = patch.code !== undefined ? patch.code : prev?.code;
     const programCode = patch.programCode !== undefined ? patch.programCode : prev?.programCode;
     const reason = patch.reason !== undefined ? patch.reason : prev?.reason;
@@ -362,10 +537,11 @@ export class ExecutionReports {
       programCode: programCode ?? null,
       errorCategory,
       reason: reason ?? null,
-      signature: patch.signature !== undefined ? patch.signature : prev?.signature ?? null,
+      signature: nextSignature,
       expectedTipLamports: patch.expectedTipLamports !== undefined ? patch.expectedTipLamports : prev?.expectedTipLamports ?? null,
       fill: nextFill ?? null,
-      updatedAt: Date.now(),
+      priorAttempts: mergePriorAttempts(prev?.priorAttempts, patch.priorAttempts),
+      updatedAt: this.clock(),
     };
     this.saveBag(k, bag);
   }
@@ -373,6 +549,11 @@ export class ExecutionReports {
   /** Devuelve el diagnóstico persistido de un item de orden (para `Trading.show` tras reinicio). */
   storedOrderItem(userId: string, orderId: string, ord: number): StoredAttemptMeta | null {
     return this.loadBag(orderKey(userId, orderId))?.items[String(ord)] ?? null;
+  }
+
+  /** Devuelve los metadatos persistidos de un elemento de lanzamiento (dev/bundle/snipe). */
+  storedLaunchItem(userId: string, launchId: string, itemKey: string): StoredAttemptMeta | null {
+    return this.loadBag(launchKey(userId, launchId))?.items[itemKey] ?? null;
   }
 
   /** Programa conciliación asíncrona por firma para una orden sin frenar el camino de envío. */
@@ -387,7 +568,7 @@ export class ExecutionReports {
     signature: string;
     expectedTipLamports?: bigint;
   }) {
-    const taskKey = `order:${params.orderId}:${params.ord}`;
+    const taskKey = `order:${params.orderId}:${params.ord}:${params.signature}`;
     const job = this.reconcileSingleOrderItem(params)
       .catch((e) => this.log(`Conciliación orden ${params.orderId.slice(0, 8)}#${params.ord}: ${(e as Error).message}`))
       .finally(() => {
@@ -409,8 +590,9 @@ export class ExecutionReports {
     signature: string;
     devBuyZero?: boolean;
     expectedTipLamports?: bigint;
+    priorOnly?: boolean;
   }) {
-    const taskKey = `launch:${params.launchId}:${params.itemKey}`;
+    const taskKey = `launch:${params.launchId}:${params.itemKey}:${params.signature}`;
     const job = this.reconcileSingleLaunchItem(params)
       .catch((e) => this.log(`Conciliación lanzamiento ${params.launchId.slice(0, 8)}:${params.itemKey}: ${(e as Error).message}`))
       .finally(() => {
@@ -443,10 +625,10 @@ export class ExecutionReports {
       const solDelta = rawTx.deltas ? (rawTx.deltas[params.walletAddress] ?? 0n) : null;
       const networkFee = rawTx.fee ?? null;
       const jitoTip = rawTx.jitoTipLamports ?? 0n;
-      const rent =
-        solDelta !== null && networkFee !== null ? -(networkFee + jitoTip) - solDelta : null;
+      const residual = solDelta !== null && networkFee !== null ? -(networkFee + jitoTip) - solDelta : null;
+      const plausibleRent = residual !== null && residual >= 0n && residual <= 30_000_000n;
       return {
-        reconciliation: "reconciled",
+        reconciliation: solDelta !== null && networkFee !== null ? "reconciled" : "pending",
         failedOnChain: false,
         slot: rawTx.slot,
         blockTime: rawTx.blockTime,
@@ -458,7 +640,9 @@ export class ExecutionReports {
         networkFeeLamports: networkFee !== null ? networkFee.toString() : null,
         jitoTipLamports: jitoTip.toString(),
         jitoTipEstimated: false,
-        rentLamports: rent !== null ? rent.toString() : null,
+        rentLamports: plausibleRent && residual !== null ? residual.toString() : null,
+        rentEstimated: plausibleRent && residual !== null && residual > 0n,
+        otherSolLamports: !plausibleRent && residual !== null ? residual.toString() : "0",
         padFeeLamports: "0",
         expectedLamportsPerToken: null,
         effectiveLamportsPerToken: null,
@@ -476,20 +660,18 @@ export class ExecutionReports {
       events,
       expectedTipLamports: params.expectedTipLamports ?? 0n,
     });
-    if (!rec.reconciled) {
-      return { ...emptyFill("pending"), slot: rawTx.slot, blockTime: rawTx.blockTime };
-    }
-    const cmp = rec.failedOnChain
-      ? { expectedLamportsPerToken: null, effectiveLamportsPerToken: null, deviationPct: null, direction: null }
-      : computePriceComparison({
-          side: params.side,
-          quote: params.quote ?? null,
-          grossIn: rec.grossIn,
-          grossOut: rec.grossOut,
-          tokenDecimals: params.decimals ?? DEFAULT_DECIMALS,
-        });
+    const cmp =
+      rec.failedOnChain || !rec.reconciled
+        ? { expectedLamportsPerToken: null, effectiveLamportsPerToken: null, deviationPct: null, direction: null }
+        : computePriceComparison({
+            side: params.side,
+            quote: params.quote ?? null,
+            grossIn: rec.grossIn,
+            grossOut: rec.grossOut,
+            tokenDecimals: params.decimals ?? DEFAULT_DECIMALS,
+          });
     return {
-      reconciliation: "reconciled",
+      reconciliation: rec.reconciled ? "reconciled" : "pending",
       failedOnChain: rec.failedOnChain,
       slot: rec.slot,
       blockTime: rec.blockTime,
@@ -502,6 +684,8 @@ export class ExecutionReports {
       jitoTipLamports: rec.jitoTipLamports.toString(),
       jitoTipEstimated: rec.jitoTipEstimated,
       rentLamports: rec.rentLamports !== null ? rec.rentLamports.toString() : null,
+      rentEstimated: rec.rentEstimated,
+      otherSolLamports: rec.otherSolLamports !== null ? rec.otherSolLamports.toString() : null,
       padFeeLamports: rec.padFeeLamports !== null ? rec.padFeeLamports.toString() : null,
       expectedLamportsPerToken: cmp.expectedLamportsPerToken,
       effectiveLamportsPerToken: cmp.effectiveLamportsPerToken,
@@ -525,16 +709,36 @@ export class ExecutionReports {
     const chain = this.chain.get();
     const txs = await chain.reader.transactions([params.signature]).catch(() => [] as RawTx[]);
     const rawTx = txs.find((t) => t.signature === params.signature);
+
+    // Guarda por firma: comprobar que la orden sigue apuntando a ESTA firma antes de escribir
+    const db = this.db();
+    const row = db
+      .prepare("SELECT status, signature FROM trade_order_item WHERE order_id = ? AND ord = ?")
+      .get(params.orderId, params.ord) as { status: string; signature: string | null } | undefined;
+    if (row?.signature && row.signature !== params.signature) return;
+
     const existing = this.storedOrderItem(params.userId, params.orderId, params.ord);
+    if (existing?.signature && existing.signature !== params.signature) return;
+
     if (!rawTx) {
-      this.recordOrderItem(params.userId, params.orderId, params.mint, params.ord, {
-        walletId: params.walletId,
-        side: params.side,
-        signature: params.signature,
-        fill: emptyFill("pending"),
-      }, { preserveExistingQuote: true });
+      // Nunca degradar una conciliación ya cerrada para la misma firma
+      if (existing?.fill?.reconciliation === "reconciled") return;
+      this.recordOrderItem(
+        params.userId,
+        params.orderId,
+        params.mint,
+        params.ord,
+        {
+          walletId: params.walletId,
+          side: params.side,
+          signature: params.signature,
+          fill: emptyFill("pending"),
+        },
+        { preserveExistingQuote: true },
+      );
       return;
     }
+
     const fill = this.buildFillFromTx(rawTx, {
       mint: params.mint,
       walletAddress: params.walletAddress,
@@ -542,18 +746,28 @@ export class ExecutionReports {
       quote: existing?.quote ?? null,
       expectedTipLamports: params.expectedTipLamports ?? (existing?.expectedTipLamports ? BigInt(existing.expectedTipLamports) : 0n),
     });
-    this.recordOrderItem(params.userId, params.orderId, params.mint, params.ord, {
-      walletId: params.walletId,
-      side: params.side,
-      signature: params.signature,
-      fill,
-    }, { preserveExistingQuote: true });
+    this.recordOrderItem(
+      params.userId,
+      params.orderId,
+      params.mint,
+      params.ord,
+      {
+        walletId: params.walletId,
+        side: params.side,
+        signature: params.signature,
+        fill,
+      },
+      { preserveExistingQuote: true },
+    );
 
     if (fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.resultValue !== null && fill.resultValue !== undefined) {
-      // owner: order_id validado por pertenencia del usuario
-      this.db()
-        .prepare("UPDATE trade_order_item SET result = ? WHERE order_id = ? AND ord = ? AND status = 'OK'")
-        .run(fill.resultValue, params.orderId, params.ord);
+      // owner: order_id validado por pertenencia del usuario; guarda exacta por signature y status='OK'
+      db.prepare("UPDATE trade_order_item SET result = ? WHERE order_id = ? AND ord = ? AND signature = ? AND status = 'OK'").run(
+        fill.resultValue,
+        params.orderId,
+        params.ord,
+        params.signature,
+      );
     }
   }
 
@@ -569,22 +783,71 @@ export class ExecutionReports {
     signature: string;
     devBuyZero?: boolean;
     expectedTipLamports?: bigint;
+    priorOnly?: boolean;
   }) {
     const chain = this.chain.get();
     const txs = await chain.reader.transactions([params.signature]).catch(() => [] as RawTx[]);
     const rawTx = txs.find((t) => t.signature === params.signature);
     const bag = this.loadBag(launchKey(params.userId, params.launchId));
     const existing = bag?.items[params.itemKey];
-    if (!rawTx) {
-      this.recordLaunchItem(params.userId, params.launchId, params.mint, params.itemKey, {
-        role: params.role,
-        walletId: params.walletId,
+
+    // Conciliación de un intento previo fallido (no toca la firma activa ni `launch_buy`)
+    if (params.priorOnly) {
+      if (!rawTx || !existing) return;
+      const prior = existing.priorAttempts?.find((p) => p.signature === params.signature);
+      if (!prior || prior.fill?.reconciliation === "reconciled") return;
+      const priorFill = this.buildFillFromTx(rawTx, {
+        mint: params.mint,
+        walletAddress: params.walletAddress,
         side: "buy",
-        signature: params.signature,
-        fill: emptyFill("pending"),
-      }, { preserveExistingQuote: true });
+        quote: prior.quote ?? null,
+        expectedTipLamports: 0n,
+      });
+      this.recordLaunchItem(
+        params.userId,
+        params.launchId,
+        params.mint,
+        params.itemKey,
+        {
+          role: params.role,
+          walletId: params.walletId,
+          side: "buy",
+          priorAttempts: [{ ...prior, fill: priorFill }],
+        },
+        { preserveExistingQuote: true },
+      );
       return;
     }
+
+    // Guarda por firma: comprobar que la fila actual sigue con ESTA firma
+    const db = this.db();
+    if (params.ord !== undefined) {
+      const row = db
+        .prepare("SELECT status, signature FROM launch_buy WHERE launch_id = ? AND ord = ?")
+        .get(params.launchId, params.ord) as { status: string; signature: string | null } | undefined;
+      if (row?.signature && row.signature !== params.signature) return;
+    }
+    if (existing?.signature && existing.signature !== params.signature) return;
+
+    if (!rawTx) {
+      if (existing?.fill?.reconciliation === "reconciled") return;
+      this.recordLaunchItem(
+        params.userId,
+        params.launchId,
+        params.mint,
+        params.itemKey,
+        {
+          role: params.role,
+          walletId: params.walletId,
+          side: "buy",
+          signature: params.signature,
+          fill: emptyFill("pending"),
+        },
+        { preserveExistingQuote: true },
+      );
+      return;
+    }
+
     const fill = this.buildFillFromTx(rawTx, {
       mint: params.mint,
       walletAddress: params.walletAddress,
@@ -593,32 +856,246 @@ export class ExecutionReports {
       expectedTipLamports: params.expectedTipLamports ?? (existing?.expectedTipLamports ? BigInt(existing.expectedTipLamports) : 0n),
       devBuyZero: params.devBuyZero,
     });
-    this.recordLaunchItem(params.userId, params.launchId, params.mint, params.itemKey, {
-      role: params.role,
-      walletId: params.walletId,
-      side: "buy",
-      signature: params.signature,
-      fill,
-    }, { preserveExistingQuote: true });
+    this.recordLaunchItem(
+      params.userId,
+      params.launchId,
+      params.mint,
+      params.itemKey,
+      {
+        role: params.role,
+        walletId: params.walletId,
+        side: "buy",
+        signature: params.signature,
+        fill,
+      },
+      { preserveExistingQuote: true },
+    );
 
     if (params.ord !== undefined && fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.grossOut !== null && fill.grossOut !== undefined) {
-      // owner: launch_id validado por pertenencia del usuario
-      this.db()
-        .prepare("UPDATE launch_buy SET tokens = ? WHERE launch_id = ? AND ord = ? AND status = 'OK'")
-        .run(fill.grossOut, params.launchId, params.ord);
+      // owner: launch_id validado por pertenencia del usuario; guarda exacta por signature y status='OK'
+      db.prepare("UPDATE launch_buy SET tokens = ? WHERE launch_id = ? AND ord = ? AND signature = ? AND status = 'OK'").run(
+        fill.grossOut,
+        params.launchId,
+        params.ord,
+        params.signature,
+      );
     }
   }
 
-  /** Concilia en lote las firmas pendientes de un conjunto de entradas (recuperación tras reinicio o recarga). */
-  private async fetchBatchTxs(signatures: string[]): Promise<Map<string, RawTx>> {
-    const unique = [...new Set(signatures.filter(Boolean))].slice(0, MAX_RECONCILE_BATCH);
-    if (!unique.length) return new Map();
-    const txs = await this.chain.get().reader.transactions(unique).catch(() => [] as RawTx[]);
-    return new Map(txs.map((t) => [t.signature, t]));
+  /**
+   * Concilia en lotes acotados de 20 firmas sin inanición:
+   * - En modo bajo demanda (`ignoreBackoff: true`), recorre todos los lotes de 20 hasta `maxSignatures` (200).
+   * - En segundo plano (`ignoreBackoff: false`), respeta backoff por firma para no quedar atascado en firmas irresolubles.
+   */
+  private async fetchBatchTxs(
+    signatures: string[],
+    opts: { ignoreBackoff?: boolean; maxSignatures?: number } = {},
+  ): Promise<Map<string, RawTx>> {
+    const now = this.clock();
+    const maxSigs = opts.maxSignatures ?? (opts.ignoreBackoff ? ON_DEMAND_MAX_SIGS : BG_MAX_SIGS);
+    const unique = [...new Set(signatures.filter(Boolean))];
+    const due = opts.ignoreBackoff
+      ? unique.slice(0, maxSigs)
+      : unique
+          .filter((sig) => {
+            const b = this.sigBackoff.get(sig);
+            return !b || b.nextAt <= now;
+          })
+          .slice(0, maxSigs);
+
+    const out = new Map<string, RawTx>();
+    const reader = this.chain.get().reader;
+    for (let i = 0; i < due.length; i += RPC_CHUNK_SIZE) {
+      const chunk = due.slice(i, i + RPC_CHUNK_SIZE);
+      const txs = await reader.transactions(chunk).catch(() => [] as RawTx[]);
+      const found = new Set<string>();
+      for (const tx of txs) {
+        out.set(tx.signature, tx);
+        found.add(tx.signature);
+        this.sigBackoff.delete(tx.signature);
+      }
+      if (!opts.ignoreBackoff) {
+        for (const sig of chunk) {
+          if (found.has(sig)) continue;
+          const prev = this.sigBackoff.get(sig) ?? { attempts: 0, nextAt: 0 };
+          const attempts = Math.min(10, prev.attempts + 1);
+          const delay = Math.min(600_000, 10_000 * 2 ** (attempts - 1));
+          this.sigBackoff.set(sig, { attempts, nextAt: now + delay });
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Recuperación interna independiente de permisos de admin (para TODOS los usuarios, incluidos normales):
+   * busca compras/ventas confirmadas sin `result`/`tokens` conciliados (p. ej. por retraso del RPC o reinicio)
+   * y rellena SQLite + `kv` por firma exacta, sin reenviar jamás ninguna orden.
+   */
+  reconcilePendingDb(maxItems = 50, opts: { ignoreBackoff?: boolean } = {}): Promise<number> {
+    if (this.bgRunning) return this.bgRunning;
+    this.bgRunning = this.doReconcilePendingDb(maxItems, opts).finally(() => {
+      this.bgRunning = null;
+    });
+    return this.bgRunning;
+  }
+
+  private async doReconcilePendingDb(maxItems: number, opts: { ignoreBackoff?: boolean }): Promise<number> {
+    const db = this.db();
+    // owner: recuperación interna de conciliación sobre filas confirmadas de todas las cuentas;
+    // cada fila se escribe exclusivamente en su propia cuenta (`user_id`) y con guarda de firma exacta.
+    const orderRows = db
+      .prepare(
+        `SELECT o.id AS orderId, o.user_id AS userId, o.mint, o.side, i.ord, i.wallet_id AS walletId, i.signature, w.address, t.tip_lamports AS txTip
+         FROM trade_order_item i
+         JOIN trade_order o ON o.id = i.order_id
+         LEFT JOIN wallet w ON w.id = i.wallet_id AND w.user_id = o.user_id
+         LEFT JOIN tx t ON t.idempotency_key = 'trade:' || i.order_id || ':' || i.wallet_id AND t.user_id = o.user_id
+         WHERE i.status = 'OK' AND i.signature IS NOT NULL AND i.result IS NULL
+         ORDER BY o.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(maxItems) as {
+      orderId: string;
+      userId: string;
+      mint: string;
+      side: Side;
+      ord: number;
+      walletId: string;
+      signature: string;
+      address: string | null;
+      txTip: number | null;
+    }[];
+
+    // owner: ídem para compras de lanzamientos confirmadas sin tokens conciliados
+    const launchRows = db
+      .prepare(
+        `SELECT l.id AS launchId, l.user_id AS userId, l.mint, b.ord, b.role, b.wallet_id AS walletId, b.signature, w.address, t.tip_lamports AS txTip
+         FROM launch_buy b
+         JOIN launch l ON l.id = b.launch_id
+         LEFT JOIN wallet w ON w.id = b.wallet_id AND w.user_id = l.user_id
+         LEFT JOIN tx t ON t.idempotency_key = 'launch:' || b.launch_id || ':buy:' || b.wallet_id AND t.user_id = l.user_id
+         WHERE b.status = 'OK' AND b.signature IS NOT NULL AND b.tokens IS NULL
+         ORDER BY l.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(maxItems) as {
+      launchId: string;
+      userId: string;
+      mint: string;
+      ord: number;
+      role: "bundle" | "snipe";
+      walletId: string;
+      signature: string;
+      address: string | null;
+      txTip: number | null;
+    }[];
+
+    const sigs = [
+      ...orderRows.filter((r) => r.address).map((r) => r.signature),
+      ...launchRows.filter((r) => r.address).map((r) => r.signature),
+    ];
+    if (!sigs.length) return 0;
+
+    const txMap = await this.fetchBatchTxs(sigs, { ignoreBackoff: opts.ignoreBackoff ?? false, maxSignatures: Math.max(BG_MAX_SIGS, maxItems) });
+    let resolved = 0;
+
+    for (const r of orderRows) {
+      if (!r.address) continue;
+      const rawTx = txMap.get(r.signature);
+      if (!rawTx) continue;
+      const existing = this.storedOrderItem(r.userId, r.orderId, r.ord);
+      if (existing?.signature && existing.signature !== r.signature) continue;
+      const fill = this.buildFillFromTx(rawTx, {
+        mint: r.mint,
+        walletAddress: r.address,
+        side: r.side,
+        quote: existing?.quote ?? null,
+        expectedTipLamports: existing?.expectedTipLamports ? BigInt(existing.expectedTipLamports) : r.txTip ? BigInt(r.txTip) : 0n,
+      });
+      this.recordOrderItem(
+        r.userId,
+        r.orderId,
+        r.mint,
+        r.ord,
+        { walletId: r.walletId, side: r.side, signature: r.signature, fill },
+        { preserveExistingQuote: true },
+      );
+      if (fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.resultValue !== null && fill.resultValue !== undefined) {
+        // owner: actualiza exclusivamente la fila confirmada con esa firma exacta
+        const changed = db
+          .prepare("UPDATE trade_order_item SET result = ? WHERE order_id = ? AND ord = ? AND signature = ? AND status = 'OK'")
+          .run(fill.resultValue, r.orderId, r.ord, r.signature).changes;
+        if (changed) resolved++;
+      }
+    }
+
+    for (const r of launchRows) {
+      if (!r.address) continue;
+      const rawTx = txMap.get(r.signature);
+      if (!rawTx) continue;
+      const itemKey = `${r.role}:${r.walletId}`;
+      const existing = this.storedLaunchItem(r.userId, r.launchId, itemKey);
+      if (existing?.signature && existing.signature !== r.signature) continue;
+      const fill = this.buildFillFromTx(rawTx, {
+        mint: r.mint,
+        walletAddress: r.address,
+        side: "buy",
+        quote: existing?.quote ?? null,
+        expectedTipLamports: existing?.expectedTipLamports ? BigInt(existing.expectedTipLamports) : r.txTip ? BigInt(r.txTip) : 0n,
+      });
+      this.recordLaunchItem(
+        r.userId,
+        r.launchId,
+        r.mint,
+        itemKey,
+        { role: r.role, walletId: r.walletId, side: "buy", signature: r.signature, fill },
+        { preserveExistingQuote: true },
+      );
+      if (fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.grossOut !== null && fill.grossOut !== undefined) {
+        // owner: actualiza exclusivamente la compra confirmada con esa firma exacta
+        const changed = db
+          .prepare("UPDATE launch_buy SET tokens = ? WHERE launch_id = ? AND ord = ? AND signature = ? AND status = 'OK'")
+          .run(fill.grossOut, r.launchId, r.ord, r.signature).changes;
+        if (changed) resolved++;
+      }
+    }
+
+    return resolved;
+  }
+
+  /** Reconcilia las firmas de intentos previos fallidos usando un `txMap` ya cargado. */
+  private reconcilePriorList(
+    priors: StoredPriorAttempt[] | undefined,
+    txMap: Map<string, RawTx>,
+    params: { mint: string; walletAddress: string | null; side: Side },
+  ): { list: StoredPriorAttempt[]; changed: boolean } {
+    if (!priors?.length) return { list: [], changed: false };
+    let changed = false;
+    const list = priors.map((p) => {
+      if (!p.signature || !params.walletAddress || p.fill?.reconciliation === "reconciled") return p;
+      const rawTx = txMap.get(p.signature);
+      if (!rawTx) return p;
+      const fill = this.buildFillFromTx(rawTx, {
+        mint: params.mint,
+        walletAddress: params.walletAddress,
+        side: params.side,
+        quote: p.quote ?? null,
+        expectedTipLamports: 0n,
+      });
+      changed = true;
+      return { ...p, fill };
+    });
+    return { list, changed };
   }
 
   /** Informe completo de una orden del usuario (404 si no es suya). */
-  async getOrderReport(userId: string, orderId: string, prefetchedTxs?: Map<string, RawTx>): Promise<OrderExecutionReport> {
+  async getOrderReport(
+    userId: string,
+    orderId: string,
+    prefetchedTxs?: Map<string, RawTx>,
+    attemptedSigs?: Set<string>,
+  ): Promise<OrderExecutionReport> {
     const db = this.db();
     const o = db
       .prepare("SELECT id, mint, side, status, config, created_at, updated_at FROM trade_order WHERE id = ? AND user_id = ?")
@@ -653,22 +1130,40 @@ export class ExecutionReports {
     const bag = this.loadBag(orderKey(userId, orderId));
     const historyIncomplete = !bag && rows.some((r) => r.status !== "PENDING");
 
-    // Identificar firmas aún por conciliar
+    // Identificar TODAS las firmas aún sin conciliar (activas y de intentos previos) que no estén en `prefetchedTxs`
     const needFetch: string[] = [];
     for (const r of rows) {
       const stored = bag?.items[String(r.ord)];
-      if (r.signature && r.address && stored?.fill?.reconciliation !== "reconciled") {
-        needFetch.push(r.signature);
+      const sigMatches = stored?.signature === r.signature;
+      if (r.signature && r.address && !(sigMatches && stored?.fill?.reconciliation === "reconciled")) {
+        if (!prefetchedTxs?.has(r.signature) && !attemptedSigs?.has(r.signature)) needFetch.push(r.signature);
+      }
+      for (const p of stored?.priorAttempts ?? []) {
+        if (p.signature && r.address && p.fill?.reconciliation !== "reconciled" && !prefetchedTxs?.has(p.signature) && !attemptedSigs?.has(p.signature)) {
+          needFetch.push(p.signature);
+        }
       }
     }
-    const txMap = prefetchedTxs ?? (await this.fetchBatchTxs(needFetch));
+    const txMap = new Map<string, RawTx>(prefetchedTxs ?? []);
+    if (needFetch.length) {
+      for (const s of needFetch) attemptedSigs?.add(s);
+      const fetched = await this.fetchBatchTxs(needFetch, { ignoreBackoff: true });
+      for (const [sig, tx] of fetched) txMap.set(sig, tx);
+    }
 
     const entries: ReportEntry[] = [];
     for (const r of rows) {
       const itemKey = String(r.ord);
       const stored = bag?.items[itemKey] ?? null;
+      const sigMatches = !r.signature || !stored?.signature || stored.signature === r.signature;
+      const priorRes = this.reconcilePriorList(stored?.priorAttempts, txMap, {
+        mint: o.mint,
+        walletAddress: r.address,
+        side: o.side,
+      });
+
       let fill: StoredFill;
-      if (stored?.fill?.reconciliation === "reconciled") {
+      if (sigMatches && stored?.fill?.reconciliation === "reconciled") {
         fill = stored.fill;
       } else if (r.signature && r.address) {
         const rawTx = txMap.get(r.signature);
@@ -677,24 +1172,56 @@ export class ExecutionReports {
             mint: o.mint,
             walletAddress: r.address,
             side: o.side,
-            quote: stored?.quote ?? null,
-            expectedTipLamports: stored?.expectedTipLamports ? BigInt(stored.expectedTipLamports) : r.txTip ? BigInt(r.txTip) : 0n,
+            quote: sigMatches ? stored?.quote ?? null : null,
+            expectedTipLamports:
+              sigMatches && stored?.expectedTipLamports ? BigInt(stored.expectedTipLamports) : r.txTip ? BigInt(r.txTip) : 0n,
           });
-          this.recordOrderItem(userId, orderId, o.mint, r.ord, {
-            walletId: r.walletId,
-            side: o.side,
-            signature: r.signature,
-            fill,
-          }, { preserveExistingQuote: true });
-          if (fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.resultValue !== null && fill.resultValue !== undefined && r.status === "OK" && r.result !== fill.resultValue) {
-            // owner: orden comprobada arriba por user_id
-            db.prepare("UPDATE trade_order_item SET result = ? WHERE order_id = ? AND ord = ? AND status = 'OK'").run(fill.resultValue, orderId, r.ord);
+          this.recordOrderItem(
+            userId,
+            orderId,
+            o.mint,
+            r.ord,
+            {
+              walletId: r.walletId,
+              side: o.side,
+              signature: r.signature,
+              fill,
+              ...(priorRes.changed ? { priorAttempts: priorRes.list } : {}),
+            },
+            { preserveExistingQuote: true },
+          );
+          if (
+            fill.reconciliation === "reconciled" &&
+            !fill.failedOnChain &&
+            fill.resultValue !== null &&
+            fill.resultValue !== undefined &&
+            r.status === "OK" &&
+            r.result !== fill.resultValue
+          ) {
+            // owner: orden comprobada arriba por user_id; guarda exacta por signature
+            db.prepare("UPDATE trade_order_item SET result = ? WHERE order_id = ? AND ord = ? AND signature = ? AND status = 'OK'").run(
+              fill.resultValue,
+              orderId,
+              r.ord,
+              r.signature,
+            );
           }
         } else {
-          fill = emptyFill("pending");
+          fill = sigMatches && stored?.fill ? stored.fill : emptyFill("pending");
         }
       } else {
         fill = emptyFill(r.status === "PENDING" ? "pending" : "unavailable");
+      }
+
+      if (priorRes.changed && (!r.signature || !txMap.has(r.signature))) {
+        this.recordOrderItem(
+          userId,
+          orderId,
+          o.mint,
+          r.ord,
+          { walletId: r.walletId, side: o.side, priorAttempts: priorRes.list },
+          { preserveExistingQuote: true },
+        );
       }
 
       const reason = r.reason ?? stored?.reason ?? null;
@@ -714,16 +1241,17 @@ export class ExecutionReports {
         side: o.side,
         status: r.status,
         signature: r.signature ?? stored?.signature ?? null,
-        retries: Math.max(r.retries, stored?.retries ?? 0),
+        retries: Math.max(r.retries, stored?.retries ?? 0, priorRes.list.length),
         presigned: stored?.presigned ?? false,
         early: stored?.early ?? false,
         code,
         programCode,
         errorCategory,
         reason,
-        quote: stored?.quote ?? null,
-        timings: stored?.timings ?? null,
+        quote: sigMatches ? stored?.quote ?? null : null,
+        timings: sigMatches ? stored?.timings ?? null : null,
         fill,
+        priorAttempts: priorRes.list,
       });
     }
 
@@ -744,7 +1272,12 @@ export class ExecutionReports {
   }
 
   /** Informe completo de un lanzamiento del usuario (dev, bundle, snipes y ventas programadas). */
-  async getLaunchReport(userId: string, launchId: string, prefetchedTxs?: Map<string, RawTx>): Promise<LaunchExecutionReport> {
+  async getLaunchReport(
+    userId: string,
+    launchId: string,
+    prefetchedTxs?: Map<string, RawTx>,
+    attemptedSigs?: Set<string>,
+  ): Promise<LaunchExecutionReport> {
     const db = this.db();
     const l = db
       .prepare("SELECT id, mint, status, config, create_sig, error, created_at, updated_at FROM launch WHERE id = ? AND user_id = ?")
@@ -819,26 +1352,70 @@ export class ExecutionReports {
     const historyIncomplete = !bag && l.status !== "PREPARED";
     const devBuyZero = BigInt(cfg.devBuyLamports || "0") === 0n;
 
-    // Recopilar firmas sin conciliar
+    // Recopilar TODAS las firmas sin conciliar: dev, buys, priorAttempts Y ventas programadas (`s.orderId`)
     const needFetch: string[] = [];
-    if (l.create_sig && devWallet?.address && bag?.items["dev"]?.fill?.reconciliation !== "reconciled") {
-      needFetch.push(l.create_sig);
+    const wantSig = (sig: string) => !prefetchedTxs?.has(sig) && !attemptedSigs?.has(sig);
+    if (l.create_sig && devWallet?.address && !(bag?.items["dev"]?.signature === l.create_sig && bag?.items["dev"]?.fill?.reconciliation === "reconciled")) {
+      if (wantSig(l.create_sig)) needFetch.push(l.create_sig);
+    }
+    for (const p of bag?.items["dev"]?.priorAttempts ?? []) {
+      if (p.signature && devWallet?.address && p.fill?.reconciliation !== "reconciled" && wantSig(p.signature)) {
+        needFetch.push(p.signature);
+      }
     }
     for (const b of buys) {
       const k = `${b.role}:${b.walletId}`;
-      if (b.signature && b.address && bag?.items[k]?.fill?.reconciliation !== "reconciled") {
-        needFetch.push(b.signature);
+      const st = bag?.items[k];
+      if (b.signature && b.address && !(st?.signature === b.signature && st?.fill?.reconciliation === "reconciled")) {
+        if (wantSig(b.signature)) needFetch.push(b.signature);
+      }
+      for (const p of st?.priorAttempts ?? []) {
+        if (p.signature && b.address && p.fill?.reconciliation !== "reconciled" && wantSig(p.signature)) {
+          needFetch.push(p.signature);
+        }
       }
     }
-    const txMap = prefetchedTxs ?? (await this.fetchBatchTxs(needFetch));
+    for (const s of sells) {
+      if (!s.orderId) continue;
+      const sellBag = this.loadBag(orderKey(userId, s.orderId));
+      const sellItems = db
+        .prepare("SELECT ord, signature FROM trade_order_item WHERE order_id = ? AND signature IS NOT NULL")
+        .all(s.orderId) as { ord: number; signature: string }[];
+      for (const it of sellItems) {
+        const st = sellBag?.items[String(it.ord)];
+        if (!(st?.signature === it.signature && st?.fill?.reconciliation === "reconciled") && wantSig(it.signature)) {
+          needFetch.push(it.signature);
+        }
+        for (const p of st?.priorAttempts ?? []) {
+          if (p.signature && p.fill?.reconciliation !== "reconciled" && wantSig(p.signature)) {
+            needFetch.push(p.signature);
+          }
+        }
+      }
+    }
+
+    const txMap = new Map<string, RawTx>(prefetchedTxs ?? []);
+    const attempted = attemptedSigs ?? new Set<string>();
+    if (needFetch.length) {
+      for (const s of needFetch) attempted.add(s);
+      const fetched = await this.fetchBatchTxs(needFetch, { ignoreBackoff: true });
+      for (const [sig, tx] of fetched) txMap.set(sig, tx);
+    }
 
     const entries: ReportEntry[] = [];
 
     // 1) Dev (creación + dev buy)
     const devStored = bag?.items["dev"] ?? null;
-    const devStatus = l.create_sig ? "OK" : l.status === "FAILED" ? "FAILED" : l.status === "PREPARED" ? "PENDING" : "PENDING";
+    const devSigMatches = !l.create_sig || !devStored?.signature || devStored.signature === l.create_sig;
+    const devStatus = l.create_sig ? "OK" : l.status === "FAILED" ? "FAILED" : "PENDING";
+    const devPriors = this.reconcilePriorList(devStored?.priorAttempts, txMap, {
+      mint: l.mint,
+      walletAddress: devWallet?.address ?? null,
+      side: "buy",
+    });
+
     let devFill: StoredFill;
-    if (devStored?.fill?.reconciliation === "reconciled") {
+    if (devSigMatches && devStored?.fill?.reconciliation === "reconciled") {
       devFill = devStored.fill;
     } else if (l.create_sig && devWallet?.address) {
       const rawTx = txMap.get(l.create_sig);
@@ -847,19 +1424,32 @@ export class ExecutionReports {
           mint: l.mint,
           walletAddress: devWallet.address,
           side: "buy",
-          quote: devStored?.quote ?? null,
-          expectedTipLamports: devStored?.expectedTipLamports ? BigInt(devStored.expectedTipLamports) : createTx?.tip_lamports ? BigInt(createTx.tip_lamports) : 0n,
+          quote: devSigMatches ? devStored?.quote ?? null : null,
+          expectedTipLamports:
+            devSigMatches && devStored?.expectedTipLamports
+              ? BigInt(devStored.expectedTipLamports)
+              : createTx?.tip_lamports
+                ? BigInt(createTx.tip_lamports)
+                : 0n,
           devBuyZero,
         });
-        this.recordLaunchItem(userId, launchId, l.mint, "dev", {
-          role: "dev",
-          walletId: cfg.devWalletId,
-          side: "buy",
-          signature: l.create_sig,
-          fill: devFill,
-        }, { preserveExistingQuote: true });
+        this.recordLaunchItem(
+          userId,
+          launchId,
+          l.mint,
+          "dev",
+          {
+            role: "dev",
+            walletId: cfg.devWalletId,
+            side: "buy",
+            signature: l.create_sig,
+            fill: devFill,
+            ...(devPriors.changed ? { priorAttempts: devPriors.list } : {}),
+          },
+          { preserveExistingQuote: true },
+        );
       } else {
-        devFill = emptyFill("pending");
+        devFill = devSigMatches && devStored?.fill ? devStored.fill : emptyFill("pending");
       }
     } else {
       devFill = emptyFill(devStatus === "PENDING" ? "pending" : "unavailable");
@@ -875,7 +1465,7 @@ export class ExecutionReports {
       side: "buy",
       status: devStatus,
       signature: l.create_sig ?? devStored?.signature ?? null,
-      retries: devStored?.retries ?? 0,
+      retries: Math.max(devStored?.retries ?? 0, devPriors.list.length),
       presigned: false,
       early: false,
       code: devStored?.code ?? (devStatus === "PENDING" ? "PENDING" : null),
@@ -885,17 +1475,25 @@ export class ExecutionReports {
           ? null
           : devStored?.errorCategory ?? (devReason ? classifyErrorCategory(devStored?.code, devStored?.programCode, devReason) : null),
       reason: devReason,
-      quote: devStored?.quote ?? null,
-      timings: devStored?.timings ?? null,
+      quote: devSigMatches ? devStored?.quote ?? null : null,
+      timings: devSigMatches ? devStored?.timings ?? null : null,
       fill: devFill,
+      priorAttempts: devPriors.list,
     });
 
     // 2) Bundle y Snipe buys
     for (const b of buys) {
       const itemKey = `${b.role}:${b.walletId}`;
       const stored = bag?.items[itemKey] ?? null;
+      const sigMatches = !b.signature || !stored?.signature || stored.signature === b.signature;
+      const priorRes = this.reconcilePriorList(stored?.priorAttempts, txMap, {
+        mint: l.mint,
+        walletAddress: b.address,
+        side: "buy",
+      });
+
       let fill: StoredFill;
-      if (stored?.fill?.reconciliation === "reconciled") {
+      if (sigMatches && stored?.fill?.reconciliation === "reconciled") {
         fill = stored.fill;
       } else if (b.signature && b.address) {
         const rawTx = txMap.get(b.signature);
@@ -904,35 +1502,68 @@ export class ExecutionReports {
             mint: l.mint,
             walletAddress: b.address,
             side: "buy",
-            quote: stored?.quote ?? null,
-            expectedTipLamports: stored?.expectedTipLamports ? BigInt(stored.expectedTipLamports) : b.txTip ? BigInt(b.txTip) : 0n,
+            quote: sigMatches ? stored?.quote ?? null : null,
+            expectedTipLamports:
+              sigMatches && stored?.expectedTipLamports ? BigInt(stored.expectedTipLamports) : b.txTip ? BigInt(b.txTip) : 0n,
           });
-          this.recordLaunchItem(userId, launchId, l.mint, itemKey, {
-            role: b.role,
-            walletId: b.walletId,
-            side: "buy",
-            signature: b.signature,
-            fill,
-          }, { preserveExistingQuote: true });
-          if (fill.reconciliation === "reconciled" && !fill.failedOnChain && fill.grossOut !== null && fill.grossOut !== undefined && b.status === "OK" && b.tokens !== fill.grossOut) {
-            // owner: lanzamiento comprobado arriba por user_id
-            db.prepare("UPDATE launch_buy SET tokens = ? WHERE launch_id = ? AND ord = ? AND status = 'OK'").run(fill.grossOut, launchId, b.ord);
+          this.recordLaunchItem(
+            userId,
+            launchId,
+            l.mint,
+            itemKey,
+            {
+              role: b.role,
+              walletId: b.walletId,
+              side: "buy",
+              signature: b.signature,
+              fill,
+              ...(priorRes.changed ? { priorAttempts: priorRes.list } : {}),
+            },
+            { preserveExistingQuote: true },
+          );
+          if (
+            fill.reconciliation === "reconciled" &&
+            !fill.failedOnChain &&
+            fill.grossOut !== null &&
+            fill.grossOut !== undefined &&
+            b.status === "OK" &&
+            b.tokens !== fill.grossOut
+          ) {
+            // owner: lanzamiento comprobado arriba por user_id; guarda exacta por signature
+            db.prepare("UPDATE launch_buy SET tokens = ? WHERE launch_id = ? AND ord = ? AND signature = ? AND status = 'OK'").run(
+              fill.grossOut,
+              launchId,
+              b.ord,
+              b.signature,
+            );
           }
         } else {
-          fill = emptyFill("pending");
+          fill = sigMatches && stored?.fill ? stored.fill : emptyFill("pending");
         }
       } else {
         fill = emptyFill(b.status === "PENDING" ? "pending" : "unavailable");
       }
 
+      if (priorRes.changed && (!b.signature || !txMap.has(b.signature))) {
+        this.recordLaunchItem(
+          userId,
+          launchId,
+          l.mint,
+          itemKey,
+          { role: b.role, walletId: b.walletId, side: "buy", priorAttempts: priorRes.list },
+          { preserveExistingQuote: true },
+        );
+      }
+
+      // Solo usar tiempos de respaldo de la tabla `tx` si no hay timings medidos y nunca inventar confirmMs si no está confirmada
       const fallbackTimings: StoredTimings | null =
         landedAt && b.sentAt !== null
           ? {
               sentAfterCreateMs: Math.max(0, b.sentAt - landedAt),
-              confirmMs: b.txUpdatedAt !== null && b.sentAt !== null ? Math.max(0, b.txUpdatedAt - b.sentAt) : null,
+              ...(b.status === "OK" && b.txUpdatedAt !== null ? { confirmMs: Math.max(0, b.txUpdatedAt - b.sentAt) } : {}),
             }
           : null;
-      const timings = stored?.timings ? { ...(fallbackTimings ?? {}), ...stored.timings } : fallbackTimings;
+      const timings = sigMatches && stored?.timings ? { ...(fallbackTimings ?? {}), ...stored.timings } : fallbackTimings;
       const reason = b.reason ?? stored?.reason ?? null;
       const code = stored?.code ?? (b.status === "PENDING" ? "PENDING" : null);
       const programCode = stored?.programCode ?? null;
@@ -945,7 +1576,7 @@ export class ExecutionReports {
         side: "buy",
         status: b.status,
         signature: b.signature ?? stored?.signature ?? null,
-        retries: stored?.retries ?? 0,
+        retries: Math.max(stored?.retries ?? 0, priorRes.list.length),
         presigned: stored?.presigned ?? false,
         early: stored?.early ?? false,
         code,
@@ -955,9 +1586,10 @@ export class ExecutionReports {
             ? null
             : stored?.errorCategory ?? (code || programCode || reason ? classifyErrorCategory(code, programCode, reason) : null),
         reason,
-        quote: stored?.quote ?? null,
+        quote: sigMatches ? stored?.quote ?? null : null,
         timings,
         fill,
+        priorAttempts: priorRes.list,
       });
     }
 
@@ -965,7 +1597,7 @@ export class ExecutionReports {
     for (const s of sells) {
       if (s.orderId) {
         try {
-          const sellReport = await this.getOrderReport(userId, s.orderId, txMap);
+          const sellReport = await this.getOrderReport(userId, s.orderId, txMap, attempted);
           const first = sellReport.entries[0];
           if (first) {
             entries.push({ ...first, key: `sell:${s.walletId}`, role: "sell" });
@@ -992,6 +1624,7 @@ export class ExecutionReports {
         quote: null,
         timings: null,
         fill: emptyFill(s.status === "PENDING" ? "pending" : "unavailable"),
+        priorAttempts: [],
       });
     }
 
@@ -1026,34 +1659,56 @@ export class ExecutionReports {
         .all(userId, mint) as { id: string }[]
     ).map((r) => r.id);
 
-    // Pre-cargar todas las firmas sin conciliar en un solo lote de RPC
+    // Pre-cargar todas las firmas sin conciliar (lanzamientos, compras, ventas programadas, intentos previos y órdenes) en lotes de 20
     const missingSigs: string[] = [];
+    const seenOrderIds = new Set<string>(orderIds);
+
     for (const lid of launchIds) {
       const bag = this.loadBag(launchKey(userId, lid));
       const l = db.prepare("SELECT create_sig FROM launch WHERE id = ? AND user_id = ?").get(lid, userId) as { create_sig: string | null } | undefined;
-      if (l?.create_sig && bag?.items["dev"]?.fill?.reconciliation !== "reconciled") missingSigs.push(l.create_sig);
+      if (l?.create_sig && !(bag?.items["dev"]?.signature === l.create_sig && bag?.items["dev"]?.fill?.reconciliation === "reconciled")) {
+        missingSigs.push(l.create_sig);
+      }
+      for (const p of bag?.items["dev"]?.priorAttempts ?? []) {
+        if (p.signature && p.fill?.reconciliation !== "reconciled") missingSigs.push(p.signature);
+      }
       const bs = db.prepare("SELECT role, wallet_id, signature FROM launch_buy WHERE launch_id = ? AND signature IS NOT NULL").all(lid) as { role: string; wallet_id: string; signature: string }[];
       for (const b of bs) {
-        if (bag?.items[`${b.role}:${b.wallet_id}`]?.fill?.reconciliation !== "reconciled") missingSigs.push(b.signature);
+        const st = bag?.items[`${b.role}:${b.wallet_id}`];
+        if (!(st?.signature === b.signature && st?.fill?.reconciliation === "reconciled")) missingSigs.push(b.signature);
+        for (const p of st?.priorAttempts ?? []) {
+          if (p.signature && p.fill?.reconciliation !== "reconciled") missingSigs.push(p.signature);
+        }
       }
+      // Incluir siempre órdenes de ventas programadas del lanzamiento aunque estén fuera de las 20 últimas órdenes
+      const sellOrders = db
+        .prepare("SELECT order_id FROM launch_sell WHERE launch_id = ? AND order_id IS NOT NULL")
+        .all(lid) as { order_id: string }[];
+      for (const so of sellOrders) seenOrderIds.add(so.order_id);
     }
-    for (const oid of orderIds) {
+
+    for (const oid of seenOrderIds) {
       const bag = this.loadBag(orderKey(userId, oid));
       const its = db.prepare("SELECT ord, signature FROM trade_order_item WHERE order_id = ? AND signature IS NOT NULL").all(oid) as { ord: number; signature: string }[];
       for (const it of its) {
-        if (bag?.items[String(it.ord)]?.fill?.reconciliation !== "reconciled") missingSigs.push(it.signature);
+        const st = bag?.items[String(it.ord)];
+        if (!(st?.signature === it.signature && st?.fill?.reconciliation === "reconciled")) missingSigs.push(it.signature);
+        for (const p of st?.priorAttempts ?? []) {
+          if (p.signature && p.fill?.reconciliation !== "reconciled") missingSigs.push(p.signature);
+        }
       }
     }
 
-    const txMap = await this.fetchBatchTxs(missingSigs);
+    const attempted = new Set<string>(missingSigs);
+    const txMap = await this.fetchBatchTxs(missingSigs, { ignoreBackoff: true });
     const launches: LaunchExecutionReport[] = [];
-    for (const lid of launchIds) launches.push(await this.getLaunchReport(userId, lid, txMap));
+    for (const lid of launchIds) launches.push(await this.getLaunchReport(userId, lid, txMap, attempted));
     const orders: OrderExecutionReport[] = [];
-    for (const oid of orderIds) orders.push(await this.getOrderReport(userId, oid, txMap));
+    for (const oid of orderIds) orders.push(await this.getOrderReport(userId, oid, txMap, attempted));
 
     return {
       mint,
-      generatedAt: Date.now(),
+      generatedAt: this.clock(),
       launches,
       orders,
     };

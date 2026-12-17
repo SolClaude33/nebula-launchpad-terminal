@@ -92,7 +92,7 @@ export function classify(logs: string[] | null | undefined, err: unknown): { cod
   return { code: "SIMULATION_FAILED", message: (logs ?? []).filter((l) => /Error|failed/i.test(l)).slice(-2).join(" · ") || "La simulación falló." };
 }
 
-type Row = { idempotency_key: string; user_id: string; status: string; signature: string | null; last_valid_block_height: number | null; error_code: string | null; error: string | null; fee_lamports: number | null; tip_lamports: number | null };
+type Row = { idempotency_key: string; user_id: string; kind: string; status: string; signature: string | null; last_valid_block_height: number | null; error_code: string | null; error: string | null; fee_lamports: number | null; tip_lamports: number | null; chain_fee: number | null; own_delta: number | null; block_time: number | null; indexed_at: number | null; payer: string | null; mint: string | null; created_at: number; updated_at: number };
 
 export class SolanaSender implements TxSender {
   constructor(
@@ -304,6 +304,40 @@ export class SolanaSender implements TxSender {
     return out;
   }
 
+  /**
+   * Conserva en `tx` un intento previo fallido con firma distinta antes de reemplazar la fila activa de `idempotencyKey`,
+   * para no perder su fee real en cadena ni atribuirla al reintento (ni duplicar firmas).
+   */
+  private archivePreviousFailedAttempt(idempotencyKey: string, owner: string, nextSignature: string) {
+    const prev = this.ownRow(idempotencyKey, owner);
+    if (!prev || prev.status !== "FAILED" || !prev.signature || prev.signature === nextSignature) return;
+    const archiveKey = `${idempotencyKey}:attempt:${prev.signature.slice(0, 16)}`;
+    // owner: copia perteneciente al mismo owner antes de reutilizar idempotency_key en reintento
+    this.db()
+      .prepare(
+        `INSERT OR IGNORE INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, fee_lamports, tip_lamports, chain_fee, own_delta, block_time, indexed_at, payer, mint, error_code, error, created_at, updated_at, user_id)
+         VALUES(?, ?, ?, ?, 'FAILED', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        archiveKey,
+        prev.kind,
+        prev.signature,
+        prev.last_valid_block_height,
+        prev.fee_lamports,
+        prev.chain_fee,
+        prev.own_delta,
+        prev.block_time,
+        prev.indexed_at,
+        prev.payer,
+        prev.mint,
+        prev.error_code,
+        prev.error,
+        prev.created_at,
+        prev.updated_at,
+        owner,
+      );
+  }
+
   async send(tx: PreparedTx, { idempotencyKey, owner, gen, guard, simulateOnly, watch, tipLamports, presigned, onLanded }: { idempotencyKey: string; owner: string; gen: number; guard?: () => boolean; simulateOnly?: boolean; watch?: string; tipLamports?: bigint; presigned?: Presigned; onLanded?: (at: number) => void }): Promise<SendResult> {
     // Multiusuario: la generación es la de cuando se autorizó el trabajo (la pasa quien lo autorizó). Si la cuenta se
     // desactiva mientras esperamos (cupo, blockhash, simulación, reintentos), no sale nada aunque la reactiven.
@@ -311,11 +345,11 @@ export class SolanaSender implements TxSender {
     const prev = this.ownRow(idempotencyKey, owner);
     if (prev?.status === "CONFIRMED") return { status: "confirmed", signature: prev.signature!, reused: true, feeLamports: prev.fee_lamports != null ? BigInt(prev.fee_lamports) : undefined, tipLamports: BigInt(prev.tip_lamports ?? 0) };
     if (prev?.status === "FAILED" && prev.signature && (await this.statusOf(prev.signature).catch(() => "unknown" as const)) === "confirmed") {
-      return this.markConfirmed(idempotencyKey, prev.signature);
+      return { ...this.markConfirmed(idempotencyKey, prev.signature), reused: true } as SendResult;
     }
     if (prev?.status === "SENT" && prev.signature) {
       const landed = await this.statusOf(prev.signature);
-      if (landed === "confirmed") return this.markConfirmed(idempotencyKey, prev.signature);
+      if (landed === "confirmed") return { ...this.markConfirmed(idempotencyKey, prev.signature), reused: true } as SendResult;
       if (landed === "failed") return this.markFailed(idempotencyKey, "SIMULATION_FAILED", "La transacción anterior falló en la cadena.", prev.signature);
       const height = await this.pool.run((c) => c.getBlockHeight("confirmed"));
       if (prev.last_valid_block_height && height <= prev.last_valid_block_height) return { status: "pending", message: "Confirmación pendiente del envío anterior.", signature: prev.signature };
@@ -326,6 +360,7 @@ export class SolanaSender implements TxSender {
       let built: Awaited<ReturnType<SolanaSender["build"]>>;
       // Preparada de antemano: sale tal cual, sin construir ni simular (lo que más tarda). Solo en el primer intento.
       const pre = attempt === 0 && presigned && !simulateOnly ? (presigned.raw as Awaited<ReturnType<SolanaSender["build"]>>) : null;
+      const tPrepStart = Date.now();
       try {
         built = pre ?? (await this.build(tx, idempotencyKey, owner, tipLamports !== undefined ? { tipLamports } : undefined));
       } catch (e) {
@@ -333,7 +368,7 @@ export class SolanaSender implements TxSender {
         if (e instanceof VaultError) throw e;
         const c = classify(null, e);
         if (c.code === "RPC_DOWN") return { status: "pending", message: "El RPC no responde; no se ha enviado nada todavía." };
-        return { status: "failed", code: c.code, message: c.code === "SIMULATION_FAILED" ? String((e as Error).message) : c.message };
+        return { status: "failed", code: c.code, message: c.code === "SIMULATION_FAILED" ? String((e as Error).message) : c.message, timings: pre ? undefined : { prepareMs: Math.max(0, Date.now() - tPrepStart) } };
       }
       // REQ-LAUNCH-017 / TEST-ENV-003: simular siempre antes de enviar (salvo la preparada de antemano: su curva aún
       // no existía al armarla y simularla ahora costaría la ida y vuelta que se quiere ahorrar)
@@ -342,11 +377,12 @@ export class SolanaSender implements TxSender {
         : await this.pool
             .run((c) => c.simulateTransaction(built.vtx, { sigVerify: true, commitment: "confirmed", ...(watch ? { accounts: { encoding: "base64" as const, addresses: [watch] } } : {}) }))
             .catch((e) => ({ value: { err: e, logs: [] as string[], unitsConsumed: undefined, accounts: undefined } }));
+      const senderPrepMs = pre ? undefined : Math.max(0, Date.now() - tPrepStart);
       if (sim.value.err) {
         const c = classify(sim.value.logs, sim.value.err);
         if (c.code === "BLOCKHASH_EXPIRED" && attempt === 0) continue;
-        if (c.code === "RPC_DOWN") return { status: "pending", message: "El RPC no responde; no se ha enviado nada todavía." };
-        return { status: "failed", code: c.code, message: c.message };
+        if (c.code === "RPC_DOWN") return { status: "pending", message: "El RPC no responde; no se ha enviado nada todavía.", timings: senderPrepMs !== undefined ? { prepareMs: senderPrepMs } : undefined };
+        return { status: "failed", code: c.code, message: c.message, timings: senderPrepMs !== undefined ? { prepareMs: senderPrepMs } : undefined };
       }
       if (simulateOnly) {
         const acc = sim.value.accounts?.[0];
@@ -356,12 +392,13 @@ export class SolanaSender implements TxSender {
       // Multiusuario: una cuenta desactivada no emite nada (tampoco lo preparado de antemano), ni quien perdió el permiso
       assertActive(this.db(), owner, gen);
       if (guard && !guard()) throw new VaultError("ACCOUNT_DISABLED", "La cuenta ya no tiene permiso para esto: no se envía nada.");
-      // Registrar antes de emitir: si el proceso muere aquí, la conciliación sabrá qué firma buscar
+      // Registrar antes de emitir: archivar intento previo fallido si tenía otra firma y limpiar metadatos indexados
       const now = Date.now();
+      this.archivePreviousFailedAttempt(idempotencyKey, owner, built.signature);
       const reg = this.db()
         .prepare(
           `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
+           ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, fee_lamports = NULL, chain_fee = NULL, own_delta = NULL, block_time = NULL, indexed_at = NULL, error_code = NULL, error = NULL, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
         )
         .run(idempotencyKey, tx.kind, built.signature, built.lastValidBlockHeight, tx.payer, tx.mint ?? null, Number(built.tipLamports), now, now, owner);
       // la clave la tomó otra cuenta mientras esperábamos: no se emite nada ni se toca su fila
@@ -382,8 +419,12 @@ export class SolanaSender implements TxSender {
       const seen = tx.kind === "create" ? this.watchSignature(built.signature, ["processed"], onLanded) : null;
       // ¿llegó a salir algún intento por el RPC? (antes de cada uno se mira `alive`)
       let tried = false;
+      const tSendStart = Date.now();
+      let sendMs: number | undefined;
       try {
         await this.broadcast(built.vtx, alive, () => (tried = true));
+        const tSent = Date.now();
+        sendMs = Math.max(0, tSent - tSendStart);
         const stopRebroadcast = this.rebroadcast(built.vtx, jito, () => (live.done = true), alive);
         let conf: Awaited<ReturnType<import("@solana/web3.js").Connection["confirmTransaction"]>>;
         try {
@@ -392,38 +433,37 @@ export class SolanaSender implements TxSender {
           stopRebroadcast();
           seen?.stop();
         }
+        const confirmMs = Math.max(0, Date.now() - tSent);
         if (conf.value.err) {
           const c = classify(null, conf.value.err);
-          return this.markFailed(idempotencyKey, c.code, c.message, built.signature);
+          const fail = this.markFailed(idempotencyKey, c.code, c.message, built.signature);
+          return { ...fail, timings: { ...(senderPrepMs !== undefined ? { prepareMs: senderPrepMs } : {}), sendMs } } as SendResult;
         }
         const done = this.markConfirmed(idempotencyKey, built.signature, txFee(tx.signers.length, tx.cuLimit ?? this.opts.computeUnitLimit, built.price), sim.value.unitsConsumed ?? undefined, built.tipLamports);
         const landedAt = seen?.landedAt();
-        return done.status === "confirmed" && landedAt ? { ...done, landedAt } : done;
+        const timings = { ...(senderPrepMs !== undefined ? { prepareMs: senderPrepMs } : {}), sendMs, confirmMs };
+        return done.status === "confirmed" ? { ...done, ...(landedAt ? { landedAt } : {}), timings } : done;
       } catch (e) {
         seen?.stop();
-        // La cuenta se desactivó antes del primer intento y sin Jito: no salió nada. La fila no queda como enviada
-        // (EXPIRED: no se cobró nada y volver a firmar no duplica) y quien llama ve el motivo real y pausa.
         if (e instanceof VaultError && e.code === "ACCOUNT_DISABLED" && !tried && !jito) {
           this.db().prepare("UPDATE tx SET status = 'EXPIRED', error_code = 'ACCOUNT_DISABLED', error = ?, updated_at = ? WHERE idempotency_key = ? AND status = 'SENT'").run("No se emitió: la cuenta se desactivó antes del envío.", Date.now(), idempotencyKey); // owner: por clave
           throw e;
         }
-        // Ya se emitió (o pudo emitirse): un timeout o un corte del WebSocket no dicen si aterrizó.
-        // Se pregunta a la cadena antes de decidir, para que un reintento nunca duplique el efecto.
         const c = classify(null, e);
         const landed = await this.statusOf(built.signature).catch(() => "unknown" as const);
-        if (landed === "confirmed") return this.markConfirmed(idempotencyKey, built.signature);
-        if (landed === "failed") return this.markFailed(idempotencyKey, "SIMULATION_FAILED", "La transacción falló en la cadena.", built.signature);
+        const partialTimings = { ...(senderPrepMs !== undefined ? { prepareMs: senderPrepMs } : {}), ...(sendMs !== undefined ? { sendMs } : {}) };
+        if (landed === "confirmed") {
+          const confirmMs = sendMs !== undefined ? Math.max(0, Date.now() - (tSendStart + sendMs)) : undefined;
+          return { ...this.markConfirmed(idempotencyKey, built.signature), timings: { ...partialTimings, ...(confirmMs !== undefined ? { confirmMs } : {}) } } as SendResult;
+        }
+        if (landed === "failed") return { ...this.markFailed(idempotencyKey, "SIMULATION_FAILED", "La transacción falló en la cadena.", built.signature), timings: partialTimings } as SendResult;
         if (c.code === "BLOCKHASH_EXPIRED") {
-          // Caducó sin aterrizar: ya no puede entrar, así que volver a firmar con un blockhash nuevo no duplica nada
           this.db().prepare("UPDATE tx SET status = 'EXPIRED', updated_at = ? WHERE idempotency_key = ?").run(Date.now(), idempotencyKey); // owner: por clave
           if (attempt === 0) continue;
-          return { status: "failed", code: "BLOCKHASH_EXPIRED", message: "La red no incluyó la transacción y su blockhash caducó dos veces. No se cobró nada.", signature: built.signature };
+          return { status: "failed", code: "BLOCKHASH_EXPIRED", message: "La red no incluyó la transacción y su blockhash caducó dos veces. No se cobró nada.", signature: built.signature, timings: partialTimings };
         }
-        // Estado desconocido: queda en SENT y se informa como pendiente (la conciliación lo resolverá). El motivo
-        // real (timeout, corte, cuenta desactivada…) va en el mensaje, que acaba en el log de la orden o del lanzamiento.
-        // (sin texto crudo del error: podría llevar la URL del RPC con su clave)
         const why = c.code === "SIMULATION_FAILED" ? (e instanceof Error ? e.name : "error desconocido") : `${c.code}: ${c.message.replace(/\.$/, "")}`;
-        return { status: "pending", message: `Confirmación pendiente: no se sabe aún si la transacción aterrizó (${why}).`, signature: built.signature };
+        return { status: "pending", message: `Confirmación pendiente: no se sabe aún si la transacción aterrizó (${why}).`, signature: built.signature, timings: partialTimings };
       }
     }
     return { status: "failed", code: "BLOCKHASH_EXPIRED", message: "El blockhash caducó dos veces seguidas." };
@@ -546,6 +586,7 @@ export class SolanaSender implements TxSender {
     const client = this.jito(owner);
     if (!client) return { status: "failed", code: "SIMULATION_FAILED", message: "No hay cliente del Block Engine. No se ha enviado el bundle." };
     // La propina del bundle de lanzamiento (Ajustes) va solo en su última tx; compras y ventas sueltas usan la general
+    const tBundlePrep = Date.now();
     const tip = bundleTipFor(this.jitoConfig(owner));
     // la priority fee, con la propina y antes de esperar el blockhash: las dos salen de los mismos Ajustes
     const price = this.opts.priorityMicroLamports(owner);
@@ -564,35 +605,35 @@ export class SolanaSender implements TxSender {
       }
     } catch (e) {
       if (e instanceof VaultError) throw e;
-      return { status: "failed", code: "SIMULATION_FAILED", message: String((e as Error).message ?? e) };
+      return { status: "failed", code: "SIMULATION_FAILED", message: String((e as Error).message ?? e), timings: { prepareMs: Math.max(0, Date.now() - tBundlePrep) } };
     }
-    // El bundle entero y en orden con `simulateBundle` (Helius lo ofrece y Shyft lo anuncia, por comprobar en mainnet; es lo que comprueba Jito). Si falla, no se
-    // envía nada y se dice qué transacción y por qué. Si el RPC no lo ofrece, solo se simula la creación: las compras
-    // aún no tienen curva y una simulación suelta daría un fallo falso.
+    // El bundle entero y en orden con `simulateBundle`
     const whole = this.opts.simulateBundle === false ? ({ kind: "unsupported", reason: "desactivado" } as const) : await this.simulateBundle(built.map((b) => b.vtx));
+    const bundlePrepMs = Math.max(0, Date.now() - tBundlePrep);
     if (whole.kind === "failed") {
       const i = whole.signature ? built.findIndex((b) => b.signature === whole.signature) : -1;
       const which = i === 0 ? "la creación" : i > 0 ? `la compra ${i} del bundle` : "una transacción del bundle";
       const c = classify(whole.logs, whole.error);
       const detail = c.code === "SIMULATION_FAILED" ? `${JSON.stringify(whole.error)}${whole.logs.length ? ` · ${whole.logs.filter((l) => /error|failed|insufficient/i.test(l)).slice(-2).join(" · ")}` : ""}` : c.message;
-      return { status: "failed", code: c.code, message: `La simulación del bundle completo falló en ${which}: ${detail.replace(/\.$/, "")}. No se ha enviado nada.` };
+      return { status: "failed", code: c.code, message: `La simulación del bundle completo falló en ${which}: ${detail.replace(/\.$/, "")}. No se ha enviado nada.`, timings: { prepareMs: bundlePrepMs } };
     }
     if (whole.kind === "unsupported") {
       const sim = await this.pool.run((c) => c.simulateTransaction(built[0].vtx, { sigVerify: true, commitment: "confirmed" })).catch((e) => ({ value: { err: e, logs: [] as string[] } }));
       if (sim.value.err) {
         const c = classify(sim.value.logs, sim.value.err);
-        return { status: "failed", code: c.code, message: c.message };
+        return { status: "failed", code: c.code, message: c.message, timings: { prepareMs: Math.max(0, Date.now() - tBundlePrep) } };
       }
     }
     const now = Date.now();
     assertActive(this.db(), owner, gen);
     const insert = this.db().prepare(
       `INSERT INTO tx(idempotency_key, kind, signature, last_valid_block_height, status, payer, mint, tip_lamports, created_at, updated_at, user_id) VALUES(?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
+       ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, last_valid_block_height = excluded.last_valid_block_height, status = 'SENT', tip_lamports = excluded.tip_lamports, fee_lamports = NULL, chain_fee = NULL, own_delta = NULL, block_time = NULL, indexed_at = NULL, error_code = NULL, error = NULL, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
     );
-    // todas o ninguna: si alguna clave la tomó otra cuenta mientras esperábamos, no se registra ni se emite nada
+    // todas o ninguna: archivar fallidas previas con otra firma y registrar las nuevas
     this.db().transaction(() => {
       built.forEach((b, i) => {
+        this.archivePreviousFailedAttempt(b.key, owner, b.signature);
         if (!insert.run(b.key, items[i].tx.kind, b.signature, block.lastValidBlockHeight, items[i].tx.payer, items[i].tx.mint ?? null, Number(b.tip), now, now, owner).changes) throw notFound();
       });
     })();
@@ -600,15 +641,20 @@ export class SolanaSender implements TxSender {
     const signatures = built.map((b) => b.signature);
     const stored = { bundleId: null as string | null, signatures, keys: built.map((b) => b.key), lastValidBlockHeight: block.lastValidBlockHeight, tipLamports: tip.toString(), raws: raws.map((r) => Buffer.from(r).toString("base64")), sim: whole.kind === "ok" ? "La simulación del bundle completo (simulateBundle) fue correcta." : `simulateBundle no disponible en el RPC (${whole.kind === "unsupported" ? whole.reason : "?"}); solo se simuló la creación.` };
     this.writeBundle(bundleKey, stored);
+    const tSendStart = Date.now();
     const sent = await client.sendBundle(raws, () => isActive(this.db(), owner, gen));
+    const tSent = Date.now();
+    const bundleSendMs = Math.max(0, tSent - tSendStart);
     if (!sent.ok) {
       // Un corte de red no dice si el Block Engine lo recibió: no se reenvía mientras el blockhash viva.
-      if (sent.transport) return { status: "pending", signatures, bundleId: null, message: `No se sabe si el Block Engine recibió el bundle (${sent.error}). No se reenvía para no duplicarlo.` };
+      if (sent.transport) return { status: "pending", signatures, bundleId: null, message: `No se sabe si el Block Engine recibió el bundle (${sent.error}). No se reenvía para no duplicarlo.`, timings: { prepareMs: bundlePrepMs, sendMs: bundleSendMs } };
       built.forEach((b) => this.markFailed(b.key, "SIMULATION_FAILED", sent.error, b.signature));
-      return { status: "failed", code: "SIMULATION_FAILED", message: sent.error, signatures };
+      return { status: "failed", code: "SIMULATION_FAILED", message: sent.error, signatures, timings: { prepareMs: bundlePrepMs, sendMs: bundleSendMs } };
     }
     this.writeBundle(bundleKey, { ...stored, bundleId: sent.bundleId });
-    return this.settleBundle({ ...stored, bundleId: sent.bundleId }, false, onLanded, owner);
+    const settled = await this.settleBundle({ ...stored, bundleId: sent.bundleId }, false, onLanded, owner);
+    const bundleConfirmMs = settled.status === "confirmed" ? Math.max(0, Date.now() - tSent) : undefined;
+    return { ...settled, timings: { prepareMs: bundlePrepMs, sendMs: bundleSendMs, ...(bundleConfirmMs !== undefined ? { confirmMs: bundleConfirmMs } : {}) } };
   }
 
   /**

@@ -640,18 +640,34 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         ledger.discardEvents(); // una simulación no emite nada
         return r.ok ? { status: "simulated", tipLamports: tip, ...(post !== undefined ? { postLamports: post } : {}) } : { status: "failed", code: r.code, message: r.message };
       }
+      const tSend0 = Date.now();
       const pre = new Map(ledger.sol);
       const preTokens = ledger.snapshotTokens();
       const r = applyWithTip();
-      const res: SendResult = r.ok ? { status: "confirmed", signature: `mock${++ledger.seq}`, feeLamports: r.fee, tipLamports: tip } : { status: "failed", code: r.code, message: r.message };
+      const sendMs = Math.max(0, Date.now() - tSend0);
+      const res: SendResult = r.ok
+        ? { status: "confirmed", signature: `mock${++ledger.seq}`, feeLamports: r.fee, tipLamports: tip, timings: { sendMs, confirmMs: 0 } }
+        : { status: "failed", code: r.code, message: r.message, timings: { sendMs } };
       if (res.status === "confirmed") {
         ledger.record(res.signature, tx.payer, { fee: r.ok ? r.fee : undefined, pre, preTokens });
-        // Igual que el sender real: cada envío propio confirmado queda en la tabla tx (P&L, conciliación)
+        // Igual que el sender real: archivar intento previo fallido si tenía otra firma y limpiar metadatos indexados
         const now = Date.now();
+        const prevRow = db?.().prepare("SELECT * FROM tx WHERE idempotency_key = ? AND user_id = ?").get(idempotencyKey, owner) as
+          | { kind: string; signature: string | null; status: string; fee_lamports: number | null; chain_fee: number | null; own_delta: number | null; block_time: number | null; indexed_at: number | null; payer: string | null; mint: string | null; error_code: string | null; error: string | null; created_at: number; updated_at: number }
+          | undefined;
+        if (prevRow && prevRow.status === "FAILED" && prevRow.signature && prevRow.signature !== res.signature) {
+          // owner: copia del mismo owner antes de sobrescribir en reintento
+          db?.()
+            .prepare(
+              `INSERT OR IGNORE INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, chain_fee, own_delta, block_time, indexed_at, payer, mint, error_code, error, created_at, updated_at, user_id)
+               VALUES(?, ?, ?, 'FAILED', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(`${idempotencyKey}:attempt:${prevRow.signature.slice(0, 16)}`, prevRow.kind, prevRow.signature, prevRow.fee_lamports, prevRow.chain_fee, prevRow.own_delta, prevRow.block_time, prevRow.indexed_at, prevRow.payer, prevRow.mint, prevRow.error_code, prevRow.error, prevRow.created_at, prevRow.updated_at, owner);
+        }
         db?.()
           .prepare(
             `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
+             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, chain_fee = NULL, own_delta = NULL, block_time = NULL, indexed_at = NULL, error_code = NULL, error = NULL, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
           )
           .run(idempotencyKey, tx.kind, res.signature, Number(res.feeLamports ?? 0n), Number(tip), tx.payer, tx.mint ?? null, now, now, owner);
       }
@@ -734,17 +750,18 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         });
       }
       const now = Date.now();
+      const tBundleSend = Date.now();
       for (const s of staged) {
         ledger.attachEvents(s.held);
         ledger.record(s.signature, s.payer, { fee: s.fee, pre: s.pre, post: s.post, preTokens: s.preTokens, postTokens: s.postTokens });
         db?.()
           .prepare(
             `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
+             ON CONFLICT(idempotency_key) DO UPDATE SET signature = excluded.signature, status = 'CONFIRMED', fee_lamports = excluded.fee_lamports, tip_lamports = excluded.tip_lamports, chain_fee = NULL, own_delta = NULL, block_time = NULL, indexed_at = NULL, error_code = NULL, error = NULL, updated_at = excluded.updated_at WHERE tx.user_id = excluded.user_id`,
           )
           .run(s.key, s.kind, s.signature, Number(s.fee), Number(s.tip), s.payer, s.mint ?? null, now, now, owner);
       }
-      const res = { status: "confirmed" as const, signatures, bundleId: null, simulated: true, tipLamports: tip };
+      const res = { status: "confirmed" as const, signatures, bundleId: null, simulated: true, tipLamports: tip, timings: { sendMs: Math.max(0, Date.now() - tBundleSend), confirmMs: 0 } };
       ledger.bundles.set(bundleKey, res);
       return res;
     },

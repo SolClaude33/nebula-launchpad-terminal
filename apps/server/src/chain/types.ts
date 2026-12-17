@@ -137,15 +137,22 @@ export type ChainEvent = TradeEvent | { kind: "complete"; index: number; mint: s
 
 export type SendErrorCode = "MIGRATING" | "SLIPPAGE" | "INSUFFICIENT_FUNDS" | "RENT" | "BLOCKHASH_EXPIRED" | "RPC_DOWN" | "BUNDLE_REJECTED" | "CURVE_COMPLETE" | "SIMULATION_FAILED" | "UNKNOWN";
 
+/** Tiempos medidos en ms por el sender sin llamadas RPC adicionales (ausentes en reutilizaciones o etapas no ejecutadas). */
+export type SendTimings = {
+  prepareMs?: number;
+  sendMs?: number;
+  confirmMs?: number;
+};
+
 export type SendResult =
   /** `tipLamports`: propina de Jito que lleva la tx (0 si Jito está apagado o si no cabía en la creación) */
   /** `landedAt`: cuándo se vio por primera vez en un bloque (epoch ms), si se pudo observar; la confirmación llega algo después */
-  | { status: "confirmed"; signature: string; unitsConsumed?: number; feeLamports?: bigint; reused?: boolean; tipLamports?: bigint; landedAt?: number }
+  | { status: "confirmed"; signature: string; unitsConsumed?: number; feeLamports?: bigint; reused?: boolean; tipLamports?: bigint; landedAt?: number; timings?: SendTimings }
   /** `postLamports`: saldo de `watch` tras la simulación (para mostrar el neto exacto) */
-  | { status: "simulated"; unitsConsumed?: number; logs?: string[]; postLamports?: bigint; tipLamports?: bigint }
+  | { status: "simulated"; unitsConsumed?: number; logs?: string[]; postLamports?: bigint; tipLamports?: bigint; timings?: SendTimings }
   /** no se sabe si aterrizó (o no se pudo ni enviar por un RPC caído): reintentar con la misma key es seguro */
-  | { status: "pending"; signature?: string; message: string }
-  | { status: "failed"; signature?: string; code: SendErrorCode; message: string };
+  | { status: "pending"; signature?: string; message: string; timings?: SendTimings }
+  | { status: "failed"; signature?: string; code: SendErrorCode; message: string; timings?: SendTimings };
 
 export interface LaunchpadAdapter {
   capabilities(): Capabilities;
@@ -227,10 +234,10 @@ export type MessageSigner = (owner: string, address: string, message: Uint8Array
  * `bundleId` es null. Un `bundleId` sin firmas confirmadas no es un aterrizaje.
  */
 export type BundleSendResult =
-  | { status: "confirmed"; signatures: string[]; bundleId: string | null; simulated: boolean; tipLamports: bigint; reused?: boolean; landedAt?: number }
-  | { status: "pending"; signatures: string[]; bundleId: string | null; message: string }
-  | { status: "partial"; signatures: string[]; ok: boolean[]; bundleId: string | null; simulated: boolean; message: string }
-  | { status: "failed"; code: SendErrorCode; message: string; signatures?: string[] };
+  | { status: "confirmed"; signatures: string[]; bundleId: string | null; simulated: boolean; tipLamports: bigint; reused?: boolean; landedAt?: number; timings?: SendTimings }
+  | { status: "pending"; signatures: string[]; bundleId: string | null; message: string; timings?: SendTimings }
+  | { status: "partial"; signatures: string[]; ok: boolean[]; bundleId: string | null; simulated: boolean; message: string; timings?: SendTimings }
+  | { status: "failed"; code: SendErrorCode; message: string; signatures?: string[]; timings?: SendTimings };
 
 /** Transacción ya armada y firmada de antemano (snipe preparado): sale sin construir ni simular. */
 export type Presigned = { at: number; signature: string; raw: unknown };

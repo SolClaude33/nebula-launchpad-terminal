@@ -17,7 +17,7 @@ import type { Live } from "./live";
 import { txFee } from "./chain/fees";
 import { extractProgramCode } from "./chain/sender";
 import { classifyErrorCategory, reconcileTradeFromTx } from "./chain/tx-meta";
-import type { ExecutionReports, StoredQuote } from "./execution-report";
+import type { ExecutionReports, StoredPriorAttempt, StoredQuote, StoredTimings } from "./execution-report";
 import { claimId } from "./client-ids";
 import { assertActive, generation } from "./active";
 
@@ -91,6 +91,15 @@ export class Trading {
 
   attachReports(reports: ExecutionReports) {
     this.reports = reports;
+  }
+
+  /** Registra/programa informe sin propagar nunca un fallo hacia el motor de ejecución ni pausar envíos. */
+  private tryReport(fn: () => void) {
+    try {
+      fn();
+    } catch (e) {
+      this.log(`Informe de orden: ${(e as Error).message}`);
+    }
   }
 
   constructor(
@@ -400,12 +409,14 @@ export class Trading {
           const need = heldForBuy(amount, venue, cfg.slippagePct) + this.fee(owner) + this.chain.tipFor("buy", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "buy" }));
           if (s < need) {
             const msg = `Saldo insuficiente: tiene ${(Number(s) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (monto + fees + rent).`;
-            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
-              walletId: it.wallet_id,
-              side: cfg.side,
-              code: "INSUFFICIENT_FUNDS",
-              reason: msg,
-            });
+            this.tryReport(() =>
+              this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+                walletId: it.wallet_id,
+                side: cfg.side,
+                code: "INSUFFICIENT_FUNDS",
+                reason: msg,
+              }),
+            );
             return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
           }
         }
@@ -416,22 +427,26 @@ export class Trading {
         if (!it.amount) {
           if (amount <= 0n) {
             const msg = "Sin tokens de este token.";
-            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
-              walletId: it.wallet_id,
-              side: cfg.side,
-              code: "INSUFFICIENT_FUNDS",
-              reason: msg,
-            });
+            this.tryReport(() =>
+              this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+                walletId: it.wallet_id,
+                side: cfg.side,
+                code: "INSUFFICIENT_FUNDS",
+                reason: msg,
+              }),
+            );
             return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
           }
           if (s < this.fee(owner) + this.chain.tipFor("sell", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "sell" }))) {
             const msg = this.chain.tipFor("sell", owner) ? "Sin SOL para la fee de red, la propina de Jito y el rent de la operación." : "Sin SOL para la fee de red y el rent de la operación.";
-            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
-              walletId: it.wallet_id,
-              side: cfg.side,
-              code: "INSUFFICIENT_FUNDS",
-              reason: msg,
-            });
+            this.tryReport(() =>
+              this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+                walletId: it.wallet_id,
+                side: cfg.side,
+                code: "INSUFFICIENT_FUNDS",
+                reason: msg,
+              }),
+            );
             return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
           }
           this.db().prepare("UPDATE trade_order_item SET amount = ? WHERE order_id = ? AND ord = ?").run(amount.toString(), id, it.ord);
@@ -440,22 +455,24 @@ export class Trading {
       const build = () => (cfg.side === "buy" ? chain.adapter.buildBuyTx({ mint, user: w.address, lamports: amount, slippagePct: cfg.slippagePct }) : chain.adapter.buildSellTx({ mint, user: w.address, tokens: amount, slippagePct: cfg.slippagePct }));
       let tx: PreparedTx;
       let builtAt = 0;
-      let prepareMs = 0;
+      let adapterBuildMs = 0;
       const tBuildStart = Date.now();
       try {
         tx = await build();
         builtAt = Date.now();
-        prepareMs = Math.max(0, builtAt - tBuildStart);
+        adapterBuildMs = Math.max(0, builtAt - tBuildStart);
       } catch (e) {
         if ((e as { code?: string }).code === "MIGRATING") {
           this.setDiagnostic(id, it.ord, { code: "MIGRATING", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
-          this.reports?.recordOrderItem(owner, id, mint, it.ord, {
-            walletId: it.wallet_id,
-            side: cfg.side,
-            code: "MIGRATING",
-            reason: (e as Error).message,
-            timings: { prepareMs: Math.max(0, Date.now() - tBuildStart) },
-          });
+          this.tryReport(() =>
+            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              code: "MIGRATING",
+              reason: (e as Error).message,
+              timings: { prepareMs: Math.max(0, Date.now() - tBuildStart), sendMs: null, confirmMs: null },
+            }),
+          );
           return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
         }
         throw e;
@@ -494,25 +511,45 @@ export class Trading {
               quotedAt: snap.quotedAt ?? builtAt,
             }
           : null;
-      let tSendStart = Date.now();
+      const priorAttempts: StoredPriorAttempt[] = [];
       let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       let retries = 0;
       // Reparto de comisiones: al fijarlo, el creador de la curva pasa a ser su configuración y una orden armada justo
       // antes falla en la simulación (creator_vault, 2006 ConstraintSeeds; no sale nada). Se rehace una vez.
       if (res.status === "failed" && res.code === "SIMULATION_FAILED" && /creator_vault/.test(res.message) && /ConstraintSeeds|2006/.test(res.message)) {
+        const prevProg = extractProgramCode(res.message);
+        priorAttempts.push({
+          signature: res.signature ?? null,
+          quote: toStoredQuote(quoteSnapshot(res.signature)),
+          timings: {
+            prepareMs: adapterBuildMs + (res.timings?.prepareMs ?? 0),
+            sendMs: res.timings?.sendMs ?? null,
+            confirmMs: null,
+          },
+          code: res.code,
+          programCode: prevProg ?? null,
+          errorCategory: classifyErrorCategory(res.code, prevProg, res.message),
+          reason: res.message,
+          at: Date.now(),
+        });
         const tRebuild = Date.now();
         tx = await build();
         builtAt = Date.now();
-        prepareMs = Math.max(0, builtAt - tRebuild);
+        adapterBuildMs = Math.max(0, builtAt - tRebuild);
         retries = 1;
-        tSendStart = Date.now();
         res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       }
-      const confirmMs = Math.max(0, Date.now() - tSendStart);
       const resSig = "signature" in res ? res.signature : undefined;
       const isOldTx = Boolean((sent && (sent.signature ? resSig === sent.signature : true)) || (res.status === "confirmed" && res.reused));
       const snap = quoteSnapshot(resSig);
       const expectedTip = this.chain.tipFor(cfg.side, owner);
+      const measuredTimings: StoredTimings | undefined = isOldTx
+        ? undefined
+        : {
+            prepareMs: adapterBuildMs + (res.timings?.prepareMs ?? 0),
+            sendMs: res.timings?.sendMs ?? null,
+            confirmMs: res.status === "confirmed" ? (res.timings?.confirmMs ?? null) : null,
+          };
 
       if (res.status === "confirmed") {
         // Conciliación exacta por firma, mint y wallet (sin restar saldos globales entre llamadas).
@@ -520,33 +557,36 @@ export class Trading {
         upd.run("OK", null, null, res.signature, null, id, it.ord);
         this.diagnostics.delete(`${id}:${it.ord}`);
         if (this.reports) {
-          this.reports.recordOrderItem(
-            owner,
-            id,
-            mint,
-            it.ord,
-            {
+          this.tryReport(() => {
+            this.reports!.recordOrderItem(
+              owner,
+              id,
+              mint,
+              it.ord,
+              {
+                walletId: it.wallet_id,
+                side: cfg.side,
+                quote: isOldTx ? undefined : toStoredQuote(snap),
+                timings: measuredTimings,
+                retries,
+                signature: res.signature,
+                expectedTipLamports: (res.tipLamports ?? expectedTip).toString(),
+                fill: { reconciliation: "pending" },
+                ...(priorAttempts.length ? { priorAttempts } : {}),
+              },
+              { preserveExistingQuote: isOldTx },
+            );
+            this.reports!.scheduleOrderReconcile({
+              userId: owner,
+              orderId: id,
+              ord: it.ord,
+              mint,
               walletId: it.wallet_id,
+              walletAddress: w.address,
               side: cfg.side,
-              quote: isOldTx ? undefined : toStoredQuote(snap),
-              timings: isOldTx ? undefined : { prepareMs, confirmMs },
-              retries,
               signature: res.signature,
-              expectedTipLamports: (res.tipLamports ?? expectedTip).toString(),
-              fill: { reconciliation: "pending" },
-            },
-            { preserveExistingQuote: isOldTx },
-          );
-          this.reports.scheduleOrderReconcile({
-            userId: owner,
-            orderId: id,
-            ord: it.ord,
-            mint,
-            walletId: it.wallet_id,
-            walletAddress: w.address,
-            side: cfg.side,
-            signature: res.signature,
-            expectedTipLamports: res.tipLamports ?? expectedTip,
+              expectedTipLamports: res.tipLamports ?? expectedTip,
+            });
           });
         } else {
           // Fallback sin servicio de informes (tests unitarios directos de Trading)
@@ -568,25 +608,28 @@ export class Trading {
       }
       if (res.status === "pending") {
         this.setDiagnostic(id, it.ord, { ...snap, code: "PENDING" });
-        this.reports?.recordOrderItem(
-          owner,
-          id,
-          mint,
-          it.ord,
-          {
-            walletId: it.wallet_id,
-            side: cfg.side,
-            quote: isOldTx ? undefined : toStoredQuote(snap),
-            timings: isOldTx ? undefined : { prepareMs, confirmMs },
-            retries,
-            code: "PENDING",
-            errorCategory: "pending",
-            reason: res.message,
-            signature: res.signature ?? null,
-            expectedTipLamports: expectedTip.toString(),
-            fill: { reconciliation: "pending" },
-          },
-          { preserveExistingQuote: isOldTx },
+        this.tryReport(() =>
+          this.reports?.recordOrderItem(
+            owner,
+            id,
+            mint,
+            it.ord,
+            {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              quote: isOldTx ? undefined : toStoredQuote(snap),
+              timings: measuredTimings,
+              retries,
+              code: "PENDING",
+              errorCategory: "pending",
+              reason: res.message,
+              signature: res.signature ?? null,
+              expectedTipLamports: expectedTip.toString(),
+              fill: { reconciliation: "pending" },
+              ...(priorAttempts.length ? { priorAttempts } : {}),
+            },
+            { preserveExistingQuote: isOldTx },
+          ),
         );
         upd.run("PENDING", null, null, res.signature ?? null, res.message, id, it.ord);
         return res.message;
@@ -595,39 +638,42 @@ export class Trading {
         const programCode = extractProgramCode(res.message);
         const errorCategory = classifyErrorCategory(res.code, programCode, res.message);
         this.setDiagnostic(id, it.ord, { ...snap, code: res.code, ...(programCode ? { programCode } : {}) });
-        this.reports?.recordOrderItem(
-          owner,
-          id,
-          mint,
-          it.ord,
-          {
-            walletId: it.wallet_id,
-            side: cfg.side,
-            quote: isOldTx ? undefined : toStoredQuote(snap),
-            timings: isOldTx ? undefined : { prepareMs, confirmMs },
-            retries,
-            code: res.code,
-            programCode: programCode ?? null,
-            errorCategory,
-            reason: res.message,
-            signature: res.signature ?? null,
-            expectedTipLamports: expectedTip.toString(),
-          },
-          { preserveExistingQuote: isOldTx },
-        );
-        if (res.signature && this.reports) {
-          this.reports.scheduleOrderReconcile({
-            userId: owner,
-            orderId: id,
-            ord: it.ord,
+        this.tryReport(() => {
+          this.reports?.recordOrderItem(
+            owner,
+            id,
             mint,
-            walletId: it.wallet_id,
-            walletAddress: w.address,
-            side: cfg.side,
-            signature: res.signature,
-            expectedTipLamports: 0n,
-          });
-        }
+            it.ord,
+            {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              quote: isOldTx ? undefined : toStoredQuote(snap),
+              timings: measuredTimings,
+              retries,
+              code: res.code,
+              programCode: programCode ?? null,
+              errorCategory,
+              reason: res.message,
+              signature: res.signature ?? null,
+              expectedTipLamports: expectedTip.toString(),
+              ...(priorAttempts.length ? { priorAttempts } : {}),
+            },
+            { preserveExistingQuote: isOldTx },
+          );
+          if (res.signature && this.reports) {
+            this.reports.scheduleOrderReconcile({
+              userId: owner,
+              orderId: id,
+              ord: it.ord,
+              mint,
+              walletId: it.wallet_id,
+              walletAddress: w.address,
+              side: cfg.side,
+              signature: res.signature,
+              expectedTipLamports: 0n,
+            });
+          }
+        });
         if (res.code === "UNKNOWN") return res.message;
         upd.run("FAILED", null, null, res.signature ?? null, res.message, id, it.ord);
       }

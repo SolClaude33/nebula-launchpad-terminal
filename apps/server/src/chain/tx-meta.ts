@@ -86,11 +86,35 @@ export type TradeReconciliation = {
   jitoTipLamports: bigint;
   /** Verdadero solo si la propina no se pudo comprobar por cuentas y se muestra la prevista en la tx. */
   jitoTipEstimated: boolean;
-  /** Rent neto comprobado (+ depositado en cuentas nuevas, - recuperado al cerrar ATA); null si no comprobable. */
+  /** Rent neto (+ depositado en cuentas nuevas, - recuperado al cerrar ATA); null si no comprobable o residuo atípico. */
   rentLamports: bigint | null;
+  /** Verdadero si `rentLamports` se infirió por residuo de balances (dentro del rango esperado de rent) y no por instrucción explícita. */
+  rentEstimated: boolean;
+  /** Otros movimientos de SOL en la misma tx que no corresponden al swap, fee, propina ni rent típico. */
+  otherSolLamports: bigint | null;
   /** Fee del pad (protocolo + creador + LP) reportada por los eventos del swap. */
   padFeeLamports: bigint | null;
 };
+
+/** Techo conservador de rent legítimo en una sola tx de creación/swap (mint + curva + ATA + volumen <= 0,03 SOL). */
+const MAX_INFERRED_RENT_LAMPORTS = 30_000_000n;
+
+function classifySolResidual(
+  side: Side,
+  residual: bigint | null,
+): { rentLamports: bigint | null; rentEstimated: boolean; otherSolLamports: bigint | null } {
+  if (residual === null) return { rentLamports: null, rentEstimated: false, otherSolLamports: null };
+  if (residual === 0n) return { rentLamports: 0n, rentEstimated: false, otherSolLamports: 0n };
+  // En compra el rent legítimo es una salida positiva pequeña (creación de cuentas); en venta, una devolución negativa (cierre ATA)
+  const plausibleRent =
+    side === "buy"
+      ? residual > 0n && residual <= MAX_INFERRED_RENT_LAMPORTS
+      : residual < 0n && -residual <= MAX_INFERRED_RENT_LAMPORTS;
+  if (plausibleRent) {
+    return { rentLamports: residual, rentEstimated: true, otherSolLamports: 0n };
+  }
+  return { rentLamports: null, rentEstimated: false, otherSolLamports: residual };
+}
 
 /**
  * Concilia una compra o venta de `(wallet, mint, side)` usando EXCLUSIVAMENTE los metadatos y eventos
@@ -126,6 +150,8 @@ export function reconcileTradeFromTx(
       jitoTipLamports: 0n,
       jitoTipEstimated: false,
       rentLamports: null,
+      rentEstimated: false,
+      otherSolLamports: null,
       padFeeLamports: null,
     };
   }
@@ -153,31 +179,15 @@ export function reconcileTradeFromTx(
   if (side === "buy") {
     const tokensReceived = tokenDelta !== null && tokenDelta > 0n ? tokenDelta : eventTokens > 0n ? eventTokens : null;
     const tradeSol = eventLamports > 0n ? eventLamports : null;
-    if (tokensReceived === null && tradeSol === null) {
-      return {
-        reconciled: false,
-        failedOnChain: false,
-        signature: tx.signature,
-        slot: tx.slot,
-        blockTime: tx.blockTime,
-        venue,
-        grossIn: null,
-        grossOut: null,
-        netSolDelta: solDelta,
-        resultValue: null,
-        networkFeeLamports: networkFee,
-        jitoTipLamports: jitoTip,
-        jitoTipEstimated,
-        rentLamports: null,
-        padFeeLamports: null,
-      };
-    }
-    const rentLamports =
+    const residual =
       solDelta !== null && tradeSol !== null && networkFee !== null
         ? -(tradeSol + networkFee + jitoTip) - solDelta
         : null;
+    const { rentLamports, rentEstimated, otherSolLamports } = classifySolResidual("buy", residual);
+    // Compra cerrada solo si tenemos los tokens recibidos exactos y evidencia de SOL (evento o delta de wallet)
+    const complete = tokensReceived !== null && (tradeSol !== null || solDelta !== null);
     return {
-      reconciled: true,
+      reconciled: complete,
       failedOnChain: false,
       signature: tx.signature,
       slot: tx.slot,
@@ -186,43 +196,28 @@ export function reconcileTradeFromTx(
       grossIn: tradeSol,
       grossOut: tokensReceived,
       netSolDelta: solDelta,
-      resultValue: tokensReceived,
+      resultValue: complete ? tokensReceived : null,
       networkFeeLamports: networkFee,
       jitoTipLamports: jitoTip,
       jitoTipEstimated,
       rentLamports,
+      rentEstimated,
+      otherSolLamports,
       padFeeLamports: matched.length > 0 ? eventPadFee : null,
     };
   }
 
-  // Venta
+  // Venta: NUNCA presentar el bruto del evento (`tradeSol`) como resultado neto (`resultValue`) si falta `solDelta`.
   const tokensSold = tokenDelta !== null && tokenDelta < 0n ? -tokenDelta : eventTokens > 0n ? eventTokens : null;
   const tradeSol = eventLamports > 0n ? eventLamports : null;
-  if (tokensSold === null && tradeSol === null) {
-    return {
-      reconciled: false,
-      failedOnChain: false,
-      signature: tx.signature,
-      slot: tx.slot,
-      blockTime: tx.blockTime,
-      venue,
-      grossIn: null,
-      grossOut: null,
-      netSolDelta: solDelta,
-      resultValue: null,
-      networkFeeLamports: networkFee,
-      jitoTipLamports: jitoTip,
-      jitoTipEstimated,
-      rentLamports: null,
-      padFeeLamports: null,
-    };
-  }
-  const rentLamports =
+  const residual =
     solDelta !== null && tradeSol !== null && networkFee !== null
       ? (tradeSol - networkFee - jitoTip) - solDelta
       : null;
+  const { rentLamports, rentEstimated, otherSolLamports } = classifySolResidual("sell", residual);
+  const complete = tokensSold !== null && solDelta !== null;
   return {
-    reconciled: true,
+    reconciled: complete,
     failedOnChain: false,
     signature: tx.signature,
     slot: tx.slot,
@@ -231,11 +226,13 @@ export function reconcileTradeFromTx(
     grossIn: tokensSold,
     grossOut: tradeSol,
     netSolDelta: solDelta,
-    resultValue: solDelta ?? tradeSol,
+    resultValue: complete ? solDelta : null,
     networkFeeLamports: networkFee,
     jitoTipLamports: jitoTip,
     jitoTipEstimated,
     rentLamports,
+    rentEstimated,
+    otherSolLamports,
     padFeeLamports: matched.length > 0 ? eventPadFee : null,
   };
 }
