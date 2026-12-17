@@ -22,7 +22,13 @@ const read = (key: string): string[] => {
   return DEFAULT_BUY_PRESETS;
 };
 
-type Store = { values: string[]; uid: string | null; load: (uid: string | null | undefined) => void; set: (i: number, v: string) => void };
+type Store = {
+  values: string[];
+  uid: string | null;
+  load: (uid: string | null | undefined) => void;
+  set: (i: number, v: string) => void;
+  setAll: (values: string[]) => void;
+};
 
 export const useBuyPresets = create<Store>((set, get) => ({
   values: DEFAULT_BUY_PRESETS,
@@ -35,6 +41,16 @@ export const useBuyPresets = create<Store>((set, get) => ({
   },
   set: (i, v) => {
     const values = get().values.map((x, k) => (k === i ? v : x));
+    set({ values });
+    const key = userKey(get().uid, KEY);
+    if (!key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(values));
+    } catch {}
+  },
+  setAll: (next) => {
+    if (next.length !== 4) return;
+    const values = [...next];
     set({ values });
     const key = userKey(get().uid, KEY);
     if (!key) return;

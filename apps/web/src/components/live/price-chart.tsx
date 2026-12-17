@@ -23,21 +23,25 @@ import { fmtSol } from "@/lib/format";
 import { useAppearance } from "@/lib/appearance";
 import {
   OBSERVED_APPEARANCE_ATTRS,
-  candleColors,
-  chartOptions,
   computeAdaptivePriceRange,
-  computeLimitedRange,
   computeSeriesPriceFormat,
   css,
   formatAxisValue,
   markText,
-  volumeColor,
 } from "@/lib/chart-theme";
+import {
+  canShowAxisLabel,
+  computeLiveRange,
+  liveCandleColors,
+  liveChartOptions,
+  liveRefLineColor,
+  liveVolumeColor,
+} from "@/lib/live-chart-theme";
 import { LIVE_FRAMES, candlesOf, defaultLiveFrame, mcToValue, type Candle, type ChartMetric, type LiveFrameId } from "@/lib/live-candles";
 
 const FRESH_BARS = 90;
 const freshBarsOf = (sec: number) => (sec === 1 ? 180 : FRESH_BARS);
-const LABEL_SPACING = 18;
+const LABEL_SPACING = 14;
 const clock = (t: Time, seconds: boolean) => new Date((t as number) * 1000).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
 
 function wholeFrame(start: number, end: number, count: number) {
@@ -221,11 +225,12 @@ export function PriceChart({
   } | null>(null);
   const [roomy, setRoomy] = useState(true);
 
-  const place = useCallback((total: number, isFresh: boolean, isWhole: boolean) => {
+  const place = useCallback((dataCount: number, total: number, isFresh: boolean, isWhole: boolean) => {
     const ts = chart.current?.timeScale();
     if (!ts) return;
-    const widthPx = ts.width() || el.current?.clientWidth || 640;
-    const range = computeLimitedRange({
+    const widthPx = ts.width() || el.current?.clientWidth || 840;
+    const range = computeLiveRange({
+      dataCount,
       total,
       widthPx,
       mode: isFresh ? "fresh" : isWhole ? "whole" : "recent",
@@ -249,12 +254,11 @@ export function PriceChart({
     if (!host) return;
     const c = createChart(
       host,
-      chartOptions({
+      liveChartOptions({
         timeScale: {
-          borderVisible: false,
           timeVisible: true,
           secondsVisible: true,
-          rightOffset: 3,
+          rightOffset: 6,
           tickMarkFormatter: (t: Time, kind: number) =>
             kind <= 2 || secRef.current >= 86400
               ? new Date(Number(t) * 1000).toLocaleDateString("es-ES", { day: "numeric", month: "short" })
@@ -269,8 +273,9 @@ export function PriceChart({
     );
 
     const s = c.addSeries(CandlestickSeries, {
-      ...candleColors(),
-      priceLineColor: css("--pick"),
+      ...liveCandleColors(),
+      priceLineColor: liveRefLineColor("--candle-up", 0.78),
+      priceLineWidth: 1,
       priceLineStyle: LineStyle.Dashed,
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const r = original();
@@ -287,7 +292,7 @@ export function PriceChart({
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
+    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
 
     chart.current = c;
     series.current = s;
@@ -359,8 +364,8 @@ export function PriceChart({
     host.addEventListener("touchmove", take, { passive: true, capture: true });
 
     const mo = new MutationObserver(() => {
-      c.applyOptions(chartOptions());
-      s.applyOptions(candleColors());
+      c.applyOptions(liveChartOptions());
+      s.applyOptions(liveCandleColors());
       painted.current = null;
       setThemeTick((n) => n + 1);
     });
@@ -422,14 +427,14 @@ export function PriceChart({
     }
     const scale = chart.current?.timeScale();
     const toBar = (c: Candle) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close });
-    const [up, down] = [volumeColor("buy"), volumeColor("sell")];
+    const [up, down] = [liveVolumeColor("buy"), liveVolumeColor("sell")];
     const toVol = (c: Candle) => ({ time: c.time as UTCTimestamp, value: c.vol, color: c.close >= c.open ? up : down });
     const last = data[data.length - 1];
     const was = painted.current;
     const reframed = !was || was.mint !== mint || was.frame !== frame || was.sec !== sec;
     const metricChanged = !!was && was.metric !== effectiveMetric;
 
-    // Actualizar span y `priceFormat` (`minMove`/`precision`) para que microprecios generen ticks reales del eje Y
+    // Actualizar span, `priceFormat` (`minMove`/`precision`) y color de la línea del último precio
     let dMin = Infinity;
     let dMax = -Infinity;
     for (const c of data) {
@@ -440,7 +445,10 @@ export function PriceChart({
       const r = computeAdaptivePriceRange(dMin, dMax, near.current);
       spanRef.current = Math.max(0, r.maxValue - r.minValue);
       const pf = computeSeriesPriceFormat(effectiveMetric, r.minValue, r.maxValue);
-      s.applyOptions({ priceFormat: pf });
+      s.applyOptions({
+        priceFormat: pf,
+        priceLineColor: liveRefLineColor(last.close >= last.open ? "--candle-up" : "--candle-down", 0.78),
+      });
       if (el.current) el.current.dataset.precision = String(pf.precision);
     }
 
@@ -492,9 +500,9 @@ export function PriceChart({
 
     const prepended = !reframed && !metricChanged && previous.length > 0 && data[0].time < previous[0].time;
     if (reframed && follow.current) {
-      place(total, fresh, frame === "Todo");
+      place(data.length, total, fresh, frame === "Todo");
     } else if (prepended && frame === "Todo" && follow.current) {
-      place(total, fresh, true);
+      place(data.length, total, fresh, true);
     } else if (prevLogical && scale) {
       if (prepended) {
         const shift = Math.max(0, data.findIndex((b) => b.time >= previous[0].time));
@@ -519,7 +527,7 @@ export function PriceChart({
     setMoved(false);
     lockSec(null);
     const gaps = fresh ? Math.min(freshBars, Math.max(0, Math.round((nowSlot - data[data.length - 1].time) / sec))) : 0;
-    place(data.length + gaps, fresh, frame === "Todo");
+    place(data.length, data.length + gaps, fresh, frame === "Todo");
     series.current?.priceScale().applyOptions({ autoScale: true });
   };
 
@@ -568,42 +576,52 @@ export function PriceChart({
     markers.current?.setMarkers(m);
   }, [markGroups, roomy, bubbles, themeTick]);
 
-  // Líneas horizontales: ATH, entrada media, salida media y objetivos pendientes (adaptadas a MCap o Precio)
+  // Líneas horizontales: ATH, compra media, venta media y objetivos pendientes (adaptadas a MCap o Precio sin colisiones en el eje)
   const targetsKey = targets.map((t) => `${t.price}:${t.title}`).join("|");
+  const lastClose = data.length ? data[data.length - 1].close : 0;
   useEffect(() => {
     const s = series.current;
     if (!s) return;
     for (const l of lines.current) s.removePriceLine(l);
     lines.current = [];
     near.current = [...[entry, exit, ath].filter((v): v is number => v !== null), ...(solUsd ? targets.map((t) => t.price) : [])];
+    const occupied = lastClose > 0 ? [lastClose] : [];
+    const curSpan = dataSpan || spanRef.current;
+    const axisOk = (p: number) => {
+      const ok = canShowAxisLabel(p, occupied, curSpan);
+      if (ok) occupied.push(p);
+      return ok;
+    };
     if (ath !== null)
-      lines.current.push(s.createPriceLine({ price: ath, color: css("--text-faint"), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "ATH" }));
+      lines.current.push(s.createPriceLine({ price: ath, color: liveRefLineColor("--text-faint", 0.55), lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "ATH" }));
     if (entry !== null)
-      lines.current.push(s.createPriceLine({ price: entry, color: css("--candle-up") || css("--buy"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "Compra media" }));
+      lines.current.push(s.createPriceLine({ price: entry, color: liveRefLineColor("--candle-up", 0.78), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: axisOk(entry), title: "Compra media" }));
     if (exit !== null)
-      lines.current.push(s.createPriceLine({ price: exit, color: css("--candle-down") || css("--sell"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "Venta media" }));
+      lines.current.push(s.createPriceLine({ price: exit, color: liveRefLineColor("--candle-down", 0.78), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: axisOk(exit), title: "Venta media" }));
     if (solUsd)
       for (const t of targets)
-        lines.current.push(s.createPriceLine({ price: t.price, color: css("--sell"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: t.title }));
+        lines.current.push(s.createPriceLine({ price: t.price, color: liveRefLineColor("--sell", 0.78), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: axisOk(t.price), title: t.title }));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `targets` entra por su clave
-  }, [entry, exit, ath, targetsKey, !!solUsd, themeTick]);
+  }, [entry, exit, ath, targetsKey, !!solUsd, themeTick, lastClose, dataSpan]);
 
   const shown = hover ?? data[data.length - 1];
   const chg = shown && shown.open > 0 ? ((shown.close - shown.open) / shown.open) * 100 : 0;
   const hoverMarks = hover ? marksByTime.get(hover.time) ?? [] : [];
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="@container flex h-9 shrink-0 items-center gap-1.5 border-b border-line px-2">
-        <div role="radiogroup" aria-label="Marco temporal" className="flex">
+    <div className="flex h-full flex-col bg-[var(--surface-1)]">
+      <div className="@container flex h-9 shrink-0 items-center gap-1.5 border-b border-line bg-[var(--surface-1)] px-2">
+        <div role="radiogroup" aria-label="Marco temporal" className="flex items-center gap-0.5">
           {LIVE_FRAMES.map((f) => (
-            <button key={f.id} type="button" role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-1.5 py-1 text-[11.5px] normal-case @[440px]:px-2">
+            <button key={f.id} type="button" role="radio" aria-checked={frame === f.id} onClick={() => onFrame(f.id)} className="mtab num px-1.5 py-1 text-[11.5px] font-medium normal-case @[440px]:px-2">
               {f.id}
             </button>
           ))}
         </div>
 
-        <div role="radiogroup" aria-label="Unidad del gráfico" className="seg ml-1 h-6 shrink-0">
+        <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-line" />
+
+        <div role="radiogroup" aria-label="Unidad del gráfico" className="seg h-6 shrink-0">
           {(
             [
               ["mc", "MCap"],
@@ -635,7 +653,7 @@ export function PriceChart({
           )}
           {moved && data.length > 0 && (
             <button type="button" onClick={recenter} className="mtab px-2 py-1 text-[11.5px] text-accent" title="Volver a la vista automática (sigue el último trade)">
-              <LocateFixed className="size-3.5" aria-hidden /> <span className="sr-only @[520px]:not-sr-only">Recentrar</span>
+              <LocateFixed className="size-3.5" aria-hidden /> <span className="sr-only @[660px]:not-sr-only">Recentrar</span>
             </button>
           )}
           <button
@@ -645,7 +663,7 @@ export function PriceChart({
             className="mtab px-2 py-1 text-[11.5px]"
             title="Marcadores de tus operaciones (B/S) y de la dev (DB/DS)"
           >
-            <CircleDot className="size-3.5" aria-hidden /> <span className="sr-only @[460px]:not-sr-only">Marcadores</span>
+            <CircleDot className="size-3.5" aria-hidden /> <span className="sr-only @[640px]:not-sr-only">Marcadores</span>
           </button>
           {onToggleMaximize && (
             <button
@@ -657,13 +675,13 @@ export function PriceChart({
               className="mtab px-2 py-1 text-[11.5px]"
             >
               {maximized ? <Minimize2 className="size-3.5" aria-hidden /> : <Maximize2 className="size-3.5" aria-hidden />}
-              <span className="sr-only @[580px]:not-sr-only">{maximized ? "Restaurar" : "Maximizar"}</span>
+              <span className="sr-only @[720px]:not-sr-only">{maximized ? "Restaurar" : "Maximizar"}</span>
             </button>
           )}
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 bg-[color-mix(in_oklab,var(--bg)_68%,var(--surface-1))]">
         <div
           ref={el}
           className="absolute inset-0 [zoom:calc(1/var(--ui-zoom))]"
@@ -680,32 +698,40 @@ export function PriceChart({
           </p>
         )}
         {shown && (
-          <div aria-live="off" className="num pointer-events-none absolute top-2 right-20 left-3 z-10 flex flex-col gap-1 text-[12px]">
-            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 whitespace-nowrap text-muted">
+          <div aria-live="off" className="num pointer-events-none absolute top-2 right-[86px] left-3 z-10 flex flex-col gap-1 text-[11.5px] leading-snug">
+            <div className="flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[var(--radius-xs)] bg-[color-mix(in_oklab,var(--surface-1)_76%,transparent)] px-2 py-0.5 whitespace-nowrap text-muted backdrop-blur-[2px]">
               <span className="font-semibold text-fg">{symbol ? `${symbol}/${solUsd ? "USD" : "SOL"}` : metric === "mc" ? "Market cap" : "Precio"}</span>
-              <span>
-                {metric === "mc" ? "Market cap" : "Precio"} · {intervalLabel(sec)}
+              <span className="text-[11px] text-faint">
+                {metric === "mc" ? "MCap" : "Precio"} · {intervalLabel(sec)}
               </span>
-              <span>
-                A <span style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.open)}</span>
+              <span className="text-faint">
+                A <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.open)}</span>
               </span>
-              <span>
-                M <span style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.high)}</span>
+              <span className="text-faint">
+                M <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.high)}</span>
               </span>
-              <span>
-                m <span style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.low)}</span>
+              <span className="text-faint">
+                m <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.low)}</span>
               </span>
-              <span>
-                C <span style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.close)}</span>
+              <span className="text-faint">
+                C <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.close)}</span>
               </span>
-              <span style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>
+              <span
+                className="rounded px-1 py-px text-[11px] font-semibold"
+                style={{
+                  color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)",
+                  background: chg >= 0 ? "color-mix(in oklab, var(--candle-up) 14%, transparent)" : "color-mix(in oklab, var(--candle-down) 14%, transparent)",
+                }}
+              >
                 {chg >= 0 ? "+" : ""}
                 {chg.toFixed(2).replace(".", ",")} %
               </span>
-              <span>Vol {fmtSol(shown.vol, 2)}</span>
+              <span className="text-faint">
+                Vol <span className="text-muted">{fmtSol(shown.vol, 2)}</span>
+              </span>
             </div>
             {hoverMarks.length > 0 && (
-              <div className="flex w-fit flex-wrap items-center gap-x-3 gap-y-0.5 rounded-[var(--radius-xs)] bg-surface-1/90 px-2 py-1 text-[11.5px] text-fg shadow-[0_0_0_1px_var(--border)]">
+              <div className="flex w-fit flex-wrap items-center gap-x-3 gap-y-0.5 rounded-[var(--radius-xs)] bg-surface-1/92 px-2 py-1 text-[11.5px] text-fg shadow-[0_0_0_1px_var(--border)]">
                 {hoverMarks.map((g, i) => (
                   <span key={i} className="inline-flex items-center gap-1.5">
                     <span className="size-1.5 rounded-full" style={{ background: g.dev ? "var(--accent-a)" : g.side === "buy" ? "var(--candle-up)" : "var(--candle-down)" }} />

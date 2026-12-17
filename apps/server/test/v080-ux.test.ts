@@ -17,6 +17,23 @@ import {
   formatTokenPrice,
   MIN_VISIBLE_SLOTS,
 } from "../../web/src/lib/chart-math";
+import {
+  canShowAxisLabel,
+  computeLiveRange,
+  LIVE_MAX_BAR_SPACING,
+} from "../../web/src/lib/live-chart-math";
+import {
+  buildPersonalSettingsPatch,
+  clampInstantRect,
+  INSTANT_DEFAULT_H,
+  INSTANT_DEFAULT_W,
+  INSTANT_MIN_H,
+  INSTANT_MIN_W,
+  parseInstantPrefs,
+  resizeInstantRect,
+  serializeInstantPrefs,
+  validateInstantTradingDraft,
+} from "../../web/src/lib/instant-trade-prefs";
 import { defaultLiveFrame, mcToValue } from "../../web/src/lib/live-candles";
 import { opsOf, secondsOf, type SimActorLike, type SimPointLike } from "../../web/src/lib/plan-sim-bars";
 import { parseTradeIssue } from "../../web/src/lib/trade-errors";
@@ -587,5 +604,109 @@ describe("v0.8.0 · aislamiento por usuario y defaults de Apariencia", () => {
     expect(DEFAULT_APPEARANCE.soundSuccess).toBe(false);
     expect(DEFAULT_APPEARANCE.soundError).toBe(false);
     expect(sanitizeAppearance({ liveLayout: "desconocido", soundSuccess: "si" })).toEqual(DEFAULT_APPEARANCE);
+  });
+});
+
+describe("v0.8.0 · gráfico Live (encuadre deliberado tipo Axiom/GMGN) e Instant Trade (resize, plegado y ajustes reales)", () => {
+  it("computeLiveRange evita pegar pocas velas al borde izquierdo y maneja muchos datos sin romper la simulación", () => {
+    // Pocas operaciones: las velas se encuadran en zona centro-derecha con margen de avance útil y presencia nítida
+    const sparse = computeLiveRange({ dataCount: 5, total: 10, widthPx: 960, mode: "fresh" });
+    const sparseSpan = sparse.to - sparse.from;
+    const sparseSpacing = 960 / sparseSpan;
+    expect(sparse.from).toBeLessThan(0); // no pegado al borde izquierdo
+    expect(sparse.to).toBeGreaterThan(14); // margen útil de avance a la derecha
+    expect(sparseSpacing).toBeGreaterThanOrEqual(13);
+    expect(sparseSpacing).toBeLessThanOrEqual(LIVE_MAX_BAR_SPACING);
+    // Posición relativa de la última vela real (índice 4): zona útil (ni extremo izquierdo < 25 %, ni pegada al borde > 90 %)
+    const lastCandlePos = (4 - sparse.from) / sparseSpan;
+    expect(lastCandlePos).toBeGreaterThan(0.45);
+    expect(lastCandlePos).toBeLessThan(0.85);
+
+    // Muchas operaciones en modo recent: llena el lienzo y conserva margen derecho
+    const dense = computeLiveRange({ dataCount: 150, total: 150, widthPx: 960, mode: "recent" });
+    const denseSpan = dense.to - dense.from;
+    expect(dense.from).toBeGreaterThan(40);
+    expect(dense.to).toBeGreaterThan(154);
+    expect(960 / denseSpan).toBeGreaterThanOrEqual(8);
+    expect(960 / denseSpan).toBeLessThanOrEqual(14);
+
+    // Modo Todo con historial amplio muestra todas las velas con margen derecho
+    const wholeMany = computeLiveRange({ dataCount: 140, total: 140, widthPx: 960, mode: "whole" });
+    expect(wholeMany.from).toBeLessThanOrEqual(0);
+    expect(wholeMany.to).toBeGreaterThan(145);
+
+    // Con huecos largos de reloj inactivo (p. ej. 13 velas reales + 120 s sin trades),
+    // las velas reales NUNCA se expulsan hacia el extremo izquierdo
+    const idle = computeLiveRange({ dataCount: 13, total: 133, widthPx: 960, mode: "fresh" });
+    const idleSpan = idle.to - idle.from;
+    const firstRealPos = (0 - idle.from) / idleSpan;
+    const lastRealPos = (12 - idle.from) / idleSpan;
+    expect(firstRealPos).toBeGreaterThan(0.35);
+    expect(lastRealPos).toBeGreaterThan(0.55);
+    expect(lastRealPos).toBeLessThan(0.86);
+
+    // canShowAxisLabel evita colisiones de etiquetas próximas en el eje derecho
+    expect(canShowAxisLabel(0.00000176, [0.00000175], 2e-7)).toBe(false);
+    expect(canShowAxisLabel(0.00000162, [0.00000176], 2e-7)).toBe(true);
+  });
+
+  it("Instant Trade prefs: compatibilidad con formato antiguo (desecha opacity/blur), clamp con uiZoom 1.14 y resize por bordes", () => {
+    const migrated = parseInstantPrefs({ x: 180, y: 120, opacity: 0.65, blur: 24, min: false });
+    expect(migrated).toEqual({ x: 180, y: 120, w: INSTANT_DEFAULT_W, h: INSTANT_DEFAULT_H, min: false, walletsOpen: true });
+    const rawJson = serializeInstantPrefs(migrated);
+    expect(rawJson).not.toContain("opacity");
+    expect(rawJson).not.toContain("blur");
+
+    // Clamp a 1920x1080 con zoom 1.14 (viewport lógico ~1684x947) y a 1024x768 con zoom 1
+    const c1920 = clampInstantRect({ x: 2000, y: 1500, w: 420, h: 520 }, { width: 1920, height: 1080, zoom: 1.14, min: false });
+    expect(c1920.x + c1920.w).toBeLessThanOrEqual(Math.ceil(1920 / 1.14));
+    expect(c1920.y + c1920.h).toBeLessThanOrEqual(Math.ceil(1080 / 1.14) - 30);
+
+    const c1024 = clampInstantRect({ x: 900, y: 700, w: 600, h: 900 }, { width: 1024, height: 768, zoom: 1, min: false });
+    expect(c1024.w).toBeLessThanOrEqual(560);
+    expect(c1024.x + c1024.w).toBeLessThanOrEqual(1024);
+    expect(c1024.y + c1024.h).toBeLessThanOrEqual(768 - 30);
+
+    // Ajustes abiertos estando minimizado en esquina inferior derecha se mantienen dentro de pantalla
+    const cMinSettings = clampInstantRect({ x: 1050, y: 670, w: 336, h: 492 }, { width: 1280, height: 720, zoom: 1, min: true, settingsOpen: true });
+    expect(cMinSettings.x + 336).toBeLessThanOrEqual(1280);
+    expect(cMinSettings.y + 400).toBeLessThanOrEqual(720 - 30);
+
+    // Resize por borde oeste fija el borde derecho; resize mínimo respeta INSTANT_MIN_W/H
+    const rWest = resizeInstantRect({ x: 500, y: 100, w: 340, h: 460 }, "w", -60, 0, { width: 1280, height: 720, zoom: 1 });
+    expect(rWest.x + rWest.w).toBe(840);
+    expect(rWest.w).toBe(400);
+
+    const rSmall = resizeInstantRect({ x: 100, y: 100, w: 340, h: 460 }, "se", -400, -400, { width: 1280, height: 720, zoom: 1 });
+    expect(rSmall.w).toBe(INSTANT_MIN_W);
+    expect(rSmall.h).toBe(INSTANT_MIN_H);
+  });
+
+  it("Instant Trade ajustes personales: valida límites reales y solo construye parche con claves personales modificadas", () => {
+    const baseline = { slippageBuyPct: 50, slippageSellPct: 50, priorityFeeSol: 0.0001, jitoTipSol: 0.001, jitoEnabled: true };
+    const ok = validateInstantTradingDraft({ buy: "37,5", sell: "50", prio: "0,00025", jitoTip: "0,002", presets: ["0,07", "0,1", "0,25", "0,5"] }, true);
+    expect(ok.valid).toBe(true);
+    const patch = buildPersonalSettingsPatch(baseline, ok.parsed);
+    expect(patch).toEqual({ slippageBuyPct: 37.5, priorityFeeSol: 0.00025, jitoTipSol: 0.002 });
+    expect("slippageSellPct" in patch).toBe(false);
+    expect("jitoEnabled" in patch).toBe(false);
+    expect("jitoBundleTipSol" in patch).toBe(false);
+
+    // Con Jito activo rechaza propina 0; con Jito apagado acepta 0; rechaza slippage > 100 y priority > 0,1
+    const badJitoOn = validateInstantTradingDraft({ buy: "50", sell: "50", prio: "0,0001", jitoTip: "0", presets: ["0,05", "0,1", "0,25", "0,5"] }, true);
+    expect(badJitoOn.valid).toBe(false);
+    expect(badJitoOn.errors.jitoTip).toBeTruthy();
+
+    const okJitoOff = validateInstantTradingDraft({ buy: "50", sell: "50", prio: "0,0001", jitoTip: "0", presets: ["0,05", "0,1", "0,25", "0,5"] }, false);
+    expect(okJitoOff.valid).toBe(true);
+
+    const badLimits = validateInstantTradingDraft({ buy: "101", sell: "0", prio: "0,2", jitoTip: "2", presets: ["0", "0,1", "-1", "0,5"] }, false);
+    expect(badLimits.valid).toBe(false);
+    expect(badLimits.errors.buy).toBeTruthy();
+    expect(badLimits.errors.sell).toBeTruthy();
+    expect(badLimits.errors.prio).toBeTruthy();
+    expect(badLimits.errors.jitoTip).toBeTruthy();
+    expect(badLimits.errors.presets[0]).toBeTruthy();
+    expect(badLimits.errors.presets[2]).toBeTruthy();
   });
 });

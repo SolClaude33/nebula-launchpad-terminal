@@ -33,20 +33,21 @@ Dirección visual del producto real de Nox (`apps/web`). Toma como base las deci
   - `1024x768`: 0 scroll horizontal y accesibilidad WCAG 2.1 AA (axe sin violaciones serias ni críticas).
 
 ## Gráficos (Live y Simulación del plan)
-- **Lógica compartida (`apps/web/src/lib/chart-theme.ts`):**
-  - Espaciado uniforme limitado en píxeles (`maxBarSpacing: 15`) incluso con 1 a 5 operaciones: nunca bloques gigantes de `fitContent`.
+- **Lógica compartida (`apps/web/src/lib/chart-math.ts` y `chart-theme.ts`):**
   - Escala Y adaptativa honesta: rango mínimo del 8 % del valor para no exagerar microcambios, y solo integra objetivos cercanos (`+35 %` / `-30 %`) para no aplastar las velas.
-  - Formateo dinámico de eje Y según el rango visible para evitar etiquetas repetidas por redondeo.
-- **Gráfico Live (`price-chart.tsx`):**
+  - Formateo dinámico de eje Y y precio unificado (`formatTokenPrice` / `formatAxisValue`) sin etiquetas repetidas por redondeo.
+- **Gráfico Live (`price-chart.tsx`, `live-chart-math.ts`, `live-chart-theme.ts`):**
+  - Acabado profesional de trading separado de la simulación: encuadre deliberado en zona centro-derecha con margen de avance útil (`computeLiveRange`, `maxBarSpacing: 22`) adaptado a la actividad real y al ancho, velas nítidas con mechas y volumen legible en banda inferior (`0.34` alfa), cuadrícula y cruz discretas y eje derecho sin colisiones de etiquetas.
   - Marco automático por defecto: `1s` en tokens nuevos (< 20 min) y `15s` en anteriores; conserva `Todo` con historial paginado, horas locales y no recentra al recibir trades ni al redimensionar tras zoom/arrastre manual.
-  - Selector `MCap` | `Precio` con unidades, líneas horizontales y tooltip coherentes.
+  - Selector `MCap` | `Precio` con unidades, líneas horizontales y tooltip coherentes con `TokenBar`.
   - Marcadores agrupados y discretos que no tapan velas, con detalle de wallet/lado/SOL al pasar el ratón. Maximizable y restaurable.
 - **Gráfico de simulación (`plan-chart.tsx`):**
+  - Espaciado uniforme limitado en píxeles (`maxBarSpacing: 15`) incluso con 1 a 5 operaciones: nunca bloques gigantes de `fitContent`.
   - Vistas `1 s` (tiempo real honesto con huecos) y `Por operación` (separa eventos del mismo segundo).
   - Reproducción `1x` | `2x` | `5x` | `10x` con pausa y reinicio, maximizable, detalle de wallet y market cap tras cada operación, y aviso permanente `Simulación · sin otros compradores`.
 
 ## Live Workspace y Asistente
-- **Live Workspace:** Tres distribuciones guardadas por cuenta: `Clásica` (defecto: gráfico grande, actividad abajo con Mis wallets, Holders y Todos los trades, Operar a la derecha), `Pro` (conserva lista lateral de trades y separadores ajustables) y `Focus` (gráfico maximizado con salida obvia y `Escape`). Instant Trade minimizado nunca tapa el gráfico.
+- **Live Workspace:** Tres distribuciones guardadas por cuenta: `Clásica` (defecto: gráfico grande, actividad abajo con Mis wallets, Holders y Todos los trades, Operar a la derecha), `Pro` (conserva lista lateral de trades y separadores ajustables) y `Focus` (gráfico maximizado con salida obvia y `Escape`). Instant Trade minimizado nunca tapa el gráfico; expandido es redimensionable en ancho y alto por bordes/esquinas o teclado, permite plegar/desplegar su lista de wallets sin mutar `useLive.picked` e incluye ajustes personales de trading reales (slippage compra/venta, priority fee, propina Jito y montos rápidos compartidos).
 - **Asistente:** Modo `Guiado` (5 pasos) y modo `Compacto` opcional de una pantalla compartiendo exactamente el mismo borrador, validaciones, guardas de seguridad y prevuelo. Edición múltiple explícita en Wallets que protege la dev y nunca activa ventas imprevistas.
 - **Errores accionables (6002/6003):** Tarjeta estructurada con wallet, causa, código, estimación, límite, slippage, cotización al ejecutar (solo si documentada) y enlace a tx si existe. Botón manual «Nueva cotización» separado de «Ejecutar», sin reenvíos ni órdenes automáticas, y diferenciación estricta entre pendiente y fallida.
 
