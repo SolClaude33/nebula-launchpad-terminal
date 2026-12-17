@@ -696,13 +696,26 @@ test("v0.9 · informe persistente de ejecución exclusivo de admin en Live y Lan
   await expect(reportPanel).toContainText("Fee red:");
   await expect(reportPanel).toContainText(/neutra|favorable|adversa|Conciliada/);
 
-  // Expandir la primera fila de wallet para ver cotización previa, ejecución y tiempos
+  // Expandir la primera fila de wallet para ver cotización previa, ejecución y tiempos (incluida Emisión)
   const firstWalletBtn = reportPanel.locator("table tbody button").first();
   await firstWalletBtn.click();
   await expect(firstWalletBtn).toHaveAttribute("aria-expanded", "true");
   await expect(reportPanel).toContainText("Cotización previa (intento enviado)");
   await expect(reportPanel).toContainText("Ejecución y costes por firma");
   await expect(reportPanel).toContainText("Tiempos, reintentos y motivo");
+  await expect(reportPanel).toContainText("Emisión:");
+
+  // Si hay una sección de Venta de E2E-12/13, desplegarla y verificar Bruto venta y conciliación
+  const sellSectionBtn = reportPanel.locator("button", { hasText: /^Venta ·/ }).first();
+  if ((await sellSectionBtn.count()) > 0) {
+    await sellSectionBtn.click();
+    await expect(sellSectionBtn).toHaveAttribute("aria-expanded", "true");
+    await expect(reportPanel).toContainText("Bruto venta:");
+  }
+
+  // Refresco manual (con aborto seguro) sigue mostrando el informe actualizado
+  await reportPanel.getByRole("button", { name: "Actualizar" }).click();
+  await expect(reportPanel).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
 
   // Recargar la página y comprobar que el informe sigue consultable para el admin
   await page.reload();
@@ -710,8 +723,9 @@ test("v0.9 · informe persistente de ejecución exclusivo de admin en Live y Lan
   await page.getByRole("tab", { name: "Informe" }).click();
   await expect(page.locator("#panel-report")).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
 
-  // 2) Admin: abrir /launches, desplegar «Informe» del lanzamiento $LIVE y comprobar persistencia
+  // 2) Admin: abrir /launches, comprobar versión v0.9.0 en barra lateral y desplegar «Informe» del lanzamiento $LIVE
   await page.goto("/launches");
+  await expect(page.getByRole("complementary", { name: "Navegación principal" })).toContainText("v0.9.0");
   const liveRow = page.locator("li", { hasText: "$LIVE" }).first();
   await expect(liveRow).toBeVisible({ timeout: 15_000 });
   const toggleBtn = liveRow.getByRole("button", { name: "Informe" });

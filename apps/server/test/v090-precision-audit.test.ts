@@ -15,6 +15,7 @@ import { MockLedger, MOCK_ATA_RENT } from "../src/chain/mock";
 import type { RawTx } from "../src/chain/types";
 import { mergeSeconds, candlesOf, mcToValue, type Point } from "../../web/src/lib/live-candles";
 import { formatLiveAxisValue } from "../../web/src/lib/live-chart-math";
+import { createAdminReportGuard } from "../../web/src/lib/admin-report-guard";
 import { makeApp } from "./helpers";
 
 const PNG_1X1 = Buffer.from(
@@ -505,5 +506,714 @@ describe("v0.9 · Fidelidad de velas Live (deduplicación seq, tardíos, marcos,
     // Valores positivos reales siguen formateándose con la precisión normalizada
     expect(formatLiveAxisValue(4500, { metric: "mc", usd: true, span: 1200 })).toBe("$4,5K");
     expect(formatLiveAxisValue(0.00000176, { metric: "price", usd: true, span: 3.2e-7 })).toBe("$0,0₅176");
+  });
+});
+
+describe("v0.9 · Regresiones Ronda 1 Codex (recuperación, evidencia parcial, costes de reintento, tiempos y guarda UI)", () => {
+  it("Hallazgo 2 · tx-meta no marca conciliada una venta parcial ni devuelve bruto como neto ni atribuye residuos ajenos al rent", () => {
+    // 2a) Venta solo con tokenDeltas negativos (sin deltas de SOL ni evento): pending, resultValue null, grossIn conservado
+    const onlyTokensTx: RawTx = {
+      signature: "sigSellOnlyTok",
+      slot: 200,
+      blockTime: 1_700_000_200,
+      err: null,
+      logs: [],
+      tokenDeltas: { Wallet1: { Mint1: -5_000_000n } },
+    };
+    const rOnlyTok = reconcileTradeFromTx(onlyTokensTx, { mint: "Mint1", wallet: "Wallet1", side: "sell", events: [] });
+    expect(rOnlyTok.reconciled).toBe(false);
+    expect(rOnlyTok.resultValue).toBeNull();
+    expect(rOnlyTok.grossIn).toBe(5_000_000n);
+    expect(rOnlyTok.grossOut).toBeNull();
+    expect(rOnlyTok.netSolDelta).toBeNull();
+
+    // 2b) Venta solo con evento de 100_000 lamports pero SIN tx.deltas: NUNCA devolver 100_000 como neto
+    const onlyEventTx: RawTx = {
+      signature: "sigSellOnlyEvt",
+      slot: 201,
+      blockTime: 1_700_000_201,
+      err: null,
+      logs: [],
+    };
+    const rOnlyEvt = reconcileTradeFromTx(onlyEventTx, {
+      mint: "Mint1",
+      wallet: "Wallet1",
+      side: "sell",
+      events: [
+        {
+          kind: "trade",
+          index: 0,
+          venue: "curve",
+          mint: "Mint1",
+          side: "sell",
+          lamports: 100_000n,
+          feeLamports: 1_000n,
+          tokens: 5_000_000n,
+          user: "Wallet1",
+          ts: 1_700_000_201_000,
+          marketCapLamports: 30_000_000_000n,
+        },
+      ],
+    });
+    expect(rOnlyEvt.reconciled).toBe(false);
+    expect(rOnlyEvt.grossIn).toBe(5_000_000n);
+    expect(rOnlyEvt.grossOut).toBe(100_000n);
+    expect(rOnlyEvt.netSolDelta).toBeNull();
+    expect(rOnlyEvt.resultValue).toBeNull();
+
+    // 2c) Compra con SOL gastado pero sin tokens recibidos: NO conciliada, resultValue null
+    const buyMissingTokTx: RawTx = {
+      signature: "sigBuyNoTok",
+      slot: 202,
+      blockTime: 1_700_000_202,
+      err: null,
+      logs: [],
+      fee: 5_000n,
+      deltas: { Wallet1: -100_005_000n },
+    };
+    const rBuyNoTok = reconcileTradeFromTx(buyMissingTokTx, { mint: "Mint1", wallet: "Wallet1", side: "buy", events: [] });
+    expect(rBuyNoTok.reconciled).toBe(false);
+    expect(rBuyNoTok.resultValue).toBeNull();
+    expect(rBuyNoTok.netSolDelta).toBe(-100_005_000n);
+
+    // 2d) Residuo plausible de ATA rent se etiqueta como estimado (`rentEstimated: true`);
+    //     residuo atípico (+0,5 SOL transferencia simultánea) va a `otherSolLamports`, NO a `rentLamports`.
+    const plausibleRentTx: RawTx = {
+      signature: "sigBuyRent",
+      slot: 203,
+      blockTime: 1_700_000_203,
+      err: null,
+      logs: [],
+      fee: 5_000n,
+      deltas: { Wallet1: -(100_000_000n + 5_000n + MOCK_ATA_RENT) },
+      tokenDeltas: { Wallet1: { Mint1: 2_000_000n } },
+    };
+    const rRent = reconcileTradeFromTx(plausibleRentTx, {
+      mint: "Mint1",
+      wallet: "Wallet1",
+      side: "buy",
+      events: [
+        {
+          kind: "trade",
+          index: 0,
+          venue: "curve",
+          mint: "Mint1",
+          side: "buy",
+          lamports: 100_000_000n,
+          feeLamports: 1_000_000n,
+          tokens: 2_000_000n,
+          user: "Wallet1",
+          ts: 1_700_000_203_000,
+          marketCapLamports: 30_000_000_000n,
+        },
+      ],
+    });
+    expect(rRent.reconciled).toBe(true);
+    expect(rRent.rentLamports).toBe(MOCK_ATA_RENT);
+    expect(rRent.rentEstimated).toBe(true);
+    expect(rRent.otherSolLamports).toBe(0n);
+
+    const largeResidualTx: RawTx = {
+      signature: "sigBuyOther",
+      slot: 204,
+      blockTime: 1_700_000_204,
+      err: null,
+      logs: [],
+      fee: 5_000n,
+      // Wallet paga 0,1 SOL de compra + 5000 fee pero recibe 0,5 SOL en otra instrucción de la misma tx
+      deltas: { Wallet1: 500_000_000n - 100_000_000n - 5_000n },
+      tokenDeltas: { Wallet1: { Mint1: 2_000_000n } },
+    };
+    const rOther = reconcileTradeFromTx(largeResidualTx, {
+      mint: "Mint1",
+      wallet: "Wallet1",
+      side: "buy",
+      events: [
+        {
+          kind: "trade",
+          index: 0,
+          venue: "curve",
+          mint: "Mint1",
+          side: "buy",
+          lamports: 100_000_000n,
+          feeLamports: 1_000_000n,
+          tokens: 2_000_000n,
+          user: "Wallet1",
+          ts: 1_700_000_204_000,
+          marketCapLamports: 30_000_000_000n,
+        },
+      ],
+    });
+    expect(rOther.reconciled).toBe(true);
+    expect(rOther.rentLamports).toBeNull();
+    expect(rOther.rentEstimated).toBe(false);
+    expect(rOther.otherSolLamports).toBe(-500_000_000n);
+  });
+
+  it("Hallazgo 1 · getLaunchReport concilia ventas programadas aunque estén fuera de las últimas 20 órdenes, sin inanición en >20 firmas y con recuperación para usuario normal", async () => {
+    const { app, ctx, call, asNewUser, dataDir } = await makeApp();
+    try {
+      const userA = ctx.uid;
+      const bob = await asNewUser("bob_r1");
+      const chain = ctx.chain.get();
+      const db = ctx.db();
+
+      const wRes = await call("POST", "/api/wallets", { count: 2, labelPrefix: "Rec", role: "trading" });
+      expect(wRes.status).toBe(200);
+      const [devW, buyW] = (wRes.json as { wallets: { id: string; address: string }[] }).wallets;
+      const mint = "MintRecoveryTest111111111111111111111111111";
+      const launchId = "launch_rec_sell";
+      const sellOrderId = "ord_sched_sell_T";
+      const sellSig = "sigSchedSellT";
+      const now = Date.now();
+
+      // Insertar lanzamiento con venta programada OK cuya firma `sellSig` no está en caché kv
+      db.prepare(
+        "INSERT INTO launch(id, user_id, mint, status, config, create_sig, created_at, updated_at) VALUES(?, ?, ?, 'DONE', ?, 'sigCreate1', ?, ?)",
+      ).run(
+        launchId,
+        userA,
+        mint,
+        JSON.stringify({ name: "Rec", symbol: "REC", mode: "pro", devWalletId: devW.id, devBuyLamports: "100000000", slippagePct: 20 }),
+        now - 60_000,
+        now - 60_000,
+      );
+      db.prepare(
+        "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+      ).run(sellOrderId, userA, mint, JSON.stringify({ mode: "parallel", source: "launch", slippagePct: 20 }), now - 50_000, now - 50_000);
+      db.prepare(
+        "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, ?, '5000000', 'OK', ?, NULL)",
+      ).run(sellOrderId, buyW.id, sellSig);
+      db.prepare(
+        "INSERT INTO launch_sell(launch_id, wallet_id, after_ms, pct, status, order_id, updated_at) VALUES(?, ?, 5000, 100, 'OK', ?, ?)",
+      ).run(launchId, buyW.id, sellOrderId, now - 50_000);
+
+      // Crear 25 órdenes más recientes en el mismo mint (de las cuales las 21 primeras son irresolubles)
+      // para demostrar: (a) la venta programada queda fuera de las últimas 20 órdenes, y (b) >20 firmas no sufren inanición
+      const validTailSigs = new Set<string>();
+      for (let i = 0; i < 25; i++) {
+        const oid = `ord_extra_${i}`;
+        const sig = `sigExtra_${i}`;
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(oid, userA, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), now - 40_000 + i * 100, now - 40_000 + i * 100);
+        db.prepare(
+          "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, ?, '1000000', 'OK', ?, NULL)",
+        ).run(oid, buyW.id, sig);
+        if (i >= 21) validTailSigs.add(sig);
+      }
+
+      // Simular RPC que devuelve metadata para `sellSig` (95_000 lamports netos) y las firmas #21..24, pero NO para #0..20
+      const requestedSigs: string[] = [];
+      const origTxs = chain.reader.transactions;
+      const origParse = chain.adapter.parseEvents;
+      chain.reader.transactions = async (sigs: string[]) => {
+        requestedSigs.push(...sigs);
+        const out: RawTx[] = [];
+        for (const s of sigs) {
+          if (s === sellSig) {
+            out.push({
+              signature: sellSig,
+              slot: 500,
+              blockTime: Math.floor(now / 1000),
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [buyW.address]: 95_000n },
+              tokenDeltas: { [buyW.address]: { [mint]: -5_000_000n } },
+            });
+          } else if (validTailSigs.has(s)) {
+            out.push({
+              signature: s,
+              slot: 501,
+              blockTime: Math.floor(now / 1000),
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [buyW.address]: 45_000n },
+              tokenDeltas: { [buyW.address]: { [mint]: -1_000_000n } },
+            });
+          }
+        }
+        return out;
+      };
+      chain.adapter.parseEvents = (tx: RawTx) => {
+        if (tx.signature === sellSig) {
+          return [
+            {
+              kind: "trade",
+              index: 0,
+              venue: "curve",
+              mint,
+              side: "sell",
+              lamports: 100_000n,
+              feeLamports: 1_000n,
+              tokens: 5_000_000n,
+              user: buyW.address,
+              ts: now,
+              marketCapLamports: 30_000_000_000n,
+            },
+          ];
+        }
+        if (validTailSigs.has(tx.signature)) {
+          return [
+            {
+              kind: "trade",
+              index: 0,
+              venue: "curve",
+              mint,
+              side: "sell",
+              lamports: 50_000n,
+              feeLamports: 500n,
+              tokens: 1_000_000n,
+              user: buyW.address,
+              ts: now,
+              marketCapLamports: 30_000_000_000n,
+            },
+          ];
+        }
+        return [];
+      };
+
+      try {
+        // 1a) getLaunchReport concilia la venta programada `sellSig` EN LA PRIMERA CONSULTA (sin necesitar getOrderReport)
+        const rep = await ctx.reports.getLaunchReport(userA, launchId);
+        const sellEntry = rep.entries.find((e) => e.role === "sell");
+        expect(sellEntry).toBeDefined();
+        expect(sellEntry!.fill.reconciliation).toBe("reconciled");
+        expect(sellEntry!.fill.resultValue).toBe("95000");
+        expect(requestedSigs).toContain(sellSig);
+        // Comprueba también que totales parciales están marcados porque dev no tiene tx en este mock
+        expect(rep.totals.isPartial).toBe(true);
+
+        // 1b) >20 firmas con las primeras 21 irresolubles: las últimas 4 (#21..24) NO sufren inanición en reconcilePendingDb
+        const resolvedCount = await ctx.reports.reconcilePendingDb(50, { ignoreBackoff: true });
+        expect(resolvedCount).toBe(4);
+        const tailRow = db.prepare("SELECT result FROM trade_order_item WHERE order_id = 'ord_extra_24'").get() as { result: string | null };
+        expect(tailRow.result).toBe("45000");
+
+        // 1c) Guardas por firma y estado: respuesta tardía vacía NO degrada conciliada ni pisa firma activa
+        await (
+          ctx.reports as unknown as {
+            reconcileSingleOrderItem: (p: {
+              userId: string;
+              orderId: string;
+              mint: string;
+              ord: number;
+              walletId: string;
+              walletAddress: string;
+              side: "sell" | "buy";
+              signature: string;
+            }) => Promise<void>;
+          }
+        ).reconcileSingleOrderItem({
+          userId: userA,
+          orderId: sellOrderId,
+          mint,
+          ord: 0,
+          walletId: buyW.id,
+          walletAddress: buyW.address,
+          side: "sell",
+          signature: "sigDifferentOld",
+        });
+        const afterGuard = await ctx.reports.getOrderReport(userA, sellOrderId);
+        expect(afterGuard.entries[0].fill.reconciliation).toBe("reconciled");
+        expect(afterGuard.entries[0].fill.resultValue).toBe("95000");
+        expect(afterGuard.entries[0].signature).toBe(sellSig);
+
+        // 1d) Usuario normal (bob) recupera `trade_order_item.result` vía recuperación interna SIN pedir /report y SIN reenviar
+        const bobRow = db.prepare("SELECT id FROM app_user WHERE username = 'bob_r1'").get() as { id: string };
+        const bobWRes = await bob.call("POST", "/api/wallets", { count: 1, labelPrefix: "BobRec", role: "trading" });
+        const bobW = (bobWRes.json as { wallets: { id: string; address: string }[] }).wallets[0];
+        const bobOid = "ord_bob_delayed";
+        const bobSig = "sigBobDelayed1";
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(bobOid, bobRow.id, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), now + 500, now + 500);
+        db.prepare(
+          "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, ?, '2000000', 'OK', ?, NULL)",
+        ).run(bobOid, bobW.id, bobSig);
+
+        // Bob NO puede acceder a /report (403)
+        expect((await bob.call("GET", `/api/trade/${bobOid}/report`)).status).toBe(403);
+
+        // Ahora el RPC entrega la metadata de bobSig; reconcilePendingDb recupera su resultado en segundo plano
+        const prevTxFn = chain.reader.transactions;
+        chain.reader.transactions = async (sigs: string[]) => {
+          const base = await prevTxFn(sigs);
+          if (sigs.includes(bobSig)) {
+            base.push({
+              signature: bobSig,
+              slot: 505,
+              blockTime: Math.floor(now / 1000),
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [bobW.address]: 88_000n },
+              tokenDeltas: { [bobW.address]: { [mint]: -2_000_000n } },
+            });
+          }
+          return base;
+        };
+        const prevParseFn = chain.adapter.parseEvents;
+        chain.adapter.parseEvents = (tx: RawTx) => {
+          if (tx.signature === bobSig) {
+            return [
+              {
+                kind: "trade",
+                index: 0,
+                venue: "curve",
+                mint,
+                side: "sell",
+                lamports: 93_000n,
+                feeLamports: 900n,
+                tokens: 2_000_000n,
+                user: bobW.address,
+                ts: now,
+                marketCapLamports: 30_000_000_000n,
+              },
+            ];
+          }
+          return prevParseFn(tx);
+        };
+
+        const recBob = await ctx.reports.reconcilePendingDb(50, { ignoreBackoff: true });
+        expect(recBob).toBeGreaterThanOrEqual(1);
+        const bobOrd = await bob.call("GET", `/api/trade/${bobOid}`);
+        expect(bobOrd.status).toBe(200);
+        expect(bobOrd.json.items[0].result).toBe("88000");
+      } finally {
+        chain.reader.transactions = origTxs;
+        chain.adapter.parseEvents = origParse;
+      }
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Hallazgo 3 · Archiva intentos fallidos en cadena en la misma wallet sin duplicar P&L y evita inanición en pnl.doIndex con FAILED no aterrizados", async () => {
+    const { app, ctx, call, dataDir } = await makeApp();
+    try {
+      const userA = ctx.uid;
+      const chain = ctx.chain.get();
+      const db = ctx.db();
+      const mockLedger = (chain as unknown as { ledger: MockLedger }).ledger;
+
+      const wRes = await call("POST", "/api/wallets", { count: 1, labelPrefix: "Retry", role: "trading" });
+      const [w] = (wRes.json as { wallets: { id: string; address: string }[] }).wallets;
+      await chain.reader.airdrop!(w.address, 2_000_000_000n);
+
+      const mint = "MintRetryAudit11111111111111111111111111111";
+      const idemKey = `launch:l_retry:buy:${w.id}`;
+      const failedSig = "sigPriorFailedOnChain1";
+      const okSig = "sigRetrySucceeded2";
+      const now = Date.now();
+
+      // 3a) Simular intento 1 fallido en cadena en `tx` con `idempotency_key` + `chain_fee` ya indexada
+      mockLedger.record(failedSig, w.address, {
+        fee: 22_000n,
+        pre: new Map([[w.address, mockLedger.balance(w.address) + 22_000n]]),
+        err: { InstructionError: [0, { Custom: 6002 }] },
+      });
+      db.prepare(
+        "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, chain_fee, own_delta, indexed_at, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'FAILED', 22000, 100000, 22000, -22000, ?, ?, ?, ?, ?, ?)",
+      ).run(idemKey, failedSig, now - 5_000, w.address, mint, now - 10_000, now - 5_000, userA);
+
+      // Crear un mint válido en bóveda y en el mock ledger para poder enviar una compra real en el reintento
+      const createdMint = await ctx.vault.createMintKey(userA);
+      const createPrep = await chain.adapter.buildCreateTx({
+        name: "RetryTok",
+        symbol: "RTY",
+        uri: "https://example.com/rty.json",
+        creator: w.address,
+        mint: createdMint,
+        devBuyLamports: 100_000_000n,
+        slippagePct: 20,
+        mayhem: false,
+      });
+      const res = await chain.sender.send(createPrep, {
+        idempotencyKey: idemKey,
+        owner: userA,
+        gen: 0,
+        tipLamports: 50_000n,
+      });
+      expect(res.status).toBe("confirmed");
+      expect(res.timings?.sendMs).toBeGreaterThanOrEqual(0);
+      expect(res.timings?.confirmMs).toBeGreaterThanOrEqual(0);
+
+      // Comprobar que el intento fallido se archivó bajo `:attempt:` y la fila activa se limpió antes de indexar
+      const archived = db
+        .prepare("SELECT idempotency_key, signature, status, chain_fee, tip_lamports FROM tx WHERE idempotency_key LIKE ? AND user_id = ?")
+        .get(`${idemKey}:attempt:%`, userA) as { idempotency_key: string; signature: string; status: string; chain_fee: number; tip_lamports: number } | undefined;
+      expect(archived).toBeDefined();
+      expect(archived!.signature).toBe(failedSig);
+      expect(archived!.status).toBe("FAILED");
+      expect(archived!.chain_fee).toBe(22_000);
+
+      // Indexar: la fila activa recibe su propia fee confirmada y el intento archivado conserva su fee fallida (sin duplicar ni sumar tip fallido)
+      await ctx.pnl.indexOwn();
+      const activeRow = db
+        .prepare("SELECT signature, status, chain_fee, tip_lamports, indexed_at FROM tx WHERE idempotency_key = ? AND user_id = ?")
+        .get(idemKey, userA) as { signature: string; status: string; chain_fee: number; tip_lamports: number; indexed_at: number | null };
+      expect(activeRow.status).toBe("CONFIRMED");
+      expect(activeRow.signature).not.toBe(failedSig);
+      expect(activeRow.indexed_at).not.toBeNull();
+      expect(activeRow.chain_fee).toBeGreaterThan(0);
+
+      // 3b) Informe del lanzamiento suma la fee del intento previo fallido y 0 de propina fallida
+      const lId = "launch_retry_cost";
+      db.prepare(
+        "INSERT INTO launch(id, user_id, mint, status, config, create_sig, created_at, updated_at) VALUES(?, ?, ?, 'DONE', ?, ?, ?, ?)",
+      ).run(
+        lId,
+        userA,
+        mint,
+        JSON.stringify({ name: "Retry", symbol: "RTY", mode: "pro", devWalletId: w.id, devBuyLamports: "0", slippagePct: 20 }),
+        okSig,
+        now,
+        now,
+      );
+      const preOk = new Map(mockLedger.sol);
+      preOk.set(w.address, mockLedger.balance(w.address) + 10_000n);
+      mockLedger.record(okSig, w.address, {
+        fee: 10_000n,
+        pre: preOk,
+      });
+      ctx.reports.recordLaunchItem(userA, lId, mint, "dev", {
+        role: "dev",
+        walletId: w.id,
+        side: "buy",
+        signature: okSig,
+        retries: 2,
+        priorAttempts: [
+          {
+            signature: failedSig,
+            code: "SLIPPAGE",
+            programCode: 6002,
+            errorCategory: "slippage_6002",
+            reason: "Slippage excedido",
+            at: now - 5_000,
+          },
+          {
+            signature: "sigUnlandedPriorAttempt",
+            code: "BLOCKHASH_EXPIRED",
+            programCode: null,
+            errorCategory: "blockhash_expired",
+            reason: "Blockhash caducado",
+            at: now - 4_000,
+          },
+        ],
+      });
+      const rep = await ctx.reports.getLaunchReport(userA, lId);
+      expect(rep.entries[0].priorAttempts).toHaveLength(2);
+      expect(rep.entries[0].priorAttempts[0].fill?.reconciliation).toBe("reconciled");
+      expect(rep.entries[0].priorAttempts[0].fill?.networkFeeLamports).toBe("22000");
+      expect(rep.entries[0].priorAttempts[0].fill?.jitoTipLamports).toBe("0");
+      // El segundo intento no aterrizado no tiene respuesta en RPC -> permanece por conciliar sin inventar fee
+      expect(rep.entries[0].priorAttempts[1].fill?.reconciliation ?? "pending").toBe("pending");
+      // Total de fees = 10_000 (confirmada) + 22_000 (intento previo fallido en cadena) = 32_000
+      expect(rep.totals.networkFeeLamports).toBe("32000");
+      expect(rep.totals.jitoTipLamports).toBe("0");
+
+      // Llega resultado tardío para el intento previo `sigUnlandedPriorAttempt`: se concilia sin pisar `okSig`
+      mockLedger.record("sigUnlandedPriorAttempt", w.address, {
+        fee: 11_000n,
+        pre: new Map([[w.address, mockLedger.balance(w.address) + 11_000n]]),
+        err: { InstructionError: [0, { Custom: 6002 }] },
+      });
+      const repLate = await ctx.reports.getLaunchReport(userA, lId);
+      expect(repLate.entries[0].signature).toBe(okSig);
+      expect(repLate.entries[0].priorAttempts[1].fill?.reconciliation).toBe("reconciled");
+      expect(repLate.entries[0].priorAttempts[1].fill?.networkFeeLamports).toBe("11000");
+      expect(repLate.totals.networkFeeLamports).toBe("43000");
+      expect(repLate.totals.jitoTipLamports).toBe("0");
+
+      // 3c) pnl.doIndex NO sufre inanición con FAILED antiguos que nunca aterrizaron en cadena
+      // Insertar 30 FAILED no aterrizados antiguos (>120s) + 1 CONFIRMED nuevo
+      const oldTs = now - 300_000;
+      for (let i = 0; i < 30; i++) {
+        db.prepare(
+          "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'FAILED', 15000, 50000, ?, ?, ?, ?, ?)",
+        ).run(`unlanded_fail_${i}`, `sigNeverLanded_${i}`, w.address, mint, oldTs, oldTs, userA);
+      }
+      const freshConfSig = "sigFreshConfirmedAfterFails";
+      mockLedger.record(freshConfSig, w.address, {
+        fee: 8_000n,
+        pre: new Map([[w.address, mockLedger.balance(w.address) + 8_000n]]),
+      });
+      db.prepare(
+        "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'CONFIRMED', 8000, 0, ?, ?, ?, ?, ?)",
+      ).run("fresh_conf_1", freshConfSig, w.address, mint, now, now, userA);
+
+      await ctx.pnl.indexOwn();
+      const freshRow = db
+        .prepare("SELECT chain_fee, indexed_at FROM tx WHERE idempotency_key = 'fresh_conf_1' AND user_id = ?")
+        .get(userA) as { chain_fee: number | null; indexed_at: number | null };
+      expect(freshRow.indexed_at).not.toBeNull();
+      expect(freshRow.chain_fee).toBe(8_000);
+
+      // Los FAILED antiguos no aterrizados quedan cerrados con chain_fee = 0, tip = 0 para no repetir RPC infinitamente
+      const settledFail = db
+        .prepare("SELECT chain_fee, tip_lamports, indexed_at FROM tx WHERE idempotency_key = 'unlanded_fail_0' AND user_id = ?")
+        .get(userA) as { chain_fee: number | null; tip_lamports: number | null; indexed_at: number | null };
+      expect(settledFail.indexed_at).not.toBeNull();
+      expect(settledFail.chain_fee).toBe(0);
+      expect(settledFail.tip_lamports).toBe(0);
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Hallazgo 4 · Tiempos reales (sin confirmMs en fallidas/pending) y resiliencia si falla el registro del informe", async () => {
+    const { app, ctx, call, dataDir } = await makeApp();
+    try {
+      const userA = ctx.uid;
+      const chain = ctx.chain.get();
+      const mockLedger = (chain as unknown as { ledger: MockLedger }).ledger;
+
+      const devRes = await call("POST", "/api/wallets", { count: 1, labelPrefix: "TmDev", role: "dev" });
+      const trRes = await call("POST", "/api/wallets", { count: 1, labelPrefix: "TmTr", role: "trading" });
+      const [w1] = (devRes.json as { wallets: { id: string; address: string }[] }).wallets;
+      const [w2] = (trRes.json as { wallets: { id: string; address: string }[] }).wallets;
+      await chain.reader.airdrop!(w1.address, 2_000_000_000n);
+      await chain.reader.airdrop!(w2.address, 2_000_000_000n);
+
+      const up = await call("POST", "/api/launches/media", { fileB64: PNG_1X1.toString("base64"), contentType: "image/png" });
+      const { cid } = up.json as { cid: string };
+      const draftId = `timing_${randomUUID().slice(0, 10)}`;
+      const lRes = await call("POST", "/api/launches/launch", {
+        draftId,
+        name: "TimeTest",
+        symbol: "TMT",
+        description: "Test de tiempos",
+        imageCid: cid,
+        links: { x: "", telegram: "", web: "" },
+        devWalletId: w1.id,
+        devBuyLamports: "100000000",
+        mode: "manual",
+        bundle: [],
+        holders: [],
+        slippagePct: 20,
+        mayhem: false,
+        feeMode: "creator",
+      });
+      expect(lRes.status).toBe(200);
+      const launched = await ctx.launches.waitIdle(draftId);
+
+      // 4a) Orden confirmada -> mide prepareMs, sendMs y confirmMs reales
+      const okOid = randomUUID();
+      await ctx.trading.create(userA, {
+        id: okOid,
+        mint: launched.mint,
+        side: "buy",
+        walletIds: [w1.id],
+        lamportsEach: "30000000",
+        slippagePct: 20,
+        mode: "parallel",
+        source: "ticket",
+      });
+      const okDone = await ctx.trading.waitIdle(okOid, 15_000, userA);
+      expect(okDone.items[0].status).toBe("OK");
+      const okRep = await ctx.reports.getOrderReport(userA, okOid);
+      expect(okRep.entries[0].timings?.prepareMs).toBeGreaterThanOrEqual(0);
+      expect(okRep.entries[0].timings?.sendMs).toBeGreaterThanOrEqual(0);
+      expect(okRep.entries[0].timings?.confirmMs).toBeGreaterThanOrEqual(0);
+
+      // 4b) Orden que falla con SLIPPAGE y orden que queda PENDING por RPC_DOWN -> NUNCA fabrican confirmMs
+      mockLedger.failures.push("SLIPPAGE");
+      const failOid = randomUUID();
+      await ctx.trading.create(userA, {
+        id: failOid,
+        mint: launched.mint,
+        side: "buy",
+        walletIds: [w1.id],
+        lamportsEach: "30000000",
+        slippagePct: 10,
+        mode: "parallel",
+        source: "ticket",
+      });
+      const failDone = await ctx.trading.waitIdle(failOid, 15_000, userA);
+      expect(failDone.items[0].status).toBe("FAILED");
+      const failRep = await ctx.reports.getOrderReport(userA, failOid);
+      expect(failRep.entries[0].timings?.prepareMs).toBeGreaterThanOrEqual(0);
+      expect(failRep.entries[0].timings?.confirmMs ?? null).toBeNull();
+
+      mockLedger.failures.push("RPC_DOWN");
+      const pendOid = randomUUID();
+      await ctx.trading.create(userA, {
+        id: pendOid,
+        mint: launched.mint,
+        side: "buy",
+        walletIds: [w2.id],
+        lamportsEach: "30000000",
+        slippagePct: 20,
+        mode: "parallel",
+        source: "ticket",
+      });
+      const pendDone = await ctx.trading.waitIdle(pendOid, 15_000, userA);
+      expect(pendDone.status).toBe("PAUSED");
+      const pendRep = await ctx.reports.getOrderReport(userA, pendOid);
+      expect(pendRep.entries[0].timings?.confirmMs ?? null).toBeNull();
+
+      // 4c) Si `reports.recordOrderItem` lanza un error, las transacciones confirmadas siguen OK y no pausan las demás wallets
+      const origRec = ctx.reports.recordOrderItem.bind(ctx.reports);
+      ctx.reports.recordOrderItem = () => {
+        throw new Error("fallo simulado de escritura de informe");
+      };
+      try {
+        const resOid = randomUUID();
+        await ctx.trading.create(userA, {
+          id: resOid,
+          mint: launched.mint,
+          side: "buy",
+          walletIds: [w1.id, w2.id],
+          lamportsEach: "30000000",
+          slippagePct: 20,
+          mode: "parallel",
+          source: "ticket",
+        });
+        const resDone = await ctx.trading.waitIdle(resOid, 15_000, userA);
+        expect(resDone.status).toBe("COMPLETED");
+        expect(resDone.items.every((it) => it.status === "OK")).toBe(true);
+      } finally {
+        ctx.reports.recordOrderItem = origRec;
+      }
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Hallazgo 5 · createAdminReportGuard aborta refrescos manuales en vuelo y descarta respuestas tras revocación o cambio de cuenta/recurso", () => {
+    const guard = createAdminReportGuard();
+    const keyAdminMintA = "1:admin1:mint:MintA";
+    guard.setContext(keyAdminMintA);
+
+    // Carga inicial seguida de refresco manual: el refresco aborta la carga inicial
+    const tInit = guard.begin(keyAdminMintA);
+    const tRefresh = guard.begin(keyAdminMintA);
+    expect(tInit.signal.aborted).toBe(true);
+    expect(guard.isCurrent(tInit, "admin1", "admin1")).toBe(false);
+    expect(tRefresh.signal.aborted).toBe(false);
+    expect(guard.isCurrent(tRefresh, "admin1", "admin1")).toBe(true);
+
+    // Revocación de rol en mitad del refresco manual (incluso antes de setContext)
+    expect(guard.isCurrent(tRefresh, null, "admin1")).toBe(false);
+    // Cambio de cuenta (admin2) en mitad del refresco manual
+    expect(guard.isCurrent(tRefresh, "admin2", "admin1")).toBe(false);
+
+    // Cambio de contexto por pérdida de rol o cambio de mint: aborta señal y descarta respuesta tardía
+    guard.setContext("0:admin1:mint:MintA");
+    expect(tRefresh.signal.aborted).toBe(true);
+    expect(guard.isCurrent(tRefresh, "admin1", "admin1")).toBe(false);
+
+    // Cambio de mint con el mismo admin
+    guard.setContext("1:admin1:mint:MintB");
+    const tMintB = guard.begin("1:admin1:mint:MintB");
+    guard.setContext("1:admin1:mint:MintC");
+    expect(tMintB.signal.aborted).toBe(true);
+    expect(guard.isCurrent(tMintB, "admin1", "admin1")).toBe(false);
   });
 });

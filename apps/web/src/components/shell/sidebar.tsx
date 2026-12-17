@@ -174,7 +174,7 @@ export function Sidebar() {
           <Rocket className="size-4 shrink-0" />
           {!collapsed && LAUNCH.label}
         </Link>
-        {!collapsed && <p className="mt-2 text-center text-[10.5px] text-faint">v0.8.0 · acceso por invitación</p>}
+        {!collapsed && <p className="mt-2 text-center text-[10.5px] text-faint">v0.9.0 · acceso por invitación</p>}
       </div>
     </aside>
   );
