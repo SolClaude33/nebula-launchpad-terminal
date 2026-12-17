@@ -11,6 +11,7 @@ import type { ChainEnv, ChainEvent, ChainReader, CurveQuote, LaunchQuote, Launch
 import { RENT_EXEMPT_MIN_DEFAULT, transferCuLimit, txFee } from "./fees";
 import { chunkTransfers } from "./transfers";
 import { JITO_OFF, bundleTipFor, tipAccountFor, tipFor, type JitoConfig } from "./jito";
+import { extractJitoTipLamports } from "./tx-meta";
 
 const INIT = { vSol: 30_000_000_000n, vTok: 1_073_000_000_000_000n, realTok: 793_100_000_000_000n, supply: 1_000_000_000_000_000n };
 const FEE_BPS = 100n; // total; de ello CREATOR_BPS va a la bóveda del creador
@@ -43,7 +44,7 @@ type Op =
 type MockEvent = ChainEvent extends infer E ? (E extends ChainEvent ? Omit<E, "index"> : never) : never;
 
 const bpsOf = (v: bigint, bps: bigint) => (v * bps) / 10_000n;
-const withSlip = (v: bigint, pct: number, up: boolean) => (up ? v + (v * BigInt(Math.floor(pct * 10))) / 1000n : v - (v * BigInt(Math.floor(pct * 10))) / 1000n);
+const withSlip = (v: bigint, pct: number, up: boolean) => (up ? v + (v * BigInt(Math.floor(pct * 10 + 1e-9))) / 1000n : v - (v * BigInt(Math.floor(pct * 10 + 1e-9))) / 1000n);
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? `${x}n` : x));
 const unjson = (s: string) => JSON.parse(s, (_k, x) => (typeof x === "string" && /^-?\d+n$/.test(x) ? BigInt(x.slice(0, -1)) : x));
 const mcOf = (quote: bigint, token: bigint) => (token > 0n ? (quote * INIT.supply) / token : 0n);
@@ -131,16 +132,59 @@ export class MockLedger {
     this.events = events;
   }
 
-  /** Tras un envío confirmado: lo registra como transacción y avisa a los suscriptores de logs. */
-  record(signature: string, payer: string, extra: { fee?: bigint; pre?: Map<string, bigint> } = {}): RawTx {
+  snapshotTokens(): Map<string, Map<string, bigint>> {
+    const out = new Map<string, Map<string, bigint>>();
+    for (const [mint, owners] of this.tokens) out.set(mint, new Map(owners));
+    return out;
+  }
+
+  /** Tras un envío confirmado (o fallido en cadena): lo registra como transacción y avisa a los suscriptores de logs. */
+  record(
+    signature: string,
+    payer: string,
+    extra: {
+      fee?: bigint;
+      pre?: Map<string, bigint>;
+      post?: Map<string, bigint>;
+      preTokens?: Map<string, Map<string, bigint>>;
+      postTokens?: Map<string, Map<string, bigint>>;
+      err?: unknown;
+    } = {},
+  ): RawTx {
     const events = this.events.splice(0);
+    const err = extra.err ?? null;
     const mentions = new Set<string>([payer, ...events.flatMap((e) => [e.mint, ...(e.kind === "trade" ? [e.user] : [])])]);
+    const postSol = extra.post ?? this.sol;
     const deltas: Record<string, bigint> = {};
-    if (extra.pre) for (const a of new Set([...extra.pre.keys(), ...this.sol.keys()])) {
-      const d = this.balance(a) - (extra.pre.get(a) ?? 0n);
+    if (extra.pre) for (const a of new Set([...extra.pre.keys(), ...postSol.keys()])) {
+      const d = (postSol.get(a) ?? 0n) - (extra.pre.get(a) ?? 0n);
       if (d !== 0n) deltas[a] = d;
     }
-    const tx = { signature, slot: this.txs.length + 1, blockTime: Math.floor(Date.now() / 1000), err: null, logs: events.map((e) => LOG_PREFIX + json(e)), mentions, fee: extra.fee, deltas: extra.pre ? deltas : undefined };
+    const tokenDeltas: Record<string, Record<string, bigint>> = {};
+    if (extra.preTokens) {
+      const postTok = extra.postTokens ?? this.tokens;
+      for (const mint of new Set([...extra.preTokens.keys(), ...postTok.keys()])) {
+        const preM = extra.preTokens.get(mint);
+        const postM = postTok.get(mint);
+        for (const owner of new Set([...(preM?.keys() ?? []), ...(postM?.keys() ?? [])])) {
+          const d = (postM?.get(owner) ?? 0n) - (preM?.get(owner) ?? 0n);
+          if (d !== 0n) (tokenDeltas[owner] ??= {})[mint] = d;
+        }
+      }
+    }
+    const jitoTipLamports = extra.pre ? extractJitoTipLamports(deltas, err) : undefined;
+    const tx: RawTx & { mentions: Set<string> } = {
+      signature,
+      slot: this.txs.length + 1,
+      blockTime: Math.floor(Date.now() / 1000),
+      err,
+      logs: events.map((e) => LOG_PREFIX + json(e)),
+      mentions,
+      fee: extra.fee,
+      deltas: extra.pre ? deltas : undefined,
+      tokenDeltas: extra.preTokens ? tokenDeltas : undefined,
+      jitoTipLamports,
+    };
     this.txs.push(tx);
     for (const m of mentions) for (const cb of this.listeners.get(m) ?? []) cb(tx);
     return tx;
@@ -597,10 +641,11 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         return r.ok ? { status: "simulated", tipLamports: tip, ...(post !== undefined ? { postLamports: post } : {}) } : { status: "failed", code: r.code, message: r.message };
       }
       const pre = new Map(ledger.sol);
+      const preTokens = ledger.snapshotTokens();
       const r = applyWithTip();
       const res: SendResult = r.ok ? { status: "confirmed", signature: `mock${++ledger.seq}`, feeLamports: r.fee, tipLamports: tip } : { status: "failed", code: r.code, message: r.message };
       if (res.status === "confirmed") {
-        ledger.record(res.signature, tx.payer, { fee: r.ok ? r.fee : undefined, pre });
+        ledger.record(res.signature, tx.payer, { fee: r.ok ? r.fee : undefined, pre, preTokens });
         // Igual que el sender real: cada envío propio confirmado queda en la tabla tx (P&L, conciliación)
         const now = Date.now();
         db?.()
@@ -629,7 +674,20 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
       const before = snap();
       const tip = bundleTipFor(cfg);
       const signatures: string[] = [];
-      const staged: { signature: string; payer: string; fee: bigint; pre: Map<string, bigint>; tip: bigint; key: string; kind: PreparedTx["kind"]; mint: string | undefined; held: ReturnType<MockLedger["detachEvents"]> }[] = [];
+      const staged: {
+        signature: string;
+        payer: string;
+        fee: bigint;
+        pre: Map<string, bigint>;
+        post: Map<string, bigint>;
+        preTokens: Map<string, Map<string, bigint>>;
+        postTokens: Map<string, Map<string, bigint>>;
+        tip: bigint;
+        key: string;
+        kind: PreparedTx["kind"];
+        mint: string | undefined;
+        held: ReturnType<MockLedger["detachEvents"]>;
+      }[] = [];
       const restore = () => {
         Object.assign(ledger, before);
         ledger.discardEvents();
@@ -643,6 +701,7 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         const last = i === items.length - 1;
         const payer = items[i].tx.payer;
         const pre = new Map(ledger.sol);
+        const preTokens = ledger.snapshotTokens();
         const r = ledger.apply(items[i].tx.payload as Op, feeOf(items[i].tx, owner));
         if (!r.ok) {
           restore();
@@ -659,12 +718,25 @@ export function createMockEnv(sign: MessageSigner, ledger = new MockLedger(), pr
         }
         const signature = `mock${++ledger.seq}`;
         signatures.push(signature);
-        staged.push({ signature, payer, fee: r.fee, pre, tip: last ? tip : 0n, key: items[i].idempotencyKey, kind: items[i].tx.kind, mint: items[i].tx.mint, held: ledger.detachEvents() });
+        staged.push({
+          signature,
+          payer,
+          fee: r.fee,
+          pre,
+          post: new Map(ledger.sol),
+          preTokens,
+          postTokens: ledger.snapshotTokens(),
+          tip: last ? tip : 0n,
+          key: items[i].idempotencyKey,
+          kind: items[i].tx.kind,
+          mint: items[i].tx.mint,
+          held: ledger.detachEvents(),
+        });
       }
       const now = Date.now();
       for (const s of staged) {
         ledger.attachEvents(s.held);
-        ledger.record(s.signature, s.payer, { fee: s.fee, pre: s.pre });
+        ledger.record(s.signature, s.payer, { fee: s.fee, pre: s.pre, post: s.post, preTokens: s.preTokens, postTokens: s.postTokens });
         db?.()
           .prepare(
             `INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, ?, ?, 'CONFIRMED', ?, ?, ?, ?, ?, ?, ?)

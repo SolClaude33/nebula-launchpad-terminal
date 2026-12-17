@@ -111,6 +111,10 @@ export type RawTx = {
   /** fee real de la transacción (meta.fee) y variación de SOL por cuenta (post − pre), si se leyó completa */
   fee?: bigint;
   deltas?: Record<string, bigint>;
+  /** Variación exacta de tokens por `(owner -> mint -> delta)` leída de `preTokenBalances`/`postTokenBalances`. */
+  tokenDeltas?: Record<string, Record<string, bigint>>;
+  /** Propina Jito comprobada en cadena hacia las cuentas oficiales de Jito (0n en tx fallidas). */
+  jitoTipLamports?: bigint;
 };
 
 export type TradeEvent = {

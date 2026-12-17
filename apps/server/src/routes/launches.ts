@@ -146,6 +146,11 @@ export const launchRoutes =
     });
     app.delete("/drafts/:id", async (req) => ctx.drafts.remove(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
+    app.get("/launches/:id/report", async (req) => {
+      const { id } = z.object({ id: z.string() }).parse(req.params);
+      return ctx.reports.getLaunchReport(uid(req), id);
+    });
+
     app.get("/launches/:id", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
       return ctx.launches.view(uid(req), id);

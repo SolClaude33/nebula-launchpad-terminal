@@ -21,6 +21,8 @@ import { claimId } from "./client-ids";
 import { assertActive, generation, isActive } from "./active";
 import { isValidAddress } from "./chain/transfers";
 import { type FeeShares, toFeeShares } from "./fee-share";
+import { extractProgramCode } from "./chain/sender";
+import type { ExecutionReports, StoredQuote } from "./execution-report";
 
 const url = z.string().trim().max(200).refine((v) => v === "" || /^https?:\/\/\S+$/.test(v), "URL completa, con https://");
 /** Una venta por tiempo va como pronto 1 s después de la compra de su wallet y como tarde 5 min tras la creación. */
@@ -251,6 +253,26 @@ export class Launches {
     this.feeShares = service;
   }
 
+  /** Informe persistente de ejecución (cotización real, tiempos, conciliación por firma). */
+  private reports?: ExecutionReports;
+  attachReports(service: ExecutionReports) {
+    this.reports = service;
+  }
+
+  private quoteOf(tx: PreparedTx, quotedAt: number): StoredQuote | null {
+    return tx.quote
+      ? {
+          amountIn: tx.quote.amountIn.toString(),
+          expectedOut: tx.quote.amountOut.toString(),
+          limit: tx.quote.limit.toString(),
+          slippagePct: tx.quote.slippagePct,
+          venue: tx.quote.venue,
+          projectedMarketCapLamports: tx.quote.marketCapLamports.toString(),
+          quotedAt,
+        }
+      : null;
+  }
+
   attachPrewatch(fn: (mint: string) => void, kick?: (mint: string) => void) {
     this.prewatch = fn;
     this.kick = kick ?? null;
@@ -433,7 +455,7 @@ export class Launches {
    * adopta (no las reenvía) y sigue con las que falten. Riesgo asumido: si ese bloque se descarta, la compra falla
    * en la cadena y se paga su fee; si la creación acaba confirmándose, se rehace una vez por el camino normal.
    */
-  private early = new Map<string, { stopped: boolean; adopted: boolean; sends: Map<string, { at: number; res: Promise<SendResult> }>; loop: Promise<void> }>();
+  private early = new Map<string, { stopped: boolean; adopted: boolean; sends: Map<string, { at: number; tx: PreparedTx; quotedAt: number; res: Promise<SendResult> }>; loop: Promise<void> }>();
   private startEarly(id: string, cfg: Stored, at: number) {
     try {
       if (this.early.has(id) || cfg.mode !== "pro" || cfg.guard || !cfg.holders.length) return;
@@ -443,7 +465,7 @@ export class Launches {
       const chain = this.chain.get();
       const landedAt = at <= Date.now() && Date.now() - at < LANDED_MAX_AGE_MS ? at : Date.now();
       const owner = this.row(id)!.user_id;
-      const st = { stopped: false, adopted: false, sends: new Map<string, { at: number; res: Promise<SendResult> }>(), loop: Promise.resolve() };
+      const st = { stopped: false, adopted: false, sends: new Map<string, { at: number; tx: PreparedTx; quotedAt: number; res: Promise<SendResult> }>(), loop: Promise.resolve() };
       const live = () => !st.stopped && this.vault.isUnlocked() && this.row(id)?.status === "CREATING";
       st.loop = (async () => {
         const ready = await job;
@@ -461,7 +483,7 @@ export class Launches {
           if (!live() || Date.now() - pre.pre.at >= PRESIGN_TTL_MS) return;
           last = Date.now();
           const res = chain.sender.send(pre.tx, { idempotencyKey: `launch:${id}:buy:${h.walletId}`, owner, gen: this.genOf(id), presigned: pre.pre }).catch((e): SendResult => ({ status: "pending", message: (e as Error).message }));
-          st.sends.set(h.walletId, { at: last, res });
+          st.sends.set(h.walletId, { at: last, tx: pre.tx, quotedAt: pre.pre.at, res });
         }
       })().catch((e) => this.log(`Snipe anticipado de ${id}: ${(e as Error).message}`));
       this.early.set(id, st);
@@ -1081,6 +1103,7 @@ export class Launches {
   async waitIdle(id: string, timeoutMs = 120_000) {
     const t = Date.now();
     while ((this.running.has(id) || ["CREATING", "CREATED", "BUYING"].includes(this.row(id)?.status ?? "")) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
+    await this.reports?.waitPending(`launch:${id}:`, Math.min(5_000, Math.max(200, timeoutMs - (Date.now() - t))));
     return this.show(id);
   }
 
@@ -1284,27 +1307,87 @@ export class Launches {
       logActivity(this.db(), owner, "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${message}`);
       return true;
     }
+    const tBuild = Date.now();
     const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: devAddress, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
     const built = await chain.adapter.buildLaunchBundleBuys({ mint: r.mint, creator: devAddress, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders", buys: cfg.bundle.map((b) => ({ user: this.wallet(owner, b.walletId).address, lamports: BigInt(b.lamports) })) });
+    const builtAt = Date.now();
+    const prepareMs = Math.max(0, builtAt - tBuild);
+    const tSend = Date.now();
     const res = await chain.sender.sendBundle(
       [{ tx, idempotencyKey: `launch:${id}:create` }, ...cfg.bundle.map((b, i) => ({ tx: built[i], idempotencyKey: `launch:${id}:buy:${b.walletId}` }))],
       { owner, gen: this.genOf(id), bundleKey: `launch:${id}:bundle`, onLanded: (at) => this.startEarly(id, cfg, at) },
     );
+    const confirmMs = Math.max(0, Date.now() - tSend);
+    const devBuyZero = BigInt(cfg.devBuyLamports) === 0n;
+    const bundleTip = this.chain.bundleTip(owner);
     if (res.status === "confirmed") {
       remember("confirmed", res.bundleId);
       this.markLanded(id, res.landedAt);
       this.set(id, "CREATED", { create_sig: res.signatures[0] });
       this.nudge(r.mint);
-      // Medido en mainnet: leer aquí los saldos retrasaba el snipe ~0,4 s. Ahora corre aparte.
+      this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+        role: "dev",
+        walletId: cfg.devWalletId,
+        side: "buy",
+        quote: res.reused ? undefined : this.quoteOf(tx, builtAt),
+        timings: res.reused ? undefined : { prepareMs, confirmMs, sentAfterCreateMs: 0 },
+        signature: res.signatures[0] ?? null,
+        expectedTipLamports: "0",
+        fill: { reconciliation: "pending" },
+      }, { preserveExistingQuote: Boolean(res.reused) });
+      if (res.signatures[0]) {
+        this.reports?.scheduleLaunchReconcile({
+          userId: owner,
+          launchId: id,
+          itemKey: "dev",
+          role: "dev",
+          mint: r.mint,
+          walletId: cfg.devWalletId,
+          walletAddress: devAddress,
+          signature: res.signatures[0],
+          devBuyZero,
+          expectedTipLamports: 0n,
+        });
+      }
+      // Medido en mainnet: leer aquí los saldos retrasaba el snipe ~0,4 s. Ahora corre aparte y concilia por firma.
       this.marks.set(
         id,
-        this.markBundleBuys(id, r.mint, res.signatures, res.signatures.map(() => true)).catch((e) => this.log(`Saldos del bundle de ${id}: ${(e as Error).message}`)),
+        this.markBundleBuys(id, r.mint, res.signatures, res.signatures.map(() => true), {
+          built,
+          builtAt,
+          prepareMs,
+          confirmMs,
+          bundleTip,
+          reused: Boolean(res.reused),
+        }).catch((e) => this.log(`Saldos del bundle de ${id}: ${(e as Error).message}`)),
       );
       logActivity(this.db(), owner, "launch.bundle", res.simulated ? `Bundle de $${cfg.symbol} simulado en local: atómico, sin Block Engine y sin bundle_id.` : `Bundle de $${cfg.symbol} aterrizado (${res.bundleId}).`);
       return false;
     }
     if (res.status === "pending") {
       remember("pending", res.bundleId, res.message);
+      this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+        role: "dev",
+        walletId: cfg.devWalletId,
+        side: "buy",
+        quote: this.quoteOf(tx, builtAt),
+        timings: { prepareMs, confirmMs },
+        code: "PENDING",
+        reason: res.message,
+        fill: { reconciliation: "pending" },
+      });
+      cfg.bundle.forEach((b, i) => {
+        this.reports?.recordLaunchItem(owner, id, r.mint, `bundle:${b.walletId}`, {
+          role: "bundle",
+          walletId: b.walletId,
+          side: "buy",
+          quote: this.quoteOf(built[i], builtAt),
+          timings: { prepareMs, confirmMs },
+          code: "PENDING",
+          reason: res.message,
+          fill: { reconciliation: "pending" },
+        });
+      });
       this.pause(id, "CREATING");
       logActivity(this.db(), owner, "launch.bundle", `Bundle de $${cfg.symbol} pendiente: ${res.message}`);
       return true;
@@ -1312,12 +1395,60 @@ export class Launches {
     if (res.status === "partial") {
       remember("partial", res.bundleId, res.message);
       this.set(id, "FAILED", { create_sig: res.ok[0] ? res.signatures[0] : undefined, error: res.message });
-      await this.markBundleBuys(id, r.mint, res.signatures, res.ok);
+      this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+        role: "dev",
+        walletId: cfg.devWalletId,
+        side: "buy",
+        quote: this.quoteOf(tx, builtAt),
+        timings: { prepareMs, confirmMs },
+        signature: res.signatures[0] ?? null,
+        code: res.ok[0] ? null : "SIMULATION_FAILED",
+        reason: res.ok[0] ? null : res.message,
+        fill: { reconciliation: res.signatures[0] ? "pending" : "unavailable" },
+      });
+      if (res.signatures[0]) {
+        this.reports?.scheduleLaunchReconcile({
+          userId: owner,
+          launchId: id,
+          itemKey: "dev",
+          role: "dev",
+          mint: r.mint,
+          walletId: cfg.devWalletId,
+          walletAddress: devAddress,
+          signature: res.signatures[0],
+          devBuyZero,
+          expectedTipLamports: 0n,
+        });
+      }
+      await this.markBundleBuys(id, r.mint, res.signatures, res.ok, { built, builtAt, prepareMs, confirmMs, bundleTip, reused: false });
       this.skipSnipes(id, "El bundle no aterrizó completo: el snipe no se dispara.");
       logActivity(this.db(), owner, "launch.failed", `Bundle de $${cfg.symbol} a medias: ${res.message}`);
       return true;
     }
     remember("failed", null, res.message);
+    const progCode = extractProgramCode(res.message);
+    this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+      role: "dev",
+      walletId: cfg.devWalletId,
+      side: "buy",
+      quote: this.quoteOf(tx, builtAt),
+      timings: { prepareMs, confirmMs },
+      code: res.code,
+      programCode: progCode ?? null,
+      reason: res.message,
+    });
+    cfg.bundle.forEach((b, i) => {
+      this.reports?.recordLaunchItem(owner, id, r.mint, `bundle:${b.walletId}`, {
+        role: "bundle",
+        walletId: b.walletId,
+        side: "buy",
+        quote: this.quoteOf(built[i], builtAt),
+        timings: { prepareMs, confirmMs },
+        code: res.code,
+        programCode: progCode ?? null,
+        reason: res.message,
+      });
+    });
     this.set(id, "FAILED", { error: res.message });
     this.db().prepare("UPDATE launch_buy SET status = 'FAILED', reason = ? WHERE launch_id = ? AND role = 'bundle' AND status = 'PENDING'").run(res.message, id);
     this.skipSnipes(id, "El bundle no se envió: el snipe no se dispara.");
@@ -1325,12 +1456,61 @@ export class Launches {
     return true;
   }
 
-  private async markBundleBuys(id: string, mint: string, signatures: string[], ok: boolean[]) {
+  private async markBundleBuys(
+    id: string,
+    mint: string,
+    signatures: string[],
+    ok: boolean[],
+    meta?: { built: PreparedTx[]; builtAt: number; prepareMs: number; confirmMs: number; bundleTip: bigint; reused: boolean },
+  ) {
     const rows = this.db().prepare("SELECT ord, wallet_id FROM launch_buy WHERE launch_id = ? AND role = 'bundle' ORDER BY ord").all(id) as { ord: number; wallet_id: string }[];
     const upd = this.db().prepare("UPDATE launch_buy SET status = ?, tokens = ?, signature = ?, reason = ? WHERE launch_id = ? AND ord = ?");
-    // Saldos a la vez (no uno tras otro): el snipe espera a que esto termine
-    const reader = this.chain.get().reader;
     const owner = this.row(id)!.user_id;
+    if (this.reports) {
+      for (let i = 0; i < rows.length; i++) {
+        const good = ok[i + 1] === true;
+        const sig = signatures[i + 1] ?? null;
+        const row = rows[i];
+        const w = this.wallet(owner, row.wallet_id);
+        const last = i === rows.length - 1;
+        upd.run(good ? "OK" : "FAILED", null, sig, good ? null : "Esta compra del bundle no se confirmó.", id, row.ord);
+        this.reports.recordLaunchItem(
+          owner,
+          id,
+          mint,
+          `bundle:${row.wallet_id}`,
+          {
+            role: "bundle",
+            walletId: row.wallet_id,
+            side: "buy",
+            quote: meta && !meta.reused && meta.built[i] ? this.quoteOf(meta.built[i], meta.builtAt) : undefined,
+            timings: meta && !meta.reused ? { prepareMs: meta.prepareMs, confirmMs: meta.confirmMs, sentAfterCreateMs: 0 } : undefined,
+            signature: sig,
+            code: good ? null : "SIMULATION_FAILED",
+            reason: good ? null : "Esta compra del bundle no se confirmó.",
+            expectedTipLamports: last && good && meta ? meta.bundleTip.toString() : "0",
+            fill: { reconciliation: sig ? "pending" : "unavailable" },
+          },
+          { preserveExistingQuote: Boolean(meta?.reused) },
+        );
+        if (sig) {
+          this.reports.scheduleLaunchReconcile({
+            userId: owner,
+            launchId: id,
+            itemKey: `bundle:${row.wallet_id}`,
+            role: "bundle",
+            ord: row.ord,
+            mint,
+            walletId: row.wallet_id,
+            walletAddress: w.address,
+            signature: sig,
+            expectedTipLamports: last && good && meta ? meta.bundleTip : 0n,
+          });
+        }
+      }
+      return;
+    }
+    const reader = this.chain.get().reader;
     const tokens = await Promise.all(rows.map((row, i) => (ok[i + 1] === true ? reader.tokenBalance(mint, this.wallet(owner, row.wallet_id).address).catch(() => 0n) : Promise.resolve(null))));
     for (let i = 0; i < rows.length; i++) {
       const good = ok[i + 1] === true;
@@ -1375,14 +1555,88 @@ export class Launches {
         } else if (await chain.reader.accountExists(r.mint)) this.set(id, "CREATED");
         else {
           await chain.launchAlt.status(); // carga la tabla de direcciones (p. ej. tras un reinicio)
+          const tBuild = Date.now();
           const tx = await chain.adapter.buildCreateTx({ name: cfg.name, symbol: cfg.symbol, uri: cfg.uri, creator: dev.address, mint: r.mint, devBuyLamports: BigInt(cfg.devBuyLamports), slippagePct: cfg.slippagePct, mayhem: cfg.mayhem, holderReward: cfg.feeMode === "holders" });
+          const builtAt = Date.now();
+          const prepareMs = Math.max(0, builtAt - tBuild);
+          const tSend = Date.now();
           const res = await chain.sender.send(tx, { idempotencyKey: `launch:${id}:create`, owner, gen, onLanded: (at) => this.startEarly(id, cfg, at) });
+          const confirmMs = Math.max(0, Date.now() - tSend);
+          const devBuyZero = BigInt(cfg.devBuyLamports) === 0n;
+          const createTip = this.chain.tipFor("create", owner);
           if (res.status === "confirmed") {
             if (!res.reused) this.markLanded(id, res.landedAt);
             this.set(id, "CREATED", { create_sig: res.signature });
             this.nudge(r.mint);
-          } else if (res.status === "pending") return this.pause(id, "CREATING");
-          else if (res.status === "failed") {
+            this.reports?.recordLaunchItem(
+              owner,
+              id,
+              r.mint,
+              "dev",
+              {
+                role: "dev",
+                walletId: cfg.devWalletId,
+                side: "buy",
+                quote: res.reused ? undefined : this.quoteOf(tx, builtAt),
+                timings: res.reused ? undefined : { prepareMs, confirmMs, sentAfterCreateMs: 0 },
+                signature: res.signature,
+                expectedTipLamports: (res.tipLamports ?? createTip).toString(),
+                fill: { reconciliation: "pending" },
+              },
+              { preserveExistingQuote: Boolean(res.reused) },
+            );
+            this.reports?.scheduleLaunchReconcile({
+              userId: owner,
+              launchId: id,
+              itemKey: "dev",
+              role: "dev",
+              mint: r.mint,
+              walletId: cfg.devWalletId,
+              walletAddress: dev.address,
+              signature: res.signature,
+              devBuyZero,
+              expectedTipLamports: res.tipLamports ?? createTip,
+            });
+          } else if (res.status === "pending") {
+            this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+              role: "dev",
+              walletId: cfg.devWalletId,
+              side: "buy",
+              quote: this.quoteOf(tx, builtAt),
+              timings: { prepareMs, confirmMs },
+              code: "PENDING",
+              reason: res.message,
+              signature: res.signature ?? null,
+              fill: { reconciliation: "pending" },
+            });
+            return this.pause(id, "CREATING");
+          } else if (res.status === "failed") {
+            const progCode = extractProgramCode(res.message);
+            this.reports?.recordLaunchItem(owner, id, r.mint, "dev", {
+              role: "dev",
+              walletId: cfg.devWalletId,
+              side: "buy",
+              quote: this.quoteOf(tx, builtAt),
+              timings: { prepareMs, confirmMs },
+              code: res.code,
+              programCode: progCode ?? null,
+              reason: res.message,
+              signature: res.signature ?? null,
+            });
+            if (res.signature) {
+              this.reports?.scheduleLaunchReconcile({
+                userId: owner,
+                launchId: id,
+                itemKey: "dev",
+                role: "dev",
+                mint: r.mint,
+                walletId: cfg.devWalletId,
+                walletAddress: dev.address,
+                signature: res.signature,
+                devBuyZero,
+                expectedTipLamports: 0n,
+              });
+            }
             this.set(id, "FAILED", { error: res.message });
             logActivity(this.db(), owner, "launch.failed", `Lanzamiento de $${cfg.symbol} fallido: ${res.message}`);
             return;
@@ -1424,7 +1678,8 @@ export class Launches {
           earlyState.stopped = true;
           earlyState.adopted = true;
         }
-        const earlySends = earlyState?.sends ?? new Map<string, { at: number; res: Promise<SendResult> }>();
+        const earlySends = earlyState?.sends ?? new Map<string, { at: number; tx: PreparedTx; quotedAt: number; res: Promise<SendResult> }>();
+        const buyTip = this.chain.tipFor("buy", owner);
         let usedEarly = 0;
         for (const b of buys) {
           if (this.row(id)!.status !== "BUYING") break;
@@ -1438,23 +1693,118 @@ export class Launches {
             inflight.push(
               (async () => {
                 const key = `launch:${id}:buy:${b.wallet_id}`;
+                let usedTx = sentEarly.tx;
+                let usedQuoteAt = sentEarly.quotedAt;
+                let itemPrepareMs = 0;
+                let itemRetries = 0;
+                let itemSendStart = sentEarly.at;
                 let res = await sentEarly.res;
                 // Falló (p. ej. entró en un bloque que se descartó, o el precio se salió): una vez más, con la
                 // creación ya confirmada y la curva real
                 if (res.status === "failed" && this.row(id)?.status === "BUYING") {
                   try {
+                    const tRebuild = Date.now();
                     const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+                    usedQuoteAt = Date.now();
+                    itemPrepareMs = Math.max(0, usedQuoteAt - tRebuild);
+                    usedTx = fresh;
+                    itemRetries = 1;
                     retried++;
+                    itemSendStart = Date.now();
                     res = await chain.sender.send(fresh, { idempotencyKey: key, owner, gen });
                   } catch (e) {
                     res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
                   }
                 }
+                const itemConfirmMs = Math.max(0, Date.now() - itemSendStart);
+                const sentAfterCreateMs = landedAt ? Math.max(0, itemSendStart - landedAt) : null;
                 if (res.status === "confirmed") {
                   this.nudge(mint);
-                  upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
-                } else if (res.status === "pending") unknownLanding = true;
-                else if (res.status === "failed") upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
+                  if (this.reports) {
+                    upd.run("OK", null, res.signature, null, id, b.ord);
+                    this.reports.recordLaunchItem(
+                      owner,
+                      id,
+                      mint,
+                      `snipe:${b.wallet_id}`,
+                      {
+                        role: "snipe",
+                        walletId: b.wallet_id,
+                        side: "buy",
+                        quote: res.reused ? undefined : this.quoteOf(usedTx, usedQuoteAt),
+                        timings: res.reused ? undefined : { prepareMs: itemPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                        retries: itemRetries,
+                        presigned: itemRetries === 0,
+                        early: true,
+                        signature: res.signature,
+                        expectedTipLamports: (res.tipLamports ?? buyTip).toString(),
+                        fill: { reconciliation: "pending" },
+                      },
+                      { preserveExistingQuote: Boolean(res.reused) },
+                    );
+                    this.reports.scheduleLaunchReconcile({
+                      userId: owner,
+                      launchId: id,
+                      itemKey: `snipe:${b.wallet_id}`,
+                      role: "snipe",
+                      ord: b.ord,
+                      mint,
+                      walletId: b.wallet_id,
+                      walletAddress: w.address,
+                      signature: res.signature,
+                      expectedTipLamports: res.tipLamports ?? buyTip,
+                    });
+                  } else {
+                    upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
+                  }
+                } else if (res.status === "pending") {
+                  this.reports?.recordLaunchItem(owner, id, mint, `snipe:${b.wallet_id}`, {
+                    role: "snipe",
+                    walletId: b.wallet_id,
+                    side: "buy",
+                    quote: this.quoteOf(usedTx, usedQuoteAt),
+                    timings: { prepareMs: itemPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                    retries: itemRetries,
+                    presigned: itemRetries === 0,
+                    early: true,
+                    code: "PENDING",
+                    reason: res.message,
+                    signature: res.signature ?? null,
+                    fill: { reconciliation: "pending" },
+                  });
+                  unknownLanding = true;
+                } else if (res.status === "failed") {
+                  const progCode = extractProgramCode(res.message);
+                  this.reports?.recordLaunchItem(owner, id, mint, `snipe:${b.wallet_id}`, {
+                    role: "snipe",
+                    walletId: b.wallet_id,
+                    side: "buy",
+                    quote: this.quoteOf(usedTx, usedQuoteAt),
+                    timings: { prepareMs: itemPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                    retries: itemRetries,
+                    presigned: itemRetries === 0,
+                    early: true,
+                    code: res.code,
+                    programCode: progCode ?? null,
+                    reason: res.message,
+                    signature: res.signature ?? null,
+                  });
+                  if (res.signature) {
+                    this.reports?.scheduleLaunchReconcile({
+                      userId: owner,
+                      launchId: id,
+                      itemKey: `snipe:${b.wallet_id}`,
+                      role: "snipe",
+                      ord: b.ord,
+                      mint,
+                      walletId: b.wallet_id,
+                      walletAddress: w.address,
+                      signature: res.signature,
+                      expectedTipLamports: 0n,
+                    });
+                  }
+                  upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
+                }
               })().catch((e) => {
                 unknownLanding = true;
                 this.log(`Compra ${b.ord} de ${id}: ${(e as Error).message}`);
@@ -1512,17 +1862,32 @@ export class Launches {
           }
           const w = this.wallet(owner, b.wallet_id);
           let tx: PreparedTx;
+          let quoteAt = 0;
+          let itemPrepareMs = 0;
           // Preparada de antemano y fresca (su blockhash vive ~30–60 s): sale ya. Si no, se arma con la curva real.
           const pre = replacement ?? original;
           const presigned = pre && Date.now() - pre.pre.at < PRESIGN_TTL_MS ? pre.pre : undefined;
           if (pre && presigned) {
             tx = pre.tx;
+            quoteAt = pre.pre.at;
+            itemPrepareMs = 0;
             usedPrepared++;
             if (replacement) refreshed++;
           } else {
+            const tBuild = Date.now();
             try {
               tx = await chain.adapter.buildBuyTx({ mint: r.mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+              quoteAt = Date.now();
+              itemPrepareMs = Math.max(0, quoteAt - tBuild);
             } catch (e) {
+              this.reports?.recordLaunchItem(owner, id, r.mint, `snipe:${b.wallet_id}`, {
+                role: "snipe",
+                walletId: b.wallet_id,
+                side: "buy",
+                timings: { prepareMs: Math.max(0, Date.now() - tBuild) },
+                code: (e as { code?: string }).code ?? "SIMULATION_FAILED",
+                reason: (e as Error).message,
+              });
               upd.run("FAILED", null, null, (e as Error).message, id, b.ord);
               continue;
             }
@@ -1530,24 +1895,119 @@ export class Launches {
           const mint = r.mint;
           const settle = async () => {
             const key = `launch:${id}:buy:${b.wallet_id}`;
+            let usedTx = tx;
+            let usedQuoteAt = quoteAt;
+            let usedPrepareMs = itemPrepareMs;
+            let itemRetries = 0;
+            let tSendStart = Date.now();
             let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen, ...(presigned ? { presigned } : {}) });
             // La preparada se armó con la curva prevista. Si otros compraron antes y el precio se salió de la
             // tolerancia, falla sin comprar: se rehace UNA vez con la curva real (mismo monto y tolerancia), que es
             // lo que hacía el camino normal. Solo si el lanzamiento sigue en marcha.
             if (presigned && res.status === "failed" && res.code === "SLIPPAGE" && this.row(id)?.status === "BUYING") {
               try {
+                const tRebuild = Date.now();
                 const fresh = await chain.adapter.buildBuyTx({ mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
+                usedQuoteAt = Date.now();
+                usedPrepareMs = Math.max(0, usedQuoteAt - tRebuild);
+                usedTx = fresh;
+                itemRetries = 1;
                 retried++;
+                tSendStart = Date.now();
                 res = await chain.sender.send(fresh, { idempotencyKey: key, owner, gen });
               } catch (e) {
                 res = { status: "failed", code: "SIMULATION_FAILED", message: (e as Error).message };
               }
             }
+            const itemConfirmMs = Math.max(0, Date.now() - tSendStart);
+            const sentAfterCreateMs = landedAt ? Math.max(0, tSendStart - landedAt) : null;
             if (res.status === "confirmed") {
               this.nudge(mint);
-              upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
-            } else if (res.status === "pending") unknownLanding = true;
-            else if (res.status === "failed") upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
+              if (this.reports) {
+                upd.run("OK", null, res.signature, null, id, b.ord);
+                this.reports.recordLaunchItem(
+                  owner,
+                  id,
+                  mint,
+                  `snipe:${b.wallet_id}`,
+                  {
+                    role: "snipe",
+                    walletId: b.wallet_id,
+                    side: "buy",
+                    quote: res.reused ? undefined : this.quoteOf(usedTx, usedQuoteAt),
+                    timings: res.reused ? undefined : { prepareMs: usedPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                    retries: itemRetries,
+                    presigned: Boolean(presigned) && itemRetries === 0,
+                    early: false,
+                    signature: res.signature,
+                    expectedTipLamports: (res.tipLamports ?? buyTip).toString(),
+                    fill: { reconciliation: "pending" },
+                  },
+                  { preserveExistingQuote: Boolean(res.reused) },
+                );
+                this.reports.scheduleLaunchReconcile({
+                  userId: owner,
+                  launchId: id,
+                  itemKey: `snipe:${b.wallet_id}`,
+                  role: "snipe",
+                  ord: b.ord,
+                  mint,
+                  walletId: b.wallet_id,
+                  walletAddress: w.address,
+                  signature: res.signature,
+                  expectedTipLamports: res.tipLamports ?? buyTip,
+                });
+              } else {
+                upd.run("OK", (await chain.reader.tokenBalance(mint, w.address).catch(() => 0n)).toString(), res.signature, null, id, b.ord);
+              }
+            } else if (res.status === "pending") {
+              this.reports?.recordLaunchItem(owner, id, mint, `snipe:${b.wallet_id}`, {
+                role: "snipe",
+                walletId: b.wallet_id,
+                side: "buy",
+                quote: this.quoteOf(usedTx, usedQuoteAt),
+                timings: { prepareMs: usedPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                retries: itemRetries,
+                presigned: Boolean(presigned) && itemRetries === 0,
+                early: false,
+                code: "PENDING",
+                reason: res.message,
+                signature: res.signature ?? null,
+                fill: { reconciliation: "pending" },
+              });
+              unknownLanding = true;
+            } else if (res.status === "failed") {
+              const progCode = extractProgramCode(res.message);
+              this.reports?.recordLaunchItem(owner, id, mint, `snipe:${b.wallet_id}`, {
+                role: "snipe",
+                walletId: b.wallet_id,
+                side: "buy",
+                quote: this.quoteOf(usedTx, usedQuoteAt),
+                timings: { prepareMs: usedPrepareMs, confirmMs: itemConfirmMs, sentAfterCreateMs },
+                retries: itemRetries,
+                presigned: Boolean(presigned) && itemRetries === 0,
+                early: false,
+                code: res.code,
+                programCode: progCode ?? null,
+                reason: res.message,
+                signature: res.signature ?? null,
+              });
+              if (res.signature) {
+                this.reports?.scheduleLaunchReconcile({
+                  userId: owner,
+                  launchId: id,
+                  itemKey: `snipe:${b.wallet_id}`,
+                  role: "snipe",
+                  ord: b.ord,
+                  mint,
+                  walletId: b.wallet_id,
+                  walletAddress: w.address,
+                  signature: res.signature,
+                  expectedTipLamports: 0n,
+                });
+              }
+              upd.run("FAILED", null, res.signature ?? null, res.message, id, b.ord);
+            }
           };
           if (!pro) {
             await settle();

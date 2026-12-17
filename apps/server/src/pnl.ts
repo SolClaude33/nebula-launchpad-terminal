@@ -21,7 +21,7 @@ const PERIOD_MS: Record<Period, number> = { "24h": 24 * 3600_000, "7d": 7 * 86_4
 const HOUR = 3600_000;
 const DAY = 86_400_000;
 
-type TxRow = { signature: string; kind: string; mint: string | null; fee: number; tip: number; own_delta: number | null; at: number };
+type TxRow = { signature: string; status: string; kind: string; mint: string | null; fee: number; tip: number; own_delta: number | null; at: number };
 type TradeRow = { mint: string; signature: string; side: "buy" | "sell"; lamports: string; tokens: string; fee: string; ts: number };
 
 export class Pnl {
@@ -67,26 +67,37 @@ export class Pnl {
 
   private async doIndex(max: number) {
     const db = this.db();
-    // owner: el indexador recorre los envíos de todas las cuentas; el Δ SOL de cada uno se mide con las wallets de SU dueño
-    const rows = db.prepare("SELECT idempotency_key AS k, signature, mint, user_id FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at LIMIT ?").all(max) as { k: string; signature: string; mint: string | null; user_id: string }[];
+    // owner: el indexador recorre los envíos confirmados y fallidos en cadena (con firma) de todas las cuentas;
+    // el Δ SOL de cada uno se mide con las wallets de SU dueño. En tx fallida se registra fee real y propina 0.
+    const rows = db.prepare("SELECT idempotency_key AS k, status, signature, mint, user_id FROM tx WHERE status IN ('CONFIRMED','FAILED') AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at LIMIT ?").all(max) as { k: string; status: string; signature: string; mint: string | null; user_id: string }[];
     if (rows.length === 0) return 0;
     const chain = this.chain.get();
     const owners = new Map<string, Set<string>>();
     const ownOf = (uid: string) => owners.get(uid) ?? (owners.set(uid, new Set(ownAddresses(db, uid))), owners.get(uid)!);
     // owner: actualiza por clave la fila que se acaba de leer
-    const upd = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, indexed_at = ? WHERE idempotency_key = ?");
+    const updConfirmed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = COALESCE(?, tip_lamports), indexed_at = ? WHERE idempotency_key = ?");
+    // owner: actualiza por clave la fila fallida en cadena que se acaba de leer
+    const updFailed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = 0, indexed_at = ? WHERE idempotency_key = ?");
     for (let i = 0; i < rows.length; i += 50) {
       const chunk = rows.slice(i, i + 50);
       const txs = await chain.reader.transactions(chunk.map((r) => r.signature));
       const bySig = new Map(txs.map((t) => [t.signature, t]));
       for (const r of chunk) {
         const t = bySig.get(r.signature);
-        if (!t || t.fee === undefined || !t.deltas) continue; // aún no visible: se reintenta en la próxima pasada
+        if (!t || t.fee === undefined || !t.deltas) {
+          // Una tx FAILED que nunca aterrizó en cadena (rechazada antes de bloque) no tiene fee en cadena
+          continue;
+        }
         let delta = 0n;
         const own = ownOf(r.user_id);
         for (const [a, d] of Object.entries(t.deltas)) if (own.has(a)) delta += d;
-        upd.run(Number(t.fee), Number(delta), t.blockTime, this.clock(), r.k);
-        if (r.mint) this.live.ingest(r.mint, [t]);
+        if (t.err || r.status === "FAILED") {
+          updFailed.run(Number(t.fee), Number(delta), t.blockTime, this.clock(), r.k);
+        } else {
+          const verifiedTip = t.jitoTipLamports !== undefined ? Number(t.jitoTipLamports) : null;
+          updConfirmed.run(Number(t.fee), Number(delta), t.blockTime, verifiedTip, this.clock(), r.k);
+          if (r.mint) this.live.ingest(r.mint, [t]);
+        }
       }
     }
     return this.pending();
@@ -134,32 +145,33 @@ export class Pnl {
     const trades: TradeRow[] = ownList.length
       ? (db.prepare(`SELECT mint, signature, side, lamports, tokens, fee, ts FROM live_trade WHERE user IN (${ownList.map(() => "?").join(",")}) ORDER BY ts, seq`).all(...ownList) as TradeRow[])
       : [];
-    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND user_id = ?").all(userId) as TxRow[];
+    const txs = db.prepare("SELECT signature, status, kind, mint, COALESCE(chain_fee, CASE WHEN status = 'CONFIRMED' THEN fee_lamports ELSE 0 END, 0) AS fee, CASE WHEN status = 'CONFIRMED' THEN COALESCE(tip_lamports, 0) ELSE 0 END AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE (status = 'CONFIRMED' OR (status = 'FAILED' AND chain_fee IS NOT NULL AND chain_fee > 0)) AND signature IS NOT NULL AND user_id = ?").all(userId) as TxRow[];
 
     // Movimientos de P&L con su fecha, de TODO el historial (los cortes por período los hace quien llama)
     const events: { ts: number; v: number }[] = [];
     const addB = (ts: number, v: number) => void events.push({ ts, v });
 
-    // Posición conjunta por token con coste medio
-    type Pos = { cost: number; tok: number; realizedAll: number; realizedP: number; buysAll: number; feesAll: number; feesP: number; sharingAll: number; sharingP: number; soldInP: boolean };
+    // Posición conjunta por token con coste medio (acumulados enteros en bigint para evitar errores de redondeo)
+    type Pos = { cost: number; tok: number; realizedAll: number; realizedP: number; buysAll: bigint; feesAll: bigint; feesP: bigint; sharingAll: bigint; sharingP: bigint; soldInP: boolean };
     const pos = new Map<string, Pos>();
-    const P = (m: string) => pos.get(m) ?? (pos.set(m, { cost: 0, tok: 0, realizedAll: 0, realizedP: 0, buysAll: 0, feesAll: 0, feesP: 0, sharingAll: 0, sharingP: 0, soldInP: false }), pos.get(m)!);
-    const tradeNet = new Map<string, number>(); // por firma: ventas − compras propias (para el rent)
-    let buys = 0;
-    let sells = 0;
-    let padFees = 0;
+    const P = (m: string) => pos.get(m) ?? (pos.set(m, { cost: 0, tok: 0, realizedAll: 0, realizedP: 0, buysAll: 0n, feesAll: 0n, feesP: 0n, sharingAll: 0n, sharingP: 0n, soldInP: false }), pos.get(m)!);
+    const tradeNet = new Map<string, bigint>(); // por firma: ventas − compras propias (para el rent)
+    let buys = 0n;
+    let sells = 0n;
+    let padFees = 0n;
     let nTrades = 0;
     for (const t of trades) {
       const p = P(t.mint);
-      const l = Number(t.lamports);
+      const lBig = BigInt(t.lamports);
+      const l = Number(lBig);
       const k = Number(t.tokens);
       const inP = t.ts >= start;
-      tradeNet.set(t.signature, (tradeNet.get(t.signature) ?? 0) + (t.side === "sell" ? l : -l));
+      tradeNet.set(t.signature, (tradeNet.get(t.signature) ?? 0n) + (t.side === "sell" ? lBig : -lBig));
       if (t.side === "buy") {
         p.cost += l;
         p.tok += k;
-        p.buysAll += l;
-        if (inP) buys += l;
+        p.buysAll += lBig;
+        if (inP) buys += lBig;
       } else {
         const part = p.tok > 0 ? p.cost * Math.min(1, k / p.tok) : 0;
         const r = l - part;
@@ -168,53 +180,69 @@ export class Pnl {
         p.realizedAll += r;
         addB(t.ts, r);
         if (inP) {
-          sells += l;
+          sells += lBig;
           p.realizedP += r;
           p.soldInP = true;
         }
       }
       if (inP) {
-        padFees += Number(t.fee);
+        padFees += BigInt(t.fee);
         nTrades++;
       }
     }
 
-    let networkFees = 0;
-    let jito = 0; // REQ-DASH-001 · F2 bloque 5: propinas de Jito de los envíos propios (tabla tx)
-    let claims = 0;
-    let rent = 0;
+    let networkFees = 0n;
+    let jito = 0n; // REQ-DASH-001 · F2 bloque 5: propinas de Jito efectivas (nunca de tx fallidas)
+    let claims = 0n;
+    let rent = 0n;
     for (const x of txs) {
       const inP = x.at >= start;
+      const feeBig = BigInt(Math.round(x.fee));
+      const tipBig = x.status === "CONFIRMED" ? BigInt(Math.round(x.tip)) : 0n;
+      const deltaBig = x.own_delta !== null ? BigInt(Math.round(x.own_delta)) : null;
       if (x.mint) {
         const p = P(x.mint);
-        p.feesAll += x.fee + x.tip;
-        if (inP) p.feesP += x.fee + x.tip;
+        p.feesAll += feeBig + tipBig;
+        if (inP) p.feesP += feeBig + tipBig;
       }
-      addB(x.at, -x.fee - x.tip);
-      // Comisiones: el reclamo de la dev y la distribución del reparto (lo que llega a todas las wallets propias). Fijar
-      // el reparto es un coste de comisiones (rent de su configuración y de las cuentas de GitHub nuevas; no vuelve).
-      const gross = ["claim", "distribute", "fee-share"].includes(x.kind) && x.own_delta !== null ? x.own_delta + x.fee : null;
+      addB(x.at, -Number(feeBig + tipBig));
+      // Comisiones: solo en transacciones confirmadas (reclamo, distribución, fee-share)
+      const gross = x.status === "CONFIRMED" && ["claim", "distribute", "fee-share"].includes(x.kind) && deltaBig !== null ? deltaBig + feeBig : null;
       if (gross !== null && x.mint && x.kind !== "claim") {
         const p = P(x.mint);
         p.sharingAll += gross;
         if (inP) p.sharingP += gross;
       }
-      if (gross !== null) addB(x.at, gross);
+      if (gross !== null) addB(x.at, Number(gross));
       if (!inP) continue;
-      networkFees += x.fee;
-      jito += x.tip;
+      networkFees += feeBig;
+      jito += tipBig;
+      if (x.status !== "CONFIRMED") continue;
       if (gross !== null) {
         claims += gross;
-      } else if (x.kind === "close-accounts" && x.own_delta !== null) {
+      } else if (x.kind === "close-accounts" && deltaBig !== null) {
         // REQ-WAL-010: rent recuperado al cerrar cuentas vacías: vuelve del rent «en cuentas», no es beneficio
-        rent -= x.own_delta + x.fee + x.tip;
-      } else if (x.mint && x.own_delta !== null && ["create", "buy", "sell"].includes(x.kind)) {
+        rent -= deltaBig + feeBig + tipBig;
+      } else if (x.mint && deltaBig !== null && ["create", "buy", "sell"].includes(x.kind)) {
         // la propina sale de la wallet (está en own_delta): no es rent
-        rent += (tradeNet.get(x.signature) ?? 0) - x.fee - x.tip - x.own_delta;
+        rent += (tradeNet.get(x.signature) ?? 0n) - feeBig - tipBig - deltaBig;
       }
     }
 
-    return { trades, txs, pos, events, buys, sells, padFees, nTrades, networkFees, jito, claims, rent };
+    return {
+      trades,
+      txs,
+      pos,
+      events,
+      buys: Number(buys),
+      sells: Number(sells),
+      padFees: Number(padFees),
+      nTrades,
+      networkFees: Number(networkFees),
+      jito: Number(jito),
+      claims: Number(claims),
+      rent: Number(rent),
+    };
   }
 
   /** `tzOffsetMin`: Date.getTimezoneOffset() del navegador, para que los días empiecen a medianoche local. */
@@ -267,14 +295,14 @@ export class Pnl {
     }
 
     const sold = [...pos.values()].filter((p) => p.soldInP);
-    const wins = sold.filter((p) => p.realizedP + p.sharingP - p.feesP > 0).length;
+    const wins = sold.filter((p) => p.realizedP + Number(p.sharingP) - Number(p.feesP) > 0).length;
 
     const launchRows = db.prepare("SELECT id, status, mint, config, created_at FROM launch WHERE status IN ('DONE','BUYING','CREATED','PAUSED') AND user_id = ? ORDER BY created_at DESC").all(userId) as { id: string; status: string; mint: string; config: string; created_at: number }[];
     const launches = launchRows.map((r) => {
       const c = JSON.parse(r.config) as { name: string; symbol: string };
       const p = pos.get(r.mint);
       const u = unrealByMint.get(r.mint) ?? 0;
-      return { id: r.id, mint: r.mint, name: c.name, symbol: c.symbol, status: r.status, createdAt: r.created_at, pnlLamports: Math.round((p?.realizedAll ?? 0) + (p?.sharingAll ?? 0) + u - (p?.feesAll ?? 0)), realizedLamports: Math.round(p?.realizedAll ?? 0), unrealizedLamports: Math.round(u), feesLamports: p?.feesAll ?? 0, investedLamports: Math.round(p?.buysAll ?? 0) };
+      return { id: r.id, mint: r.mint, name: c.name, symbol: c.symbol, status: r.status, createdAt: r.created_at, pnlLamports: Math.round((p?.realizedAll ?? 0) + Number(p?.sharingAll ?? 0n) + u - Number(p?.feesAll ?? 0n)), realizedLamports: Math.round(p?.realizedAll ?? 0), unrealizedLamports: Math.round(u), feesLamports: Number(p?.feesAll ?? 0n), investedLamports: Number(p?.buysAll ?? 0n) };
     });
 
     const wallets = db.prepare("SELECT address, kind FROM wallet WHERE archived = 0 AND user_id = ?").all(userId) as { address: string; kind: string }[];
@@ -343,14 +371,18 @@ export class Pnl {
         sells += l;
       }
     }
-    const txs = db.prepare("SELECT signature, kind, mint, COALESCE(chain_fee, fee_lamports, 0) AS fee, COALESCE(tip_lamports, 0) AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND payer = ? AND user_id = ?").all(w.address, userId) as TxRow[];
-    let networkFees = 0;
-    let jito = 0;
-    let rent = 0;
+    const txs = db.prepare("SELECT signature, status, kind, mint, COALESCE(chain_fee, CASE WHEN status = 'CONFIRMED' THEN fee_lamports ELSE 0 END, 0) AS fee, CASE WHEN status = 'CONFIRMED' THEN COALESCE(tip_lamports, 0) ELSE 0 END AS tip, own_delta, COALESCE(block_time * 1000, created_at) AS at FROM tx WHERE (status = 'CONFIRMED' OR (status = 'FAILED' AND chain_fee IS NOT NULL AND chain_fee > 0)) AND signature IS NOT NULL AND payer = ? AND user_id = ?").all(w.address, userId) as TxRow[];
+    let networkFees = 0n;
+    let jito = 0n;
+    let rent = 0n;
     for (const x of txs) {
-      networkFees += x.fee;
-      jito += x.tip;
-      if (x.own_delta !== null && ["create", "buy", "sell"].includes(x.kind)) rent += (net.get(x.signature) ?? 0) - x.fee - x.tip - x.own_delta;
+      const feeBig = BigInt(Math.round(x.fee));
+      const tipBig = x.status === "CONFIRMED" ? BigInt(Math.round(x.tip)) : 0n;
+      networkFees += feeBig;
+      jito += tipBig;
+      if (x.status === "CONFIRMED" && x.own_delta !== null && ["create", "buy", "sell"].includes(x.kind)) {
+        rent += BigInt(Math.round(net.get(x.signature) ?? 0)) - feeBig - tipBig - BigInt(Math.round(x.own_delta));
+      }
     }
     // Movimientos de SOL hechos con Nébula (operaciones confirmadas), comisiones cobradas y rent recuperado
     // solo las operaciones de esta cuenta: un envío que otra cuenta hizo a esta wallet no es «hecho con Nox» aquí
@@ -373,9 +405,9 @@ export class Pnl {
       sellsLamports: sells,
       realizedLamports: Math.round(realized),
       padFeesLamports: padFees,
-      networkFeesLamports: networkFees,
-      jitoLamports: jito,
-      rentLamports: Math.round(rent),
+      networkFeesLamports: Number(networkFees),
+      jitoLamports: Number(jito),
+      rentLamports: Number(rent),
       transfersInLamports: inL,
       transfersOutLamports: outL,
       claimsLamports: claims,

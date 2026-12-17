@@ -47,6 +47,7 @@ import { Cloner } from "./clone";
 import { Backups } from "./backups";
 import { storedSettings } from "./settings";
 import { dashboardRoutes } from "./routes/dashboard";
+import { ExecutionReports } from "./execution-report";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -72,6 +73,7 @@ export type Ctx = {
   launches: Launches;
   live: Live;
   trading: Trading;
+  reports: ExecutionReports;
   rewards: Rewards;
   reclaim: Reclaim;
   vanity: Vanity;
@@ -190,6 +192,7 @@ export async function buildApp(opts: BuildOpts) {
   let launches: Launches | null = null;
   let live: Live | null = null;
   let trading: Trading | null = null;
+  let reports: ExecutionReports | null = null;
   let rewards: Rewards | null = null;
   let reclaim: Reclaim | null = null;
   let vanity: Vanity | null = null;
@@ -219,6 +222,9 @@ export async function buildApp(opts: BuildOpts) {
     },
     get trading() {
       return trading!;
+    },
+    get reports() {
+      return reports!;
     },
     get rewards() {
       return rewards!;
@@ -329,6 +335,9 @@ export async function buildApp(opts: BuildOpts) {
     (mint) => live!.kick(mint),
   );
   trading = new Trading(getDb, chainManager, vault, live, priority, (m) => logger.info(m));
+  reports = new ExecutionReports(getDb, chainManager, (m) => logger.info(m));
+  trading.attachReports(reports);
+  launches.attachReports(reports);
   trading.pauseAllRunning();
   vault.onLock(() => trading?.pauseAllRunning());
   // Ventas programadas de un lanzamiento: usan el mismo motor de órdenes. Nada pendiente sobrevive a un reinicio

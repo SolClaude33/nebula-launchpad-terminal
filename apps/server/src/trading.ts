@@ -16,6 +16,8 @@ import type { PreparedTx } from "./chain/types";
 import type { Live } from "./live";
 import { txFee } from "./chain/fees";
 import { extractProgramCode } from "./chain/sender";
+import { classifyErrorCategory, reconcileTradeFromTx } from "./chain/tx-meta";
+import type { ExecutionReports, StoredQuote } from "./execution-report";
 import { claimId } from "./client-ids";
 import { assertActive, generation } from "./active";
 
@@ -60,6 +62,7 @@ type W = { id: string; label: string; address: string };
 export type ItemDiagnostic = {
   code?: string;
   programCode?: number;
+  errorCategory?: string;
   amountIn?: string;
   expectedOut?: string;
   limit?: string;
@@ -67,6 +70,9 @@ export type ItemDiagnostic = {
   venue?: string;
   marketCapLamports?: string;
   quotedAt?: number;
+  reconciliation?: "reconciled" | "pending" | "unavailable";
+  prepareMs?: number | null;
+  confirmMs?: number | null;
 };
 
 const MAX_DIAGNOSTICS = 400;
@@ -83,6 +89,12 @@ export class Trading {
       const oldest = this.diagnostics.keys().next().value;
       if (oldest) this.diagnostics.delete(oldest);
     }
+  }
+
+  private reports?: ExecutionReports;
+
+  attachReports(reports: ExecutionReports) {
+    this.reports = reports;
   }
 
   constructor(
@@ -212,7 +224,33 @@ export class Trading {
       .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, w.address, i.status, i.amount, i.result, i.signature, i.reason, MAX(i.attempts - 1, 0) AS retries FROM trade_order_item i LEFT JOIN wallet w ON w.id = i.wallet_id AND w.user_id = ? WHERE i.order_id = ? ORDER BY i.ord")
       .all(o.user_id, id) as { ord: number; walletId: string; label: string; address: string; status: ItemStatus; amount: string | null; result: string | null; signature: string | null; reason: string | null; retries: number }[];
     const cfg = JSON.parse(o.config) as InternalOrder;
-    const enriched = items.map((it) => ({ ...it, diagnostic: this.diagnostics.get(`${id}:${it.ord}`) ?? null }));
+    const enriched = items.map((it) => {
+      const mem = this.diagnostics.get(`${id}:${it.ord}`);
+      const stored = !mem ? this.reports?.storedOrderItem(o.user_id, id, it.ord) : null;
+      const diagnostic: ItemDiagnostic | null =
+        mem ??
+        (stored
+          ? {
+              ...(stored.code ? { code: stored.code } : {}),
+              ...(stored.programCode ? { programCode: stored.programCode } : {}),
+              ...(stored.errorCategory ? { errorCategory: stored.errorCategory } : {}),
+              ...(stored.quote
+                ? {
+                    amountIn: stored.quote.amountIn,
+                    expectedOut: stored.quote.expectedOut,
+                    limit: stored.quote.limit,
+                    slippagePct: stored.quote.slippagePct,
+                    venue: stored.quote.venue,
+                    marketCapLamports: stored.quote.projectedMarketCapLamports,
+                    quotedAt: stored.quote.quotedAt,
+                  }
+                : { slippagePct: cfg.slippagePct }),
+              ...(stored.fill ? { reconciliation: stored.fill.reconciliation } : {}),
+              ...(stored.timings ? { prepareMs: stored.timings.prepareMs ?? null, confirmMs: stored.timings.confirmMs ?? null } : {}),
+            }
+          : null);
+      return { ...it, diagnostic };
+    });
     return { id: o.id, mint: o.mint, side: o.side, status: o.status, mode: cfg.mode, source: cfg.source, slippagePct: cfg.slippagePct, lamportsEach: cfg.lamportsEach ?? null, pct: cfg.pct ?? null, tokensEach: cfg.tokensEach ?? null, taskId: cfg.taskId ?? null, items: enriched, createdAt: o.created_at, updatedAt: o.updated_at };
   }
 
@@ -292,6 +330,7 @@ export class Trading {
   async waitIdle(id: string, timeoutMs = 120_000, userId?: string) {
     const t = Date.now();
     while (this.running.has(id) && Date.now() - t < timeoutMs) await new Promise((r) => setTimeout(r, 50));
+    await this.reports?.waitPending(`order:${id}:`, Math.min(5_000, Math.max(200, timeoutMs - (Date.now() - t))));
     return userId ? this.view(userId, id) : this.show(id);
   }
 
@@ -351,7 +390,10 @@ export class Trading {
     // owner: clave derivada del id de la orden (del dueño)
     const sent = this.db().prepare("SELECT status, signature FROM tx WHERE idempotency_key = ?").get(key) as { status: string; signature: string | null } | undefined;
     try {
-      const [sol, tok] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);
+      const [sol, tok] =
+        cfg.side === "sell" && !it.amount
+          ? await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)])
+          : [await chain.reader.balances([w.address]), 0n];
       const s = sol.get(w.address) ?? 0n;
       let amount: bigint;
       if (cfg.side === "buy") {
@@ -360,27 +402,64 @@ export class Trading {
         if (!sent) {
           const venue = (await chain.adapter.tokenInfo(mint)).venue;
           const need = heldForBuy(amount, venue, cfg.slippagePct) + this.fee(owner) + this.chain.tipFor("buy", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "buy" }));
-          if (s < need) return void upd.run("SKIPPED", null, null, null, `Saldo insuficiente: tiene ${(Number(s) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (monto + fees + rent).`, id, it.ord), null;
+          if (s < need) {
+            const msg = `Saldo insuficiente: tiene ${(Number(s) / 1e9).toFixed(4)} SOL y necesita ${(Number(need) / 1e9).toFixed(4)} (monto + fees + rent).`;
+            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              code: "INSUFFICIENT_FUNDS",
+              reason: msg,
+            });
+            return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
+          }
         }
       } else {
         // Venta: los tokens salen del saldo en cadena al ejecutar y se guardan ANTES de enviar
         // `tokensEach` (automatizaciones): número fijo de tokens, recortado al saldo de la wallet
         amount = it.amount ? BigInt(it.amount) : cfg.tokensEach ? (BigInt(cfg.tokensEach) < tok ? BigInt(cfg.tokensEach) : tok) : (tok * BigInt(Math.round((cfg.pct ?? 100) * 100))) / 10_000n;
         if (!it.amount) {
-          if (amount <= 0n) return void upd.run("SKIPPED", null, null, null, "Sin tokens de este token.", id, it.ord), null;
-          if (s < this.fee(owner) + this.chain.tipFor("sell", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "sell" }))) return void upd.run("SKIPPED", null, null, null, this.chain.tipFor("sell", owner) ? "Sin SOL para la fee de red, la propina de Jito y el rent de la operación." : "Sin SOL para la fee de red y el rent de la operación.", id, it.ord), null;
+          if (amount <= 0n) {
+            const msg = "Sin tokens de este token.";
+            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              code: "INSUFFICIENT_FUNDS",
+              reason: msg,
+            });
+            return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
+          }
+          if (s < this.fee(owner) + this.chain.tipFor("sell", owner) + (await chain.adapter.tradeAccountsRent({ mint, user: w.address, side: "sell" }))) {
+            const msg = this.chain.tipFor("sell", owner) ? "Sin SOL para la fee de red, la propina de Jito y el rent de la operación." : "Sin SOL para la fee de red y el rent de la operación.";
+            this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              code: "INSUFFICIENT_FUNDS",
+              reason: msg,
+            });
+            return void upd.run("SKIPPED", null, null, null, msg, id, it.ord), null;
+          }
           this.db().prepare("UPDATE trade_order_item SET amount = ? WHERE order_id = ? AND ord = ?").run(amount.toString(), id, it.ord);
         }
       }
       const build = () => (cfg.side === "buy" ? chain.adapter.buildBuyTx({ mint, user: w.address, lamports: amount, slippagePct: cfg.slippagePct }) : chain.adapter.buildSellTx({ mint, user: w.address, tokens: amount, slippagePct: cfg.slippagePct }));
       let tx: PreparedTx;
       let builtAt = 0;
+      let prepareMs = 0;
+      const tBuildStart = Date.now();
       try {
         tx = await build();
         builtAt = Date.now();
+        prepareMs = Math.max(0, builtAt - tBuildStart);
       } catch (e) {
         if ((e as { code?: string }).code === "MIGRATING") {
-          this.setDiagnostic(id, it.ord, { code: "MIGRATING", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
+          this.setDiagnostic(id, it.ord, { code: "MIGRATING", errorCategory: "migrating", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
+          this.reports?.recordOrderItem(owner, id, mint, it.ord, {
+            walletId: it.wallet_id,
+            side: cfg.side,
+            code: "MIGRATING",
+            reason: (e as Error).message,
+            timings: { prepareMs: Math.max(0, Date.now() - tBuildStart) },
+          });
           return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
         }
         throw e;
@@ -391,6 +470,8 @@ export class Trading {
         if (isOldTx) {
           const prev = this.diagnostics.get(`${id}:${it.ord}`);
           if (prev) return { amountIn: prev.amountIn, expectedOut: prev.expectedOut, limit: prev.limit, slippagePct: prev.slippagePct, venue: prev.venue, marketCapLamports: prev.marketCapLamports, quotedAt: prev.quotedAt };
+          const stored = this.reports?.storedOrderItem(owner, id, it.ord)?.quote;
+          if (stored) return { amountIn: stored.amountIn, expectedOut: stored.expectedOut, limit: stored.limit, slippagePct: stored.slippagePct, venue: stored.venue, marketCapLamports: stored.projectedMarketCapLamports, quotedAt: stored.quotedAt };
           return { slippagePct: cfg.slippagePct };
         }
         return tx.quote
@@ -405,30 +486,157 @@ export class Trading {
             }
           : { amountIn: amount.toString(), slippagePct: cfg.slippagePct };
       };
+      const toStoredQuote = (snap: Omit<ItemDiagnostic, "code" | "programCode">): StoredQuote | null =>
+        snap.amountIn && snap.expectedOut && snap.limit
+          ? {
+              amountIn: snap.amountIn,
+              expectedOut: snap.expectedOut,
+              limit: snap.limit,
+              slippagePct: snap.slippagePct,
+              venue: snap.venue,
+              projectedMarketCapLamports: snap.marketCapLamports,
+              quotedAt: snap.quotedAt ?? builtAt,
+            }
+          : null;
+      let tSendStart = Date.now();
       let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
+      let retries = 0;
       // Reparto de comisiones: al fijarlo, el creador de la curva pasa a ser su configuración y una orden armada justo
       // antes falla en la simulación (creator_vault, 2006 ConstraintSeeds; no sale nada). Se rehace una vez.
       if (res.status === "failed" && res.code === "SIMULATION_FAILED" && /creator_vault/.test(res.message) && /ConstraintSeeds|2006/.test(res.message)) {
+        const tRebuild = Date.now();
         tx = await build();
         builtAt = Date.now();
+        prepareMs = Math.max(0, builtAt - tRebuild);
+        retries = 1;
+        tSendStart = Date.now();
         res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       }
+      const confirmMs = Math.max(0, Date.now() - tSendStart);
+      const resSig = "signature" in res ? res.signature : undefined;
+      const isOldTx = Boolean((sent && (sent.signature ? resSig === sent.signature : true)) || (res.status === "confirmed" && res.reused));
+      const snap = quoteSnapshot(resSig);
+      const expectedTip = this.chain.tipFor(cfg.side, owner);
+
       if (res.status === "confirmed") {
-        // Resultado real leído de la cadena: tokens recibidos (compra) o SOL neto recibido (venta)
-        const [sol2, tok2] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);
-        const result = cfg.side === "buy" ? tok2 - tok : (sol2.get(w.address) ?? 0n) - s;
-        // Si ya se había enviado antes (reanudación), la diferencia de saldos de ahora no es el resultado
-        upd.run("OK", null, sent || res.reused ? null : result.toString(), res.signature, null, id, it.ord);
+        // Conciliación exacta por firma, mint y wallet (sin restar saldos globales entre llamadas).
+        // Se marca OK con la firma al instante y la conciliación de metadatos/eventos corre sin frenar otros envíos.
+        upd.run("OK", null, null, res.signature, null, id, it.ord);
+        this.setDiagnostic(id, it.ord, {
+          ...snap,
+          reconciliation: "pending",
+          prepareMs: isOldTx ? null : prepareMs,
+          confirmMs: isOldTx ? null : confirmMs,
+        });
+        if (this.reports) {
+          this.reports.recordOrderItem(
+            owner,
+            id,
+            mint,
+            it.ord,
+            {
+              walletId: it.wallet_id,
+              side: cfg.side,
+              quote: isOldTx ? undefined : toStoredQuote(snap),
+              timings: isOldTx ? undefined : { prepareMs, confirmMs },
+              retries,
+              signature: res.signature,
+              expectedTipLamports: (res.tipLamports ?? expectedTip).toString(),
+              fill: { reconciliation: "pending" },
+            },
+            { preserveExistingQuote: isOldTx },
+          );
+          this.reports.scheduleOrderReconcile({
+            userId: owner,
+            orderId: id,
+            ord: it.ord,
+            mint,
+            walletId: it.wallet_id,
+            walletAddress: w.address,
+            side: cfg.side,
+            signature: res.signature,
+            expectedTipLamports: res.tipLamports ?? expectedTip,
+          });
+        } else {
+          // Fallback sin servicio de informes (tests unitarios directos de Trading)
+          const rawTx = (await chain.reader.transactions([res.signature]).catch(() => []))[0];
+          if (rawTx) {
+            const rec = reconcileTradeFromTx(rawTx, {
+              mint,
+              wallet: w.address,
+              side: cfg.side,
+              events: chain.adapter.parseEvents(rawTx),
+              expectedTipLamports: res.tipLamports ?? expectedTip,
+            });
+            if (rec.reconciled && !rec.failedOnChain && rec.resultValue !== null) {
+              upd.run("OK", null, rec.resultValue.toString(), res.signature, null, id, it.ord);
+            }
+          }
+        }
         return null;
       }
       if (res.status === "pending") {
-        this.setDiagnostic(id, it.ord, { ...quoteSnapshot(res.signature), code: "PENDING" });
+        this.setDiagnostic(id, it.ord, { ...snap, code: "PENDING", errorCategory: "pending", prepareMs: isOldTx ? null : prepareMs, confirmMs: isOldTx ? null : confirmMs });
+        this.reports?.recordOrderItem(
+          owner,
+          id,
+          mint,
+          it.ord,
+          {
+            walletId: it.wallet_id,
+            side: cfg.side,
+            quote: isOldTx ? undefined : toStoredQuote(snap),
+            timings: isOldTx ? undefined : { prepareMs, confirmMs },
+            retries,
+            code: "PENDING",
+            errorCategory: "pending",
+            reason: res.message,
+            signature: res.signature ?? null,
+            expectedTipLamports: expectedTip.toString(),
+            fill: { reconciliation: "pending" },
+          },
+          { preserveExistingQuote: isOldTx },
+        );
         upd.run("PENDING", null, null, res.signature ?? null, res.message, id, it.ord);
         return res.message;
       }
       if (res.status === "failed") {
         const programCode = extractProgramCode(res.message);
-        this.setDiagnostic(id, it.ord, { ...quoteSnapshot(res.signature), code: res.code, ...(programCode ? { programCode } : {}) });
+        const errorCategory = classifyErrorCategory(res.code, programCode, res.message);
+        this.setDiagnostic(id, it.ord, { ...snap, code: res.code, errorCategory, ...(programCode ? { programCode } : {}), prepareMs: isOldTx ? null : prepareMs, confirmMs: isOldTx ? null : confirmMs });
+        this.reports?.recordOrderItem(
+          owner,
+          id,
+          mint,
+          it.ord,
+          {
+            walletId: it.wallet_id,
+            side: cfg.side,
+            quote: isOldTx ? undefined : toStoredQuote(snap),
+            timings: isOldTx ? undefined : { prepareMs, confirmMs },
+            retries,
+            code: res.code,
+            programCode: programCode ?? null,
+            errorCategory,
+            reason: res.message,
+            signature: res.signature ?? null,
+            expectedTipLamports: expectedTip.toString(),
+          },
+          { preserveExistingQuote: isOldTx },
+        );
+        if (res.signature && this.reports) {
+          this.reports.scheduleOrderReconcile({
+            userId: owner,
+            orderId: id,
+            ord: it.ord,
+            mint,
+            walletId: it.wallet_id,
+            walletAddress: w.address,
+            side: cfg.side,
+            signature: res.signature,
+            expectedTipLamports: 0n,
+          });
+        }
         if (res.code === "UNKNOWN") return res.message;
         upd.run("FAILED", null, null, res.signature ?? null, res.message, id, it.ord);
       }

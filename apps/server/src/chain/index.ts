@@ -3,6 +3,7 @@ import { ExtensionType, TOKEN_PROGRAM_ID, getAccountLen, getAccountTypeOfMintTyp
 
 const METAPLEX = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 import { b58decode } from "../base58";
+import { extractJitoTipLamports, extractTokenDeltas } from "./tx-meta";
 import type { RawTx } from "./types";
 import type { Profile } from "@nebula/shared";
 import type { DB } from "../db";
@@ -130,7 +131,9 @@ function rpcReader(pool: RpcPool, profile: Profile, grpc: YellowstoneGrpc | null
           const k = keys.get(j)?.toBase58();
           if (k && d !== 0n) deltas[k] = (deltas[k] ?? 0n) + d;
         });
-        out.push({ signature: sigs[i], slot: t.slot, blockTime: t.blockTime ?? null, err: t.meta.err, logs: t.meta.logMessages ?? [], inner, fee: BigInt(t.meta.fee), deltas });
+        const tokenDeltas = extractTokenDeltas(t.meta.preTokenBalances, t.meta.postTokenBalances, (idx) => keys.get(idx)?.toBase58());
+        const jitoTipLamports = extractJitoTipLamports(deltas, t.meta.err);
+        out.push({ signature: sigs[i], slot: t.slot, blockTime: t.blockTime ?? null, err: t.meta.err, logs: t.meta.logMessages ?? [], inner, fee: BigInt(t.meta.fee), deltas, tokenDeltas, jitoTipLamports });
       });
       return out;
     },
