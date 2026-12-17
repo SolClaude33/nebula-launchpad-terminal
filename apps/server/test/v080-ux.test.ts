@@ -20,7 +20,10 @@ import {
 import {
   canShowAxisLabel,
   computeLiveRange,
+  estimateLiveCandleBodyPx,
+  LIVE_DEFAULT_BAR_SPACING,
   LIVE_MAX_BAR_SPACING,
+  LIVE_MIN_BAR_SPACING,
 } from "../../web/src/lib/live-chart-math";
 import {
   buildPersonalSettingsPatch,
@@ -613,44 +616,67 @@ describe("v0.8.0 · aislamiento por usuario y defaults de Apariencia", () => {
 });
 
 describe("v0.8.0 · gráfico Live (encuadre deliberado tipo Axiom/GMGN) e Instant Trade (resize, plegado y ajustes reales)", () => {
-  it("computeLiveRange evita pegar pocas velas al borde izquierdo y maneja muchos datos sin romper la simulación", () => {
-    // Pocas operaciones: las velas se encuadran en zona centro-derecha con margen de avance útil y presencia nítida
-    const sparse = computeLiveRange({ dataCount: 5, total: 10, widthPx: 960, mode: "fresh" });
-    const sparseSpan = sparse.to - sparse.from;
-    const sparseSpacing = 960 / sparseSpan;
-    expect(sparse.from).toBeLessThan(0); // no pegado al borde izquierdo
-    expect(sparse.to).toBeGreaterThan(14); // margen útil de avance a la derecha
-    expect(sparseSpacing).toBeGreaterThanOrEqual(13);
-    expect(sparseSpacing).toBeLessThanOrEqual(LIVE_MAX_BAR_SPACING);
-    // Posición relativa de la última vela real (índice 4): zona útil (ni extremo izquierdo < 25 %, ni pegada al borde > 90 %)
-    const lastCandlePos = (4 - sparse.from) / sparseSpan;
-    expect(lastCandlePos).toBeGreaterThan(0.45);
-    expect(lastCandlePos).toBeLessThan(0.85);
+  it("computeLiveRange ofrece velas finas tipo Axiom/GMGN: 5-7 px (cuerpo 3-5 px) en escaso y 2-4 px en historial largo sin tope de 115", () => {
+    expect(LIVE_DEFAULT_BAR_SPACING).toBeGreaterThanOrEqual(5);
+    expect(LIVE_DEFAULT_BAR_SPACING).toBeLessThanOrEqual(7);
+    expect(LIVE_MIN_BAR_SPACING).toBeLessThanOrEqual(1.5);
+    expect(LIVE_MAX_BAR_SPACING).toBeLessThanOrEqual(16);
 
-    // Muchas operaciones en modo recent: llena el lienzo y conserva margen derecho
-    const dense = computeLiveRange({ dataCount: 150, total: 150, widthPx: 960, mode: "recent" });
-    const denseSpan = dense.to - dense.from;
-    expect(dense.from).toBeGreaterThan(40);
-    expect(dense.to).toBeGreaterThan(154);
-    expect(960 / denseSpan).toBeGreaterThanOrEqual(8);
-    expect(960 / denseSpan).toBeLessThanOrEqual(14);
+    // 1) Lanzamiento escaso (5 y 13 velas) a 1280 (~860 px) y 1920 (~1240 px):
+    // centros estrictamente entre 5 y 7 px, cuerpos entre 3 y 5 px, sin tope de 115 slots y sin agrandar para llenar
+    for (const widthPx of [860, 1240]) {
+      for (const dataCount of [5, 13]) {
+        const r = computeLiveRange({ dataCount, total: dataCount + 6, widthPx, mode: "fresh" });
+        const span = r.to - r.from;
+        const spacing = widthPx / span;
+        const bodyPx = estimateLiveCandleBodyPx(spacing, 1);
+        expect(span).toBeGreaterThan(120); // sin el antiguo tope de 115
+        expect(spacing).toBeGreaterThanOrEqual(5);
+        expect(spacing).toBeLessThanOrEqual(7);
+        expect(bodyPx).toBeGreaterThanOrEqual(3);
+        expect(bodyPx).toBeLessThanOrEqual(5);
+        // Margen de avance derecho útil (20-32 %) y velas no pegadas al borde izquierdo
+        const lastPos = (dataCount - 1 - r.from) / span;
+        expect(lastPos).toBeGreaterThan(0.55);
+        expect(lastPos).toBeLessThan(0.84);
+      }
+    }
 
-    // Modo Todo con historial amplio muestra todas las velas con margen derecho
-    const wholeMany = computeLiveRange({ dataCount: 140, total: 140, widthPx: 960, mode: "whole" });
-    expect(wholeMany.from).toBeLessThanOrEqual(0);
-    expect(wholeMany.to).toBeGreaterThan(145);
+    // 2) Historial largo (150, 260 y 400 velas) en modo recent y Todo:
+    // centros entre 2 y 4 px (cuerpos 1-3 px), mostrando cientos de velas finas sin tope de 115
+    for (const widthPx of [860, 1240]) {
+      for (const dataCount of [150, 260, 400]) {
+        const recent = computeLiveRange({ dataCount, total: dataCount, widthPx, mode: "recent" });
+        const recentSpan = recent.to - recent.from;
+        const recentSpacing = widthPx / recentSpan;
+        expect(recentSpan).toBeGreaterThan(180);
+        expect(recentSpacing).toBeGreaterThanOrEqual(2);
+        expect(recentSpacing).toBeLessThanOrEqual(4);
+        expect(estimateLiveCandleBodyPx(recentSpacing, 1)).toBeLessThanOrEqual(3);
 
-    // Con huecos largos de reloj inactivo (p. ej. 13 velas reales + 120 s sin trades),
-    // las velas reales NUNCA se expulsan hacia el extremo izquierdo
-    const idle = computeLiveRange({ dataCount: 13, total: 133, widthPx: 960, mode: "fresh" });
+        const whole = computeLiveRange({ dataCount, total: dataCount, widthPx, mode: "whole" });
+        const wholeSpan = whole.to - whole.from;
+        const wholeSpacing = widthPx / wholeSpan;
+        expect(wholeSpan).toBeGreaterThan(160);
+        expect(wholeSpacing).toBeGreaterThanOrEqual(LIVE_MIN_BAR_SPACING);
+        expect(wholeSpacing).toBeLessThanOrEqual(4);
+      }
+    }
+
+    // 3) Con huecos largos de reloj inactivo (13 velas reales + 120 s sin trades),
+    // las velas reales conservan espaciado fino 5-7 px y siguen visibles en zona útil
+    const idle = computeLiveRange({ dataCount: 13, total: 133, widthPx: 860, mode: "fresh" });
     const idleSpan = idle.to - idle.from;
+    const idleSpacing = 860 / idleSpan;
+    expect(idleSpacing).toBeGreaterThanOrEqual(5);
+    expect(idleSpacing).toBeLessThanOrEqual(7);
     const firstRealPos = (0 - idle.from) / idleSpan;
     const lastRealPos = (12 - idle.from) / idleSpan;
-    expect(firstRealPos).toBeGreaterThan(0.35);
+    expect(firstRealPos).toBeGreaterThan(0.45);
     expect(lastRealPos).toBeGreaterThan(0.55);
-    expect(lastRealPos).toBeLessThan(0.86);
+    expect(lastRealPos).toBeLessThan(0.84);
 
-    // canShowAxisLabel evita colisiones de etiquetas próximas en el eje derecho
+    // 4) canShowAxisLabel evita colisiones de etiquetas próximas en el eje derecho
     expect(canShowAxisLabel(0.00000176, [0.00000175], 2e-7)).toBe(false);
     expect(canShowAxisLabel(0.00000162, [0.00000176], 2e-7)).toBe(true);
   });

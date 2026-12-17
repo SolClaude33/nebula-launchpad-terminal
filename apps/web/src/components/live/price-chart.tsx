@@ -33,6 +33,7 @@ import {
   canShowAxisLabel,
   computeLiveRange,
   liveCandleColors,
+  liveCandlePalette,
   liveChartOptions,
   liveRefLineColor,
   liveVolumeColor,
@@ -41,12 +42,12 @@ import { LIVE_FRAMES, candlesOf, defaultLiveFrame, mcToValue, type Candle, type 
 
 const FRESH_BARS = 90;
 const freshBarsOf = (sec: number) => (sec === 1 ? 180 : FRESH_BARS);
-const LABEL_SPACING = 14;
+const MARKER_LABEL_MIN_SPACING = 6.2;
 const clock = (t: Time, seconds: boolean) => new Date((t as number) * 1000).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) });
 
 function wholeFrame(start: number, end: number, count: number) {
-  if (count <= 180) return 1;
-  const step = (end - start) / 180;
+  if (count <= 360) return 1;
+  const step = (end - start) / 360;
   return [1, 5, 15, 60, 300, 900, 3600, 14400, 86400].find((v) => v >= step) ?? Math.ceil(step / 86400) * 86400;
 }
 
@@ -125,6 +126,7 @@ export function PriceChart({
   const [lockedSec, lockSec] = useState<number | null>(null);
   const [hover, setHover] = useState<Candle | null>(null);
   const [themeTick, setThemeTick] = useState(0);
+  const [palette, setPalette] = useState<{ up: string; down: string }>({ up: "var(--candle-up)", down: "var(--candle-down)" });
 
   const sec = lockedSec ?? (LIVE_FRAMES.find((f) => f.id === frame)!.sec || wholeFrame(seconds[0]?.time ?? 0, seconds.at(-1)?.time ?? 0, seconds.length));
   const toValue = useCallback((mc: number) => mcToValue(mc, { metric: effectiveMetric, solUsd, supplyTokens }), [effectiveMetric, solUsd, supplyTokens]);
@@ -274,9 +276,9 @@ export function PriceChart({
 
     const s = c.addSeries(CandlestickSeries, {
       ...liveCandleColors(),
-      priceLineColor: liveRefLineColor("--candle-up", 0.78),
+      priceLineColor: liveRefLineColor("--candle-up", 0.85),
       priceLineWidth: 1,
-      priceLineStyle: LineStyle.Dashed,
+      priceLineStyle: LineStyle.Dotted,
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
         const r = original();
         if (!r?.priceRange) return r;
@@ -292,7 +294,8 @@ export function PriceChart({
       lastValueVisible: false,
       priceLineVisible: false,
     });
-    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
+    setPalette(liveCandlePalette());
 
     chart.current = c;
     series.current = s;
@@ -313,9 +316,13 @@ export function PriceChart({
       if (r && r.to > r.from) {
         const w = c.timeScale().width();
         const hostW = host.clientWidth;
+        const span = r.to - r.from;
+        const spacing = w > 0 ? w / span : 0;
         if (!restoringResize && !follow.current && Math.abs(hostW - lastHostW) < 1) savedRange.current = r;
-        setRoomy(w / (r.to - r.from) >= LABEL_SPACING);
+        setRoomy(spacing >= MARKER_LABEL_MIN_SPACING);
         host.dataset.range = `${r.from.toFixed(2)},${r.to.toFixed(2)}`;
+        host.dataset.barSpacing = spacing.toFixed(2);
+        host.dataset.visibleSlots = span.toFixed(1);
       }
     });
 
@@ -366,6 +373,7 @@ export function PriceChart({
     const mo = new MutationObserver(() => {
       c.applyOptions(liveChartOptions());
       s.applyOptions(liveCandleColors());
+      setPalette(liveCandlePalette());
       painted.current = null;
       setThemeTick((n) => n + 1);
     });
@@ -447,9 +455,12 @@ export function PriceChart({
       const pf = computeSeriesPriceFormat(effectiveMetric, r.minValue, r.maxValue);
       s.applyOptions({
         priceFormat: pf,
-        priceLineColor: liveRefLineColor(last.close >= last.open ? "--candle-up" : "--candle-down", 0.78),
+        priceLineColor: liveRefLineColor(last.close >= last.open ? "--candle-up" : "--candle-down", 0.88),
       });
-      if (el.current) el.current.dataset.precision = String(pf.precision);
+      if (el.current) {
+        el.current.dataset.precision = String(pf.precision);
+        el.current.dataset.candles = String(data.length);
+      }
     }
 
     if (!reframed && !metricChanged && was.data === data) {
@@ -564,17 +575,29 @@ export function PriceChart({
       markers.current?.setMarkers([]);
       return;
     }
-    const dense = markGroups.length > 24 && !roomy;
-    const m: SeriesMarker<Time>[] = markGroups.map((g, i) => ({
-      time: g.time as UTCTimestamp,
-      position: g.side === "buy" ? "belowBar" : "aboveBar",
-      shape: g.side === "buy" ? "arrowUp" : "arrowDown",
-      color: css(g.dev ? "--accent-a" : g.side === "buy" ? "--candle-up" : "--candle-down") || css(g.side === "buy" ? "--buy" : "--sell"),
-      text: !dense && (roomy || i === markGroups.length - 1) ? `${markText(g.side, g.dev)}${g.n > 1 ? `×${g.n}` : ""}` : undefined,
-      size: 0.9,
-    }));
+    const pal = liveCandlePalette();
+    const devColor = css("--accent-a") || "#bf5af2";
+    // Marcadores discretos (círculos pequeños tipo Axiom/GMGN) sin saturar con flechas ni textos repetidos.
+    // Solo se añade etiqueta corta en la dev o cuando hay separación suficiente entre marcas; el detalle completo sale al pasar el ratón.
+    const minLabelGapSec = sec * 3;
+    let lastLabeledTime = -Infinity;
+    const allowLabels = markGroups.length <= 16;
+    const m: SeriesMarker<Time>[] = markGroups.map((g, i) => {
+      const isLast = i === markGroups.length - 1;
+      const spaced = g.time - lastLabeledTime >= minLabelGapSec;
+      const showText = g.dev ? spaced || isLast : allowLabels && roomy && spaced && (g.n > 1 || markGroups.length <= 6);
+      if (showText) lastLabeledTime = g.time;
+      return {
+        time: g.time as UTCTimestamp,
+        position: g.side === "buy" ? "belowBar" : "aboveBar",
+        shape: "circle",
+        color: g.dev ? devColor : g.side === "buy" ? pal.up : pal.down,
+        text: showText ? `${markText(g.side, g.dev)}${g.n > 1 ? `×${g.n}` : ""}` : undefined,
+        size: 0.55,
+      };
+    });
     markers.current?.setMarkers(m);
-  }, [markGroups, roomy, bubbles, themeTick]);
+  }, [markGroups, roomy, bubbles, themeTick, sec]);
 
   // Líneas horizontales: ATH, compra media, venta media y objetivos pendientes (adaptadas a MCap o Precio sin colisiones en el eje)
   const targetsKey = targets.map((t) => `${t.price}:${t.title}`).join("|");
@@ -698,43 +721,38 @@ export function PriceChart({
           </p>
         )}
         {shown && (
-          <div aria-live="off" className="num pointer-events-none absolute top-2 right-[86px] left-3 z-10 flex flex-col gap-1 text-[11.5px] leading-snug">
-            <div className="flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-[var(--radius-xs)] bg-[color-mix(in_oklab,var(--surface-1)_76%,transparent)] px-2 py-0.5 whitespace-nowrap text-muted backdrop-blur-[2px]">
-              <span className="font-semibold text-fg">{symbol ? `${symbol}/${solUsd ? "USD" : "SOL"}` : metric === "mc" ? "Market cap" : "Precio"}</span>
-              <span className="text-[11px] text-faint">
+          <div aria-live="off" className="num pointer-events-none absolute top-2 right-[82px] left-3 z-10 flex flex-col gap-0.5 text-[11px] leading-snug">
+            <div className="flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 whitespace-nowrap text-muted">
+              <span className="font-semibold text-fg/95">{symbol ? `${symbol}/${solUsd ? "USD" : "SOL"}` : metric === "mc" ? "Market cap" : "Precio"}</span>
+              <span className="text-[10.5px] text-faint">
                 {metric === "mc" ? "MCap" : "Precio"} · {intervalLabel(sec)}
               </span>
               <span className="text-faint">
-                A <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.open)}</span>
+                A <span style={{ color: chg >= 0 ? palette.up : palette.down }}>{fmtValue(shown.open)}</span>
               </span>
               <span className="text-faint">
-                M <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.high)}</span>
+                M <span style={{ color: chg >= 0 ? palette.up : palette.down }}>{fmtValue(shown.high)}</span>
               </span>
               <span className="text-faint">
-                m <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.low)}</span>
+                m <span style={{ color: chg >= 0 ? palette.up : palette.down }}>{fmtValue(shown.low)}</span>
               </span>
               <span className="text-faint">
-                C <span className="font-medium" style={{ color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)" }}>{fmtValue(shown.close)}</span>
+                C <span style={{ color: chg >= 0 ? palette.up : palette.down }}>{fmtValue(shown.close)}</span>
               </span>
-              <span
-                className="rounded px-1 py-px text-[11px] font-semibold"
-                style={{
-                  color: chg >= 0 ? "var(--candle-up)" : "var(--candle-down)",
-                  background: chg >= 0 ? "color-mix(in oklab, var(--candle-up) 14%, transparent)" : "color-mix(in oklab, var(--candle-down) 14%, transparent)",
-                }}
-              >
+              <span className="font-medium" style={{ color: chg >= 0 ? palette.up : palette.down }}>
                 {chg >= 0 ? "+" : ""}
                 {chg.toFixed(2).replace(".", ",")} %
               </span>
-              <span className="text-faint">
-                Vol <span className="text-muted">{fmtSol(shown.vol, 2)}</span>
-              </span>
+            </div>
+            <div className="flex w-fit items-center gap-1.5 text-[10.5px] text-faint">
+              <span>Vol</span>
+              <span style={{ color: chg >= 0 ? palette.up : palette.down }}>{fmtSol(shown.vol, 2)}</span>
             </div>
             {hoverMarks.length > 0 && (
-              <div className="flex w-fit flex-wrap items-center gap-x-3 gap-y-0.5 rounded-[var(--radius-xs)] bg-surface-1/92 px-2 py-1 text-[11.5px] text-fg shadow-[0_0_0_1px_var(--border)]">
+              <div className="mt-0.5 flex w-fit flex-wrap items-center gap-x-3 gap-y-0.5 rounded-[var(--radius-xs)] bg-surface-1/88 px-2 py-0.5 text-[11px] text-fg shadow-[0_0_0_1px_var(--border)]">
                 {hoverMarks.map((g, i) => (
                   <span key={i} className="inline-flex items-center gap-1.5">
-                    <span className="size-1.5 rounded-full" style={{ background: g.dev ? "var(--accent-a)" : g.side === "buy" ? "var(--candle-up)" : "var(--candle-down)" }} />
+                    <span className="size-1.5 rounded-full" style={{ background: g.dev ? "var(--accent-a)" : g.side === "buy" ? palette.up : palette.down }} />
                     <span className="font-medium">{g.dev ? "Dev" : g.wallets.length === 1 ? g.wallets[0] : `Propias (${g.n})`}</span>
                     <span className="text-muted">
                       {g.side === "buy" ? "compró" : "vendió"} {fmtSol(g.sol, 3)}

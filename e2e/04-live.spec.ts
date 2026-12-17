@@ -30,10 +30,13 @@ test("Live · layout Clásica por defecto, Pro con anchos persistentes, Focus y 
     return svg.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   })).toBe(true);
 
-  // Por defecto: layout Clásica (sin feed lateral) y marco 1s (lanzamiento nuevo < 20 min)
+  // Por defecto: layout Clásica (sin feed lateral), marco 1s y velas finas (centros 5-7 px incluso con pocas velas)
   await expect(page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Clásica", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("region", { name: "Trades en vivo" })).toHaveCount(0);
   await expect(page.getByRole("radio", { name: "1s", exact: true })).toHaveAttribute("aria-checked", "true");
+  const mcCanvas = page.getByRole("img", { name: "Gráfico de velas del market cap en vivo" });
+  await expect.poll(async () => Number(await mcCanvas.getAttribute("data-bar-spacing") ?? "0")).toBeGreaterThanOrEqual(4.5);
+  expect(Number(await mcCanvas.getAttribute("data-bar-spacing") ?? "0")).toBeLessThanOrEqual(7.2);
 
   // Instant Trade minimizado no tapa el gráfico
   const chart = page.getByRole("region", { name: "Gráfico", exact: true });

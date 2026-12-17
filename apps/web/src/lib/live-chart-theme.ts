@@ -13,31 +13,60 @@ export {
   LIVE_MIN_BAR_SPACING,
   canShowAxisLabel,
   computeLiveRange,
+  estimateLiveCandleBodyPx,
 } from "./live-chart-math";
 
-/** Opciones del lienzo Live: fondo sobrio, cuadrícula muy discreta, cruz de precisión y ejes con filo limpio. */
+/**
+ * Paleta activa de velas Live: en la paleta por defecto usa el verde turquesa y rojo vivo tipo Axiom/GMGN;
+ * si el usuario eligió otra paleta en Apariencia (`classic`, `colorblind`, `mono`), la respeta intacta.
+ */
+export function liveCandlePalette(): { up: string; down: string } {
+  const isLight = typeof document !== "undefined" && document.documentElement.dataset.theme === "light";
+  const pref = typeof document !== "undefined" ? document.documentElement.dataset.candle : undefined;
+  if (!pref || pref === "emerald") {
+    return isLight
+      ? { up: "#089981", down: "#e02d3c" }
+      : { up: "#12b896", down: "#f23645" };
+  }
+  return {
+    up: css("--candle-up") || css("--buy") || "#12b896",
+    down: css("--candle-down") || css("--sell") || "#f23645",
+  };
+}
+
+/** Fondo carbón oscuro puro del lienzo Live (respeta el tema claro). */
+export function liveCanvasBg(): string {
+  const isLight = typeof document !== "undefined" && document.documentElement.dataset.theme === "light";
+  return isLight ? css("--surface-1") || "#ffffff" : "#0b0d11";
+}
+
+/** Opciones del lienzo Live: fondo carbón oscuro, cuadrícula muy fina, cruz segmentada y eje derecho limpio. */
 export function liveChartOptions(extra: DeepPartial<ChartOptions> = {}): DeepPartial<ChartOptions> {
   const gridRaw = css("--grid-line") || "rgba(255, 255, 255, 0.045)";
   const gridVisible = gridRaw !== "transparent";
   const isLight = document.documentElement.dataset.theme === "light";
-  // Cuadrícula sutil tipo terminal profesional, respetando la preferencia de Apariencia (apagada / suave / visible)
+  const gridMode = document.documentElement.dataset.chartGrid;
+  // Cuadrícula gris muy fina y discreta en tema oscuro; respeta Apariencia (apagada / suave / visible) y tema claro
   const gridColor = !gridVisible
     ? "transparent"
-    : document.documentElement.dataset.chartGrid === "strong"
-      ? gridRaw
+    : gridMode === "strong"
+      ? isLight
+        ? "rgba(0, 0, 0, 0.085)"
+        : "rgba(255, 255, 255, 0.06)"
       : isLight
-        ? "rgba(0, 0, 0, 0.05)"
-        : "rgba(255, 255, 255, 0.032)";
-  const borderColor = css("--border") || (isLight ? "rgba(0, 0, 0, 0.09)" : "rgba(255, 255, 255, 0.065)");
-  const crossColor = isLight ? "rgba(0, 0, 0, 0.24)" : "rgba(255, 255, 255, 0.22)";
-  const crossLabelBg = css("--surface-3") || (isLight ? "#e4e4e9" : "#222228");
+        ? "rgba(0, 0, 0, 0.045)"
+        : "rgba(255, 255, 255, 0.026)";
+  const borderColor = isLight ? "rgba(0, 0, 0, 0.09)" : "rgba(255, 255, 255, 0.06)";
+  const crossColor = isLight ? "rgba(0, 0, 0, 0.26)" : "rgba(255, 255, 255, 0.28)";
+  const crossLabelBg = isLight ? "#e4e4e9" : "#1d2028";
+  const textColor = isLight ? css("--text-faint") || "#666670" : "#8b92a1";
 
   return {
     autoSize: true,
     ...extra,
     layout: {
-      background: { type: ColorType.Solid, color: "transparent" },
-      textColor: css("--text-faint") || "#98989e",
+      background: { type: ColorType.Solid, color: liveCanvasBg() },
+      textColor,
       fontFamily: css("--font-inter") || "system-ui, sans-serif",
       fontSize: Math.round(11 * uiZoom()),
       attributionLogo: false,
@@ -51,8 +80,8 @@ export function liveChartOptions(extra: DeepPartial<ChartOptions> = {}): DeepPar
     rightPriceScale: {
       borderVisible: true,
       borderColor,
-      scaleMargins: { top: 0.1, bottom: 0.22 },
-      minimumWidth: Math.round(74 * uiZoom()),
+      scaleMargins: { top: 0.08, bottom: 0.18 },
+      minimumWidth: Math.round(70 * uiZoom()),
       ...extra.rightPriceScale,
     },
     timeScale: {
@@ -73,29 +102,30 @@ export function liveChartOptions(extra: DeepPartial<ChartOptions> = {}): DeepPar
   };
 }
 
-/** Velas Live nítidas con cuerpo sólido y mechas definidas; respeta todas las paletas de Apariencia. */
+/** Velas Live finas: cuerpos rectos sin bordes gruesos (`borderVisible: false`) y mechas centradas de 1 px. */
 export function liveCandleColors() {
-  const up = css("--candle-up") || css("--buy") || "#10b981";
-  const down = css("--candle-down") || css("--sell") || "#f43f5e";
+  const { up, down } = liveCandlePalette();
   return {
     upColor: up,
     downColor: down,
-    borderVisible: true,
-    borderUpColor: up,
-    borderDownColor: down,
+    borderVisible: false,
+    wickVisible: true,
     wickUpColor: up,
     wickDownColor: down,
   };
 }
 
-/** Volumen Live en banda inferior dedicada: legible sin competir con los cuerpos ni mechas de las velas. */
+/** Volumen Live estrecho y discreto en la franja inferior (15 %), translúcido para no competir con velas ni mechas. */
 export function liveVolumeColor(side: "buy" | "sell") {
-  const raw = css(side === "buy" ? "--candle-up" : "--candle-down") || css(side === "buy" ? "--buy" : "--sell");
-  return alpha(raw, 0.34);
+  const isLight = typeof document !== "undefined" && document.documentElement.dataset.theme === "light";
+  const { up, down } = liveCandlePalette();
+  return alpha(side === "buy" ? up : down, isLight ? 0.24 : 0.28);
 }
 
 /** Color suavizado para líneas horizontales de referencia (ATH, compra media, venta media, objetivos). */
 export function liveRefLineColor(varName: string, opacity = 0.72) {
+  if (varName === "--candle-up") return alpha(liveCandlePalette().up, opacity);
+  if (varName === "--candle-down") return alpha(liveCandlePalette().down, opacity);
   const raw = css(varName);
   return raw ? alpha(raw, opacity) : varName;
 }
