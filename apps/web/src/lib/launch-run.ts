@@ -36,7 +36,7 @@ export const fingerprint = (d: Draft) => JSON.stringify({ ...toConfig(d), draftI
  * `checking` (comprobando; aún no hay nada enviado), `sent` (el servidor aceptó y ya está creando), `rejected` (la
  * comprobación encontró algo: no se envió nada) o `error` (la petición falló antes de lanzar).
  */
-export type PendingLaunch = { id: string; mint: string; name: string; symbol: string; at: number; phase: "checking" | "sent" | "rejected" | "error"; checks: Check[]; message: string | null };
+export type PendingLaunch = { id: string; mint: string; name: string; symbol: string; devWalletId?: string; at: number; phase: "checking" | "sent" | "rejected" | "error"; checks: Check[]; message: string | null };
 
 type RunStore = {
   view: LaunchView | null;
@@ -120,7 +120,7 @@ export const useLaunchRun = create<RunStore>((set, get) => {
       // un doble clic, o volver atrás y pulsar otra vez mientras la primera petición sigue viva: no hay segunda
       if (cur.pending?.id === d.draftId && cur.pending.phase === "checking") return null;
       const body = toConfig(d);
-      const mine: PendingLaunch = { id: d.draftId, mint, name: body.name, symbol: d.symbol, at: Date.now(), phase: "checking", checks: [], message: null };
+      const mine: PendingLaunch = { id: d.draftId, mint, name: body.name, symbol: d.symbol, devWalletId: d.devWalletId, at: Date.now(), phase: "checking", checks: [], message: null };
       // síncrono: quien abra el Live en este mismo clic ya encuentra la ficha
       set({ busy: "launch", error: null, pending: mine });
       const settle = (p: Partial<PendingLaunch>) => {

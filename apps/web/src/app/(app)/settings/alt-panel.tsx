@@ -13,14 +13,14 @@ import { BRAND } from "@/lib/brand";
 type Own = { id: string; label: string; address: string } | null;
 type Alt = { address: string; authority: string | null; lamports: string; authorityWallet: Own };
 type Info = { current: Alt | null; closing: (Alt & { deactivationSlot: number; slotsLeft: number }) | null; blocker: string | null };
-type Wallet = { id: string; label: string; kind: string; isDefaultFunder: boolean };
+type Wallet = { id: string; label: string; kind: string; archived?: boolean; isDefaultFunder: boolean };
 
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 export function AltPanel() {
   const [info, setInfo] = useState<Info | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"deactivate" | "close" | null>(null);
+  const [busy, setBusy] = useState<"create" | "deactivate" | "close" | null>(null);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [to, setTo] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -35,8 +35,9 @@ export function AltPanel() {
     load();
     api<{ wallets: Wallet[] }>("/wallets").then(
       (r) => {
-        setWallets(r.wallets);
-        setTo((t) => t || (r.wallets.find((w) => w.isDefaultFunder)?.id ?? r.wallets[0]?.id ?? ""));
+        const active = r.wallets.filter((w) => !w.archived);
+        setWallets(active);
+        setTo((t) => t || (active.find((w) => w.isDefaultFunder)?.id ?? active[0]?.id ?? ""));
       },
       () => {},
     );
@@ -47,6 +48,19 @@ export function AltPanel() {
     const id = setInterval(load, 15_000);
     return () => clearInterval(id);
   }, [info, load]);
+
+  const create = async () => {
+    if (!to) return;
+    setBusy("create");
+    try {
+      const r = await api<{ address: string; created: boolean }>("/launches/alt", { method: "POST", body: { payerWalletId: to } });
+      toast({ tone: "buy", title: r.created ? "Tabla de direcciones creada" : "Tabla ya activa", body: `Dirección ${short(r.address)}. Ya puedes lanzar tokens.` });
+      load();
+    } catch (e) {
+      toast({ tone: "warn", title: "No se pudo crear la tabla", body: (e as ApiError).message });
+    }
+    setBusy(null);
+  };
 
   const act = async (kind: "deactivate" | "close") => {
     setBusy(kind);
@@ -124,7 +138,29 @@ export function AltPanel() {
           {info.blocker && <p className="w-full text-[12px] text-faint">{info.blocker}</p>}
         </div>
       ) : (
-        <p className="mt-4 text-[12.5px] text-faint">No hay tabla: se crea al preparar el primer lanzamiento.</p>
+        <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/50 p-3 text-[12.5px]">
+          <p className="text-muted">Todavía no hay tabla de direcciones. Se crea una sola vez (~0,0044 SOL de rent, recuperables al cerrarla).</p>
+          {wallets.length > 0 ? (
+            <div className="mt-3 flex flex-wrap items-end gap-2">
+              <label className="text-[12.5px]">
+                <span className="mb-1 block text-muted">Pagar el rent con</span>
+                <select value={to} onChange={(e) => setTo(e.target.value)} className="field h-9 py-0">
+                  {wallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.label}
+                      {w.isDefaultFunder ? " · funder predeterminado" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button onClick={create} disabled={!to || busy !== null} className="cta flex h-9 items-center gap-2 px-4 text-[13px] font-semibold">
+                {busy === "create" && <Loader2 className="size-4 animate-spin" aria-hidden />} Crear tabla de direcciones
+              </button>
+            </div>
+          ) : (
+            <p className="mt-2 text-faint">Crea o importa una wallet con SOL para pagar el rent.</p>
+          )}
+        </div>
       )}
     </section>
   );

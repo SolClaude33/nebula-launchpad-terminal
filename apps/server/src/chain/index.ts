@@ -10,7 +10,7 @@ import { createMockEnv, MockLedger } from "./mock";
 import { createPumpFunAdapter, TOKEN_2022_PROGRAM_ID } from "./pumpfun";
 import { isLoopback, RpcPool, type Endpoint, type RpcStatus } from "./rpc";
 import { SolanaSender } from "./sender";
-import type { ChainEnv, ChainReader, MessageSigner, TransferBuilder } from "./types";
+import type { ChainEnv, ChainReader, MessageSigner, SendResult, TransferBuilder } from "./types";
 import { transferCuLimit } from "./fees";
 import { chunkTransfers, transferInstructions } from "./transfers";
 import { altCreateInstructions, keysFingerprint, staticLaunchKeys } from "./alt";
@@ -360,9 +360,29 @@ export function createChain(opts: {
       const st = await launchAlt.status();
       if (st.ready && st.address) return { address: st.address, created: false };
       const want = await keys();
-      const slot = await pool.run((c) => c.getSlot("finalized"));
-      const { address, instructions } = altCreateInstructions(payer, slot, want);
-      const res = await sender.send({ kind: "transfer", payer, signers: [payer], cuLimit: 50_000, payload: { instructions } }, { idempotencyKey: `alt:${keysFingerprint(want)}:${slot}`, owner, gen, guard });
+      const fp = keysFingerprint(want);
+      // El slot de createLookupTable debe existir en SlotHashes del nodo que simula y ejecuta: ni saltado ni por
+      // delante de otro nodo detrás de un balanceador (p. ej. Shyft). Pedimos el último bloque confirmado real.
+      const recentAltSlot = async (back: number) => {
+        const tip = await pool.run((c) => c.getSlot("confirmed"));
+        const hi = Math.max(0, tip - back);
+        const lo = Math.max(0, hi - 20);
+        const blocks = await pool.run((c) => c.getBlocks(lo, hi, "confirmed")).catch(() => [] as number[]);
+        if (blocks.length) return blocks[blocks.length - 1];
+        const fin = await pool.run((c) => c.getSlot("finalized")).catch(() => hi);
+        return back === 0 ? fin : Math.min(fin, hi);
+      };
+      let address = "";
+      let res: SendResult = { status: "failed", code: "SIMULATION_FAILED", message: "No se pudo elegir un slot reciente." };
+      // Si la simulación rechaza el slot (`InvalidInstructionData` / not a recent slot), probamos un bloque más atrás.
+      // Solo se reintenta si no hubo firma emitida (fallo previo en simulación: nunca duplica).
+      for (const back of [8, 20, 40, 0]) {
+        const slot = await recentAltSlot(back);
+        const built = altCreateInstructions(payer, slot, want);
+        address = built.address;
+        res = await sender.send({ kind: "transfer", payer, signers: [payer], cuLimit: 50_000, payload: { instructions: built.instructions } }, { idempotencyKey: `alt:${fp}:${slot}`, owner, gen, guard });
+        if (res.status !== "failed" || res.signature || !/InvalidInstructionData|not a recent slot/i.test(res.message)) break;
+      }
       // Un resultado pendiente (confirmación lenta) no es un fallo: se comprueba si la tabla ya existe
       if (res.status === "failed") throw Object.assign(new Error(`No se pudo crear la tabla de direcciones: ${res.message}`), { statusCode: 409 });
       // La tabla se puede usar a partir del slot siguiente a la extensión

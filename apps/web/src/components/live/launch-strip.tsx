@@ -4,11 +4,11 @@
 // mientras el token no existe, «Creando $SYM…»; después, una tira con el estado y cada compra.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, TriangleAlert, X, XCircle } from "lucide-react";
+import { ArrowLeft, Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, Table2, TriangleAlert, X, XCircle } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { fmtMs } from "@/lib/draft";
-import { useLaunchRun, type LaunchView, type PendingLaunch } from "@/lib/launch-run";
+import { useLaunchRun, type Check, type LaunchView, type PendingLaunch } from "@/lib/launch-run";
 import { LaunchBuys, LaunchSells, buyState, sellState, sellsLive, useNow } from "@/components/launch/launch-buys";
 
 const ACTIVE = ["PREPARED", "CREATING", "CREATED", "BUYING"];
@@ -69,7 +69,23 @@ async function resumeLaunch(id: string, refresh: () => void) {
  * La comprobación previa encontró algo (o la petición no llegó): no se envió nada. Dice qué falló y devuelve a
  * «Revisar» con el borrador intacto.
  */
-function LaunchRejected({ id, symbol, checks, message }: { id: string; symbol: string; checks: { label: string; reason?: string }[]; message: string | null }) {
+function LaunchRejected({ id, symbol, devWalletId, checks, message }: { id: string; symbol: string; devWalletId?: string; checks: Check[]; message: string | null }) {
+  const [altBusy, setAltBusy] = useState(false);
+  const [altDone, setAltDone] = useState(false);
+  const [altErr, setAltErr] = useState<string | null>(null);
+  const createAltNow = async () => {
+    if (!devWalletId) return;
+    setAltBusy(true);
+    setAltErr(null);
+    try {
+      await api("/launches/alt", { method: "POST", body: { payerWalletId: devWalletId } });
+      setAltDone(true);
+      toast({ tone: "buy", title: "Tabla de direcciones creada", body: "Vuelve a Revisar y pulsa Lanzar." });
+    } catch (e) {
+      setAltErr((e as ApiError).message);
+    }
+    setAltBusy(false);
+  };
   return (
     <div className="app-fill grid place-items-center p-6">
       <div className="panel w-full max-w-[520px] rounded-[var(--radius-xl)] p-6" role="alert">
@@ -82,15 +98,22 @@ function LaunchRejected({ id, symbol, checks, message }: { id: string; symbol: s
           <ul className="mt-4 space-y-2 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px]">
             {checks.map((c, i) => (
               <li key={i} className="flex items-start gap-2">
-                <XCircle className="mt-0.5 size-3.5 shrink-0 text-sell" aria-hidden />
-                <span className="min-w-0">
+                {c.action === "create-alt" && altDone ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-buy" aria-hidden /> : <XCircle className="mt-0.5 size-3.5 shrink-0 text-sell" aria-hidden />}
+                <span className="min-w-0 flex-1">
                   <span className="block font-medium">{c.label}</span>
-                  {c.reason && <span className="block text-muted">{c.reason}</span>}
+                  {c.reason && <span className="block text-muted">{c.action === "create-alt" && altDone ? "Tabla creada. Ya puedes volver a Revisar y lanzar." : c.reason}</span>}
+                  {c.action === "create-alt" && devWalletId && !altDone && (
+                    <button type="button" onClick={createAltNow} disabled={altBusy} className="btn btn-primary mt-2 h-8 gap-1.5 px-3 text-[12px] font-semibold">
+                      {altBusy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Table2 className="size-3.5" aria-hidden />}
+                      {altBusy ? "Creando tabla…" : "Crear la tabla ahora"}
+                    </button>
+                  )}
                 </span>
               </li>
             ))}
           </ul>
         )}
+        {altErr && <p className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-2.5 text-[12.5px] text-sell">{altErr}</p>}
         {message && <p className="mt-4 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3 text-[12.5px] text-sell">{message}</p>}
         <div className="mt-5 flex gap-2">
           <Link href={`/launch/new?draft=${encodeURIComponent(id)}&step=5`} className="btn btn-primary h-9 px-4 text-[13px] font-semibold">
@@ -109,10 +132,10 @@ function LaunchRejected({ id, symbol, checks, message }: { id: string; symbol: s
  */
 export function LaunchPending({ view, refresh, pending = null, id = null }: { view: LaunchView | null; refresh: () => void; pending?: PendingLaunch | null; id?: string | null }) {
   const symbol = view?.symbol ?? pending?.symbol ?? "";
-  if (pending?.phase === "rejected" || pending?.phase === "error") return <LaunchRejected id={pending.id} symbol={symbol} checks={pending.checks} message={pending.message} />;
+  if (pending?.phase === "rejected" || pending?.phase === "error") return <LaunchRejected id={pending.id} symbol={symbol} devWalletId={pending.devWalletId} checks={pending.checks} message={pending.message} />;
   // La vista del servidor puede ser la de un intento anterior mientras el clic de ahora se comprueba: manda la ficha
   const checking = pending?.phase === "checking" || (!!pending && view?.status === "PREPARED");
-  if (!checking && view?.status === "PREPARED" && view.preflight && !view.preflight.ok) return <LaunchRejected id={view.id} symbol={symbol} checks={view.preflight.checks.filter((c) => !c.ok)} message={null} />;
+  if (!checking && view?.status === "PREPARED" && view.preflight && !view.preflight.ok) return <LaunchRejected id={view.id} symbol={symbol} devWalletId={pending?.devWalletId} checks={view.preflight.checks.filter((c) => !c.ok)} message={null} />;
   const failed = !checking && view?.status === "FAILED";
   const paused = !checking && view?.status === "PAUSED";
   // sin ficha y aún sin enviar (recarga a media comprobación, o un programado): no está «creando» nada todavía
