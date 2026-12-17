@@ -424,37 +424,74 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
       });
     });
 
-    // 1) Ajustes accesibles incluso estando minimizado, sin sliders de opacidad/desenfoque, y Cancelar no guarda nada
+    // 1) Ajustes desde posición custom minimizada abajo con GET /settings lento + errores de validación:
+    // reencaja dinámicamente y mantiene Guardar y Cancelar visibles dentro del viewport
+    const pillBox0 = (await panel.boundingBox())!;
+    const vp = page.viewportSize()!;
+    await page.mouse.move(pillBox0.x + 60, pillBox0.y + 18);
+    await page.mouse.down();
+    await page.mouse.move(vp.width - 360, vp.height - 60, { steps: 4 });
+    await page.mouse.up();
+    let delaySettingsGet = true;
+    await page.route("**/api/settings", async (route) => {
+      if (route.request().method() === "GET" && delaySettingsGet) {
+        delaySettingsGet = false;
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return route.continue();
+    });
     await panel.getByRole("button", { name: "Ajustes de trading" }).click();
     const settingsRegion = panel.getByRole("region", { name: "Ajustes de trading del Instant Trade" });
     await expect(settingsRegion).toBeVisible();
     await expect(settingsRegion.locator('input[type="range"]')).toHaveCount(0);
-    await expect(settingsRegion.getByLabel("Slippage compra (%)")).toBeVisible();
-    await expect(settingsRegion.getByLabel("Priority fee (SOL)")).toBeVisible();
+    await expect(settingsRegion.getByLabel("Slippage compra (%)")).toBeVisible({ timeout: 10_000 });
+    await settingsRegion.getByLabel("Slippage compra (%)").fill("101");
+    await settingsRegion.getByLabel("Slippage venta (%)").fill("0");
+    await settingsRegion.getByLabel("Priority fee (SOL)").fill("1e-5");
+    await settingsRegion.getByLabel("Monto rápido 1, en SOL").fill("0x10");
+    await settingsRegion.getByLabel("Monto rápido 2, en SOL").fill("0,0000000001");
+    await expect(settingsRegion.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    await expect.poll(async () => {
+      const saveB = await settingsRegion.getByRole("button", { name: "Guardar" }).boundingBox();
+      const cancelB = await settingsRegion.getByRole("button", { name: "Cancelar" }).boundingBox();
+      if (!saveB || !cancelB) return false;
+      return saveB.y >= 0 && saveB.y + saveB.height <= vp.height && cancelB.y >= 0 && cancelB.y + cancelB.height <= vp.height;
+    }).toBe(true);
     await settingsRegion.getByRole("button", { name: "Cancelar" }).click();
     await expect(settingsRegion).toBeHidden();
     await expect(panel.getByRole("button", { name: "Expandir panel" })).toBeVisible();
+    await page.unroute("**/api/settings");
 
-    // 2) Expandir, arrastrar cabecera para liberar margen, redimensionar arrastrando esquina + teclado, persistir y comprobar aislamiento
+    // Restablecer posición por defecto (bottom-right) para probar crecimiento natural desde anclaje inicial
+    await page.evaluate(() => {
+      for (const k of Object.keys(localStorage)) {
+        if (k.endsWith(".instant.v2") || k.endsWith(".appearance.v1")) localStorage.removeItem(k);
+      }
+    });
+    await page.reload();
+    await expect(panel).toBeVisible({ timeout: 60_000 });
+
+    // 2) Expandir en su ubicación inicial (abajo a la derecha) y crecer DIRECTAMENTE sin arrastrar la cabecera antes:
+    // tirador nw visible + arrastre arriba-izquierda + flechas de teclado + persistencia tras recarga
     await panel.getByRole("button", { name: "Expandir panel" }).click();
+    await expect(panel).toHaveAttribute("data-resize-corner", "nw");
     const box0 = (await panel.boundingBox())!;
-    await page.mouse.move(box0.x + 80, box0.y + 18);
-    await page.mouse.down();
-    await page.mouse.move(box0.x - 160, box0.y - 120, { steps: 4 });
-    await page.mouse.up();
     const handle = panel.getByRole("separator", { name: "Redimensionar Instant Trade" });
     await expect(handle).toBeVisible();
     const hBox = (await handle.boundingBox())!;
     await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
     await page.mouse.down();
-    await page.mouse.move(hBox.x + hBox.width / 2 + 56, hBox.y + hBox.height / 2 + 36, { steps: 4 });
+    await page.mouse.move(hBox.x + hBox.width / 2 - 96, hBox.y + hBox.height / 2 - 64, { steps: 5 });
     await page.mouse.up();
+    const boxAfterDrag = (await panel.boundingBox())!;
+    expect(boxAfterDrag.width).toBeGreaterThan(box0.width + 60);
+    expect(boxAfterDrag.height).toBeGreaterThan(box0.height + 40);
     await handle.focus();
     await handle.press("ArrowRight");
     await handle.press("ArrowDown");
     const box1 = (await panel.boundingBox())!;
-    expect(box1.width).toBeGreaterThan(box0.width + 40);
-    expect(box1.height).toBeGreaterThan(box0.height + 20);
+    expect(box1.width).toBeGreaterThan(boxAfterDrag.width + 10);
+    expect(box1.height).toBeGreaterThan(boxAfterDrag.height + 10);
     expect(interceptedTrades).toHaveLength(0);
 
     // Clave aislada por usuario y sin opacity/blur persistidos
@@ -467,7 +504,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     expect(storedEntry!.raw).not.toContain("opacity");
     expect(storedEntry!.raw).not.toContain("blur");
 
-    // 3) Plegar/desplegar wallets sin mutar useLive.picked ni ocultar Mis wallets del Live; mostrar señal dev incluida
+    // 3) Plegar/desplegar wallets sin mutar useLive.picked ni ocultar Mis wallets; en alto automático no muta `h`
     const walletList = panel.getByRole("list", { name: "Wallets del Instant Trade" });
     await expect(walletList).toBeVisible();
     const devBtn = walletList.locator("button", { hasText: "dev" }).first();
@@ -476,6 +513,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     const pickedBefore = await page.getByRole("table", { name: "Mis wallets en este token" }).locator('input[type="checkbox"]:checked').count();
     expect(pickedBefore).toBeGreaterThan(0);
 
+    const savedHBeforeCollapse = await panel.getAttribute("data-instant-h");
     const hBeforeCollapse = (await panel.boundingBox())!.height;
     const toggleWallets = panel.getByRole("button", { name: "Ocultar wallets" });
     await expect(toggleWallets).toHaveAttribute("aria-expanded", "true");
@@ -486,17 +524,33 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     await expect(page.getByRole("table", { name: "Mis wallets en este token" })).toBeVisible();
     expect(await page.getByRole("table", { name: "Mis wallets en este token" }).locator('input[type="checkbox"]:checked').count()).toBe(pickedBefore);
     expect((await panel.boundingBox())!.height).toBeLessThan(hBeforeCollapse - 40);
+    // Flecha abajo en vista de alto automático NO modifica prefs.h
+    const sideHandle = panel.getByRole("separator", { name: "Redimensionar Instant Trade" });
+    await sideHandle.focus();
+    await sideHandle.press("ArrowDown");
+    expect(await panel.getAttribute("data-instant-h")).toBe(savedHBeforeCollapse);
 
-    // Recarga: tamaño expandido y wallets plegadas persisten para esta cuenta
+    // Recarga: tamaño expandido, posición y wallets plegadas persisten para esta cuenta
     await page.reload();
     await expect(panel).toBeVisible({ timeout: 60_000 });
     await expect(panel.getByRole("button", { name: "Mostrar wallets" })).toHaveAttribute("aria-expanded", "false");
     expect(Math.abs((await panel.boundingBox())!.width - box1.width)).toBeLessThanOrEqual(4);
     await panel.getByRole("button", { name: "Mostrar wallets" }).click();
     await expect(walletList).toBeVisible();
+    expect(Math.abs((await panel.boundingBox())!.height - box1.height)).toBeLessThanOrEqual(4);
     expect(interceptedTrades).toHaveLength(0);
 
-    // 4) Ajustes de trading funcionales: validación, error de guardado, PUT solo con claves personales modificadas y valor aplicado al operar
+    // 3b) Minimizar mientras Ajustes está abierto desde expandido: cierra Ajustes sin guardar y vuelve a píldora en un clic
+    await panel.getByRole("button", { name: "Ajustes de trading" }).click();
+    await expect(settingsRegion).toBeVisible();
+    await settingsRegion.getByLabel("Slippage compra (%)").fill("22");
+    await panel.getByRole("button", { name: "Minimizar panel" }).click();
+    await expect(settingsRegion).toBeHidden();
+    await expect(panel.getByRole("button", { name: "Expandir panel" })).toBeVisible();
+    await panel.getByRole("button", { name: "Expandir panel" }).click();
+    await expect(walletList).toBeVisible();
+
+    // 4) Ajustes de trading funcionales: validación, error de guardado, fallo de refresco post-PUT (bloqueo global + recuperación) y aplicación
     await panel.getByRole("button", { name: "Ajustes de trading" }).click();
     await expect(settingsRegion).toBeVisible();
     const buySlipInput = settingsRegion.getByLabel("Slippage compra (%)");
@@ -504,7 +558,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     const preset1Input = settingsRegion.getByLabel("Monto rápido 1, en SOL");
     const saveBtn = settingsRegion.getByRole("button", { name: "Guardar" });
 
-    // Validación: 101 % bloquea Guardar; 100 % muestra aviso
+    // Validación: 101 % y hex/exponente bloquean Guardar; 100 % muestra aviso
     await buySlipInput.fill("101");
     await expect(saveBtn).toBeDisabled();
     await buySlipInput.fill("100");
@@ -516,6 +570,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     await preset1Input.fill("0,07");
 
     let failPutOnce = true;
+    let failStatusAfterPut = true;
     const capturedPuts: Record<string, unknown>[] = [];
     await page.route("**/api/settings", async (route) => {
       if (route.request().method() !== "PUT") return route.continue();
@@ -526,6 +581,12 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
       capturedPuts.push(route.request().postDataJSON());
       return route.continue();
     });
+    await page.route("**/api/chain/status", async (route) => {
+      if (capturedPuts.length > 0 && failStatusAfterPut) {
+        return route.fulfill({ status: 503, json: { code: "OFFLINE", message: "Refresco caído temporalmente" } });
+      }
+      return route.continue();
+    });
 
     await saveBtn.click();
     await expect(settingsRegion.getByRole("alert")).toContainText("Fallo simulado al guardar ajustes");
@@ -533,16 +594,26 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     await expect(preset1Input).toHaveValue("0,07");
     expect(interceptedTrades).toHaveLength(0);
 
-    // Guardado exitoso: envía SOLO las claves personales modificadas y actualiza Live inmediatamente
+    // PUT exitoso pero falla el refresco de /chain/status: NO afirma éxito, muestra aviso y bloquea un clic en InstantTrade y Rápido
     await saveBtn.click();
-    await expect(settingsRegion).toBeHidden();
+    await expect(settingsRegion.getByRole("alert")).toContainText(/no se pudo confirmar el estado del Live/);
+    await expect(settingsRegion.getByRole("button", { name: "Reintentar sincronización" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first()).toBeDisabled();
     expect(capturedPuts).toHaveLength(1);
     expect(capturedPuts[0]).toEqual({ slippageBuyPct: 37.5, priorityFeeSol: 0.00025 });
+
+    // Recuperación de /chain/status al pulsar Reintentar sincronización: confirma nuevos valores y rehabilita todas las acciones de un clic
+    failStatusAfterPut = false;
+    await settingsRegion.getByRole("button", { name: "Reintentar sincronización" }).click();
+    await expect(settingsRegion).toBeHidden();
+    await page.unroute("**/api/chain/status");
     expect(interceptedTrades).toHaveLength(0);
 
     // Nuevo preset compartido y nuevo slippage visibles inmediatamente y aplicados al pulsar compra
     const buyBtn = panel.getByRole("button", { name: "Comprar 0,07 SOL en cada wallet" });
     await expect(buyBtn).toBeVisible();
+    await expect(buyBtn).toBeEnabled();
+    await expect(page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first()).toBeEnabled();
     await expect(panel).toContainText("Slippage 37,5 % compra");
     await expect(page.getByRole("table", { name: "Mis wallets en este token" })).toContainText("0,07");
     await buyBtn.click();
@@ -551,6 +622,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
 
     // Restablecer estado limpio del panel (tamaño, preset, minimizado)
     allowTradeIntercept = false;
+    await page.unroute("**/api/settings");
     await panel.getByRole("button", { name: "Ajustes de trading" }).click();
     await settingsRegion.getByLabel("Monto rápido 1, en SOL").fill("0,05");
     await settingsRegion.getByRole("button", { name: "Guardar" }).click();

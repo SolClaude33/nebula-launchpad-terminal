@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { create } from "zustand";
-import { api } from "@/lib/api";
+import { api } from "./api";
 
 export type GrpcStatus = { configured: boolean; connected: boolean; latencyMs: number | null; host?: string | null; streams?: number; watchedMints?: number; watchedSigs?: number; lastEventAt?: number | null; error?: string | null };
 export type ChainStatus = { slippage: { buy: number; sell: number }; profile: "test" | "mainnet"; mode: "rpc" | "mock" | "off"; healthy: boolean; host: string | null; latencyMs: number | null; usingBackup: boolean; error: string | null; sendPerSec?: number; grpc?: GrpcStatus; jito?: JitoStatus; solUsd?: { usd: number; publishedAt: number } | null };
@@ -25,20 +25,72 @@ type ChainStore = {
   balances: Record<string, bigint>;
   balancesAt: number;
   balancesError: string | null;
+  /** Verdadero desde que arranca un guardado de ajustes personales hasta confirmar un `/chain/status` posterior al PUT. */
+  settingsPending: boolean;
+  /** Verdadero si el PUT de ajustes guardó pero falló el refresco de `/chain/status` (bloquea un clic hasta recuperar estado). */
+  settingsRefreshFailed: boolean;
+  beginSettingsSave: () => void;
+  abortSettingsSave: () => void;
   refreshStatus: () => Promise<void>;
+  /** Refresca `/chain/status` descartando sondeos previos al PUT; devuelve `true` solo si el estado nuevo quedó confirmado. */
+  refreshStatusStrict: () => Promise<boolean>;
   refreshBalances: () => Promise<void>;
 };
 
-export const useChain = create<ChainStore>((set) => ({
+let statusSeq = 0;
+let minAcceptedSeq = 0;
+let appliedSeq = 0;
+
+/** Solo pruebas: reinicia el estado y los contadores de secuencia del almacén de cadena. */
+export function resetChainSyncForTests() {
+  statusSeq = 0;
+  minAcceptedSeq = 0;
+  appliedSeq = 0;
+  useChain.setState({ status: null, settingsPending: false, settingsRefreshFailed: false });
+}
+
+export const useChain = create<ChainStore>((set, get) => ({
   status: null,
   balances: {},
   balancesAt: 0,
   balancesError: null,
+  settingsPending: false,
+  settingsRefreshFailed: false,
+  beginSettingsSave: () => {
+    minAcceptedSeq = ++statusSeq;
+    set({ settingsPending: true, settingsRefreshFailed: false });
+  },
+  abortSettingsSave: () => {
+    set({ settingsPending: false, settingsRefreshFailed: false });
+  },
   refreshStatus: async () => {
+    const seq = ++statusSeq;
     try {
-      set({ status: await api<ChainStatus>("/chain/status") });
+      const next = await api<ChainStatus>("/chain/status");
+      if (seq < minAcceptedSeq || seq < appliedSeq) return;
+      appliedSeq = seq;
+      set({ status: next, settingsPending: false, settingsRefreshFailed: false });
     } catch {
-      set({ status: null });
+      if (seq < minAcceptedSeq || seq < appliedSeq) return;
+      set({ status: null, ...(get().settingsPending ? { settingsRefreshFailed: true } : {}) });
+    }
+  },
+  refreshStatusStrict: async () => {
+    const seq = ++statusSeq;
+    minAcceptedSeq = seq;
+    try {
+      const next = await api<ChainStatus>("/chain/status");
+      if (seq < minAcceptedSeq) return !get().settingsPending;
+      if (seq >= appliedSeq) {
+        appliedSeq = seq;
+        set({ status: next, settingsPending: false, settingsRefreshFailed: false });
+      }
+      return true;
+    } catch {
+      if (seq >= minAcceptedSeq) {
+        set({ status: null, settingsPending: true, settingsRefreshFailed: true });
+      }
+      return false;
     }
   },
   refreshBalances: async () => {

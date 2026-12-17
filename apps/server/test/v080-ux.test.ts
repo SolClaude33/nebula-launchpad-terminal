@@ -5,7 +5,7 @@
 // - chart-math/live-candles: microprecios normalizados ($0,0₅16), cambios de orden de magnitud, sin ticks repetidos,
 //   minMove/precision para microprecios, sin supply nunca mostrar MCap como Precio.
 // - simulación escasa y eventos múltiples, y aislamiento de Apariencia por usuario.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { makeApp } from "./helpers";
 import { classify, extractProgramCode } from "../src/chain/sender";
@@ -24,16 +24,21 @@ import {
 } from "../../web/src/lib/live-chart-math";
 import {
   buildPersonalSettingsPatch,
+  choosePrimaryResizeCorner,
   clampInstantRect,
+  formatDecimalInput,
   INSTANT_DEFAULT_H,
   INSTANT_DEFAULT_W,
   INSTANT_MIN_H,
   INSTANT_MIN_W,
+  keyboardResizeInstantRect,
   parseInstantPrefs,
   resizeInstantRect,
   serializeInstantPrefs,
   validateInstantTradingDraft,
 } from "../../web/src/lib/instant-trade-prefs";
+import { parsePlainDecimal, presetLamports } from "../../web/src/lib/live-presets";
+import { resetChainSyncForTests, useChain } from "../../web/src/lib/chain";
 import { defaultLiveFrame, mcToValue } from "../../web/src/lib/live-candles";
 import { opsOf, secondsOf, type SimActorLike, type SimPointLike } from "../../web/src/lib/plan-sim-bars";
 import { parseTradeIssue } from "../../web/src/lib/trade-errors";
@@ -708,5 +713,164 @@ describe("v0.8.0 · gráfico Live (encuadre deliberado tipo Axiom/GMGN) e Instan
     expect(badLimits.errors.jitoTip).toBeTruthy();
     expect(badLimits.errors.presets[0]).toBeTruthy();
     expect(badLimits.errors.presets[2]).toBeTruthy();
+  });
+
+  it("Instant Trade ronda 1: crecimiento natural desde anclaje inicial (nw/teclado) y reencaje por altura real", () => {
+    // Anclaje por defecto abajo a la derecha a 1280x720: (932, 190, 336, 492)
+    const start = { x: 932, y: 190, w: 336, h: 492 };
+    const vp1280 = { width: 1280, height: 720, zoom: 1 };
+    expect(choosePrimaryResizeCorner(start, vp1280)).toBe("nw");
+    expect(choosePrimaryResizeCorner({ x: 80, y: 190, w: 336, h: 492 }, vp1280)).toBe("ne");
+    expect(choosePrimaryResizeCorner({ x: 932, y: 118, w: 336, h: 300 }, vp1280)).toBe("sw");
+
+    // Arrastrar esquina superior izquierda (-120, -80) crece hacia el espacio libre manteniendo borde derecho e inferior
+    const grown = resizeInstantRect(start, "nw", -120, -80, vp1280);
+    expect(grown.w).toBe(456);
+    expect(grown.h).toBe(572);
+    expect(grown.x + grown.w).toBe(start.x + start.w);
+    expect(grown.y + grown.h).toBe(start.y + start.h);
+
+    // Arrastrar borde superior e izquierdo también crece desde el anclaje inicial
+    const grownNorth = resizeInstantRect(start, "n", 0, -60, vp1280);
+    expect(grownNorth.h).toBe(552);
+    expect(grownNorth.y + grownNorth.h).toBe(start.y + start.h);
+
+    // Teclado (flechas) permite crecer directamente desde el anclaje por defecto sin desplazar antes
+    const kb = keyboardResizeInstantRect(start, { dw: 24, dh: 24 }, vp1280);
+    expect(kb.w).toBe(360);
+    expect(kb.h).toBe(516);
+    expect(kb.x + kb.w).toBeLessThanOrEqual(1280 - 8);
+    expect(kb.y + kb.h).toBeLessThanOrEqual(720 - 34);
+
+    // Reencaje por altura real medida: de loader (218 px) a formulario + errores (450 px) en posición custom abajo
+    const customBottom = { x: 860, y: 640, w: 336, h: 492 };
+    const fitLoader = clampInstantRect(customBottom, { ...vp1280, min: true, settingsOpen: true, actualWidth: 336, actualHeight: 218 });
+    expect(fitLoader.y + 218).toBeLessThanOrEqual(720 - 34);
+    const fitExpanded = clampInstantRect(fitLoader, { ...vp1280, min: true, settingsOpen: true, actualWidth: 336, actualHeight: 450 });
+    expect(fitExpanded.y + 450).toBeLessThanOrEqual(720 - 34);
+    expect(fitExpanded.y).toBeLessThan(fitLoader.y);
+  });
+
+  it("Instant Trade ronda 1: validación decimal estricta compartida (rechaza hex/exponente/sub-lamport y formatea 1e-7)", () => {
+    // presetLamports rechaza hex, exponentes, >9 decimales, cero y desbordamiento
+    expect(Number.isNaN(presetLamports("0x10"))).toBe(true);
+    expect(Number.isNaN(presetLamports("1e3"))).toBe(true);
+    expect(Number.isNaN(presetLamports("1e-5"))).toBe(true);
+    expect(Number.isNaN(presetLamports("0,0000000001"))).toBe(true);
+    expect(Number.isNaN(presetLamports("0.0000000001"))).toBe(true);
+    expect(Number.isNaN(presetLamports("0"))).toBe(true);
+    expect(Number.isNaN(presetLamports("-0,1"))).toBe(true);
+    expect(Number.isNaN(presetLamports("99999999999"))).toBe(true);
+
+    // Acepta decimales simples hasta 9 decimales exactos sin topes arbitrarios
+    expect(presetLamports("0,000000001")).toBe(1);
+    expect(presetLamports("0.05")).toBe(50_000_000);
+    expect(presetLamports("0,25")).toBe(250_000_000);
+    expect(presetLamports("5000")).toBe(5_000_000_000_000);
+
+    // validateInstantTradingDraft rechaza hex/exponente/sub-lamport en presets, slippage y fees
+    const badPresets = validateInstantTradingDraft(
+      { buy: "50", sell: "50", prio: "0,0001", jitoTip: "0,001", presets: ["0x10", "1e3", "0,0000000001", "0,5"] },
+      true,
+    );
+    expect(badPresets.valid).toBe(false);
+    expect(badPresets.errors.presets[0]).toBeTruthy();
+    expect(badPresets.errors.presets[1]).toBeTruthy();
+    expect(badPresets.errors.presets[2]).toBeTruthy();
+    expect(badPresets.errors.presets[3]).toBeNull();
+
+    const badSciFees = validateInstantTradingDraft(
+      { buy: "1e1", sell: "0x10", prio: "1e-5", jitoTip: "1e-3", presets: ["0,05", "0,1", "0,25", "0,5"] },
+      true,
+    );
+    expect(badSciFees.valid).toBe(false);
+    expect(badSciFees.errors.buy).toBeTruthy();
+    expect(badSciFees.errors.sell).toBeTruthy();
+    expect(badSciFees.errors.prio).toBeTruthy();
+    expect(badSciFees.errors.jitoTip).toBeTruthy();
+
+    // Una fee pequeña del servidor (1e-7) se muestra en decimal válido y vuelve a validar bien
+    const tinyFormatted = formatDecimalInput(1e-7);
+    expect(tinyFormatted).toBe("0,0000001");
+    expect(parsePlainDecimal(tinyFormatted, 9)).toBeCloseTo(1e-7, 12);
+    const tinyValid = validateInstantTradingDraft(
+      { buy: "50", sell: "50", prio: tinyFormatted, jitoTip: "0,001", presets: ["0,000000001", "0,1", "500", "0,5"] },
+      true,
+    );
+    expect(tinyValid.valid).toBe(true);
+    expect(tinyValid.parsed.prio).toBeCloseTo(1e-7, 12);
+  });
+
+  it("useChain: descarta sondeos antiguos fuera de orden, bloquea si falla el refresco tras PUT y recupera al sincronizar", async () => {
+    resetChainSyncForTests();
+    const makeStatus = (buy: number, sell: number) => ({
+      slippage: { buy, sell },
+      profile: "test" as const,
+      mode: "mock" as const,
+      healthy: true,
+      host: "127.0.0.1",
+      latencyMs: 5,
+      usingBackup: false,
+      error: null,
+    });
+
+    const pendingResolvers: Array<{ resolve: (r: Response) => void; reject: (e: Error) => void }> = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve, reject) => {
+          pendingResolvers.push({ resolve, reject });
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      // 1) Sondeo antiguo #1 arranca antes del PUT con slippage viejo 50/50
+      const oldPoll = useChain.getState().refreshStatus();
+      expect(pendingResolvers.length).toBe(1);
+
+      // 2) Comienza el guardado de ajustes -> settingsPending pasa a true (bloquea todo useLiveSlippage)
+      useChain.getState().beginSettingsSave();
+      expect(useChain.getState().settingsPending).toBe(true);
+      expect(useChain.getState().settingsRefreshFailed).toBe(false);
+
+      // 3) Tras PUT exitoso, arranca refreshStatusStrict #2 y resuelve con el nuevo slippage 25/40
+      const strictOk = useChain.getState().refreshStatusStrict();
+      expect(pendingResolvers.length).toBe(2);
+      pendingResolvers[1].resolve(new Response(JSON.stringify(makeStatus(25, 40)), { status: 200 }));
+      expect(await strictOk).toBe(true);
+      expect(useChain.getState().settingsPending).toBe(false);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 25, sell: 40 });
+
+      // 4) El sondeo antiguo #1 llega tarde con 50/50 -> DEBE descartarse sin pisar 25/40
+      pendingResolvers[0].resolve(new Response(JSON.stringify(makeStatus(50, 50)), { status: 200 }));
+      await oldPoll;
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 25, sell: 40 });
+      expect(useChain.getState().settingsPending).toBe(false);
+
+      // 5) Segundo guardado cuyo refresco tras PUT falla -> NO confirma éxito y mantiene bloqueo global
+      useChain.getState().beginSettingsSave();
+      const strictFail = useChain.getState().refreshStatusStrict();
+      pendingResolvers[2].reject(new Error("network down"));
+      expect(await strictFail).toBe(false);
+      expect(useChain.getState().settingsPending).toBe(true);
+      expect(useChain.getState().settingsRefreshFailed).toBe(true);
+
+      // 6) Al recuperarse el siguiente sondeo normal, confirma el nuevo valor y vuelve a habilitar un clic
+      const recoverPoll = useChain.getState().refreshStatus();
+      pendingResolvers[3].resolve(new Response(JSON.stringify(makeStatus(33, 44)), { status: 200 }));
+      await recoverPoll;
+      expect(useChain.getState().settingsPending).toBe(false);
+      expect(useChain.getState().settingsRefreshFailed).toBe(false);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 33, sell: 44 });
+
+      // 7) Si el PUT falla antes de refrescar, abortSettingsSave() restaura el acceso sin perder el estado vigente
+      useChain.getState().beginSettingsSave();
+      expect(useChain.getState().settingsPending).toBe(true);
+      useChain.getState().abortSettingsSave();
+      expect(useChain.getState().settingsPending).toBe(false);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 33, sell: 44 });
+    } finally {
+      vi.unstubAllGlobals();
+      resetChainSyncForTests();
+    }
   });
 });

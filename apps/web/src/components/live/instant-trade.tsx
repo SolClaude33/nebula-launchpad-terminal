@@ -1,9 +1,9 @@
 "use client";
 
 // Instant Trade: panel flotante por clic (sin atajos de teclado por decisión de Nicol).
-// - Redimensionable libremente en ancho y alto arrastrando bordes/esquinas o por teclado, con persistencia por cuenta.
-// - Lista de wallets plegable («Ocultar wallets» / «Mostrar wallets») sin mutar `useLive.picked` ni ocultar «Mis wallets».
-// - Rueda de ajustes con ajustes personales de trading reales (slippage compra/venta, priority fee, propina Jito y montos rápidos).
+// - Redimensionable libremente desde los 4 bordes/esquinas (incluidos los superiores desde el anclaje inicial) y por teclado.
+// - Lista de wallets plegable («Ocultar wallets» / «Mostrar wallets») con auto-compactación real sin mutar `useLive.picked`.
+// - Rueda de ajustes con ajustes personales de trading reales, bloqueo global anti-obsoletos en `useChain` y reencaje dinámico.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, GripHorizontal, Loader2, Minus, RotateCcw, Save, SlidersHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import type { SettingsDto } from "@nebula/shared";
@@ -29,8 +29,10 @@ import {
   INSTANT_SETTINGS_MIN_W,
   INSTANT_STORE_KEY,
   buildPersonalSettingsPatch,
+  choosePrimaryResizeCorner,
   clampInstantRect,
   formatDecimalInput,
+  keyboardResizeInstantRect,
   parseInstantPrefs,
   resizeInstantRect,
   serializeInstantPrefs,
@@ -38,6 +40,7 @@ import {
   type InstantPrefs,
   type InstantTradingDraft,
   type PersonalTradingBaseline,
+  type ResizeCorner,
   type ResizeEdge,
 } from "@/lib/instant-trade-prefs";
 import { usePickedWallets } from "./wallet-checklist";
@@ -51,6 +54,13 @@ const KEYBOARD_RESIZE_STEP = 20;
 type Action = { kind: "buy"; i: number } | { kind: "sell"; i: number } | { kind: "dev"; pct: number } | { kind: "nuke" };
 const keyOf = (a: Action) => (a.kind === "buy" || a.kind === "sell" ? `${a.kind}-${a.i}` : a.kind === "dev" ? `dev-${a.pct}` : "nuke");
 const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
+
+const CORNER_CLS: Record<ResizeCorner, { pos: string; cursor: string; pad: string; rot: string }> = {
+  nw: { pos: "top-0 left-0 rounded-tl-[var(--radius-lg)]", cursor: "cursor-nwse-resize", pad: "place-items-start p-1", rot: "rotate-180" },
+  ne: { pos: "top-0 right-0 rounded-tr-[var(--radius-lg)]", cursor: "cursor-nesw-resize", pad: "place-items-start justify-items-end p-1", rot: "-rotate-90" },
+  sw: { pos: "bottom-0 left-0 rounded-bl-[var(--radius-lg)]", cursor: "cursor-nesw-resize", pad: "place-items-end justify-items-start p-1", rot: "rotate-90" },
+  se: { pos: "bottom-0 right-0 rounded-br-[var(--radius-lg)]", cursor: "cursor-nwse-resize", pad: "place-items-end p-1", rot: "" },
+};
 
 export function InstantTrade() {
   const ref = useRef<HTMLDivElement>(null);
@@ -66,9 +76,12 @@ export function InstantTrade() {
   const [settingsSaveErr, setSettingsSaveErr] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<PersonalTradingBaseline | null>(null);
   const [draft, setDraft] = useState<InstantTradingDraft | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
 
-  // Evita disparar acciones de trade al arrastrar, redimensionar o justo al soltar el puntero
+  // Evita disparar acciones de trade al arrastrar/redimensionar y evita que ResizeObserver luche con el puntero
   const suppressTradeUntil = useRef(0);
+  const interactingRef = useRef(false);
+  const preSettingsPos = useRef<{ x: number; y: number } | null>(null);
   const settingsAbort = useRef<AbortController | null>(null);
   const prefsRef = useRef(prefs);
   useEffect(() => {
@@ -108,6 +121,8 @@ export function InstantTrade() {
     [selected, addrById, creator],
   );
   const slip = useLiveSlippage();
+  const settingsPending = useChain((s) => s.settingsPending);
+  const settingsRefreshFailed = useChain((s) => s.settingsRefreshFailed);
   const chainJito = useChain((s) => s.status?.jito);
   const blocked = info?.venue === "migrating";
   const tip = useJitoTip();
@@ -126,6 +141,8 @@ export function InstantTrade() {
   // Cargar las preferencias de esta cuenta (compatible con el formato anterior sin conservar opacity/blur)
   useEffect(() => {
     if (!storeKey) return;
+    settingsAbort.current?.abort();
+    preSettingsPos.current = null;
     try {
       const raw = localStorage.getItem(storeKey);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar para no romper la hidratación
@@ -134,6 +151,7 @@ export function InstantTrade() {
       setPrefs({ ...DEFAULT_INSTANT_PREFS });
     }
     setSettingsOpen(false);
+    setLoadingSettings(false);
     setBaseline(null);
     setDraft(null);
     setSettingsLoadErr(null);
@@ -162,53 +180,71 @@ export function InstantTrade() {
   );
 
   const clampCurrent = useCallback(
-    (rect: { x: number; y: number; w: number; h: number }, min: boolean, withSettings: boolean, actualHeight?: number) =>
+    (
+      rect: { x: number; y: number; w: number; h: number },
+      min: boolean,
+      withSettings: boolean,
+      actualWidth?: number,
+      actualHeight?: number,
+    ) =>
       clampInstantRect(rect, {
         width: window.innerWidth,
         height: window.innerHeight,
         zoom: uiZoom(),
         min,
         settingsOpen: withSettings,
+        actualWidth,
         actualHeight,
       }),
     [],
   );
 
-  const anchorFor = useCallback((pos: InstantPos, min: boolean, w: number, h: number, withSettings: boolean) => {
-    const z = uiZoom();
-    const vw = window.innerWidth / z;
-    const vh = window.innerHeight / z;
-    const boxW = min ? (withSettings ? Math.max(w, INSTANT_SETTINGS_MIN_W) : INSTANT_PILL_W) : w;
-    const boxH = min ? (withSettings ? INSTANT_SETTINGS_MIN_H : INSTANT_PILL_H) : h;
-    const statusH = 34;
-    const sidebarW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || 68;
-    if (pos === "bottom-left") return { x: sidebarW + 12, y: vh - statusH - boxH - 4 };
-    if (pos === "top-right") return { x: vw - boxW - 12, y: 118 };
-    return { x: vw - boxW - 12, y: vh - statusH - boxH - 4 };
-  }, []);
+  const anchorFor = useCallback(
+    (pos: InstantPos, min: boolean, w: number, h: number, withSettings: boolean, actualWidth?: number, actualHeight?: number) => {
+      const z = uiZoom();
+      const vw = window.innerWidth / z;
+      const vh = window.innerHeight / z;
+      const boxW = actualWidth && actualWidth > 0 ? actualWidth : min ? (withSettings ? Math.max(w, INSTANT_SETTINGS_MIN_W) : INSTANT_PILL_W) : w;
+      const boxH = actualHeight && actualHeight > 0 ? actualHeight : min ? (withSettings ? INSTANT_SETTINGS_MIN_H : INSTANT_PILL_H) : h;
+      const statusH = 34;
+      const sidebarW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || 68;
+      if (pos === "bottom-left") return { x: sidebarW + 12, y: vh - statusH - boxH - 4 };
+      if (pos === "top-right") return { x: vw - boxW - 12, y: 118 };
+      return { x: vw - boxW - 12, y: vh - statusH - boxH - 4 };
+    },
+    [],
+  );
 
-  // Posición inicial y re-encaje al cambiar resolución, zoom, minimizar/restaurar, plegar wallets o abrir ajustes
+  // Re-encaje dinámico ante cambios de contenido (carga lenta de Ajustes, validaciones, píldora medida, plegado) y viewport
+  const fitNow = useCallback(() => {
+    if (interactingRef.current) return;
+    const el = ref.current;
+    const measuredW = el?.offsetWidth || undefined;
+    const measuredH = el?.offsetHeight || undefined;
+    setPrefs((p) => {
+      const useAnchor = instantPos !== "custom" || p.x < 0;
+      const base = useAnchor ? anchorFor(instantPos, p.min, p.w, p.h, settingsOpen, measuredW, measuredH) : { x: p.x, y: p.y };
+      const clamped = clampCurrent({ x: base.x, y: base.y, w: p.w, h: p.h }, p.min, settingsOpen, measuredW, measuredH);
+      if (clamped.x === p.x && clamped.y === p.y && clamped.w === p.w && clamped.h === p.h) return p;
+      return { ...p, ...clamped };
+    });
+  }, [anchorFor, clampCurrent, instantPos, settingsOpen]);
+
   useEffect(() => {
-    const fit = () => {
-      const measuredH = ref.current?.offsetHeight || undefined;
-      setPrefs((p) => {
-        const useAnchor = instantPos !== "custom" || p.x < 0;
-        const base = useAnchor ? anchorFor(instantPos, p.min, p.w, p.h, settingsOpen) : { x: p.x, y: p.y };
-        const clamped = clampCurrent({ x: base.x, y: base.y, w: p.w, h: p.h }, p.min, settingsOpen, measuredH);
-        if (clamped.x === p.x && clamped.y === p.y && clamped.w === p.w && clamped.h === p.h) return p;
-        return { ...p, ...clamped };
-      });
-    };
-    fit();
-    const raf = requestAnimationFrame(fit);
-    window.addEventListener("resize", fit);
+    fitNow();
+    const raf = requestAnimationFrame(fitNow);
+    window.addEventListener("resize", fitNow);
+    const el = ref.current;
+    const ro = typeof ResizeObserver !== "undefined" && el ? new ResizeObserver(() => fitNow()) : null;
+    if (ro && el) ro.observe(el);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", fit);
+      window.removeEventListener("resize", fitNow);
+      ro?.disconnect();
     };
-  }, [clampCurrent, anchorFor, prefs.min, prefs.walletsOpen, settingsOpen, instantPos]);
+  }, [fitNow, prefs.min, prefs.walletsOpen, settingsOpen, ready]);
 
-  // Cargar ajustes reales del servidor al abrir la rueda de ajustes (sin setState síncrono en efecto)
+  // Cargar ajustes reales del servidor al abrir la rueda de ajustes
   const loadTradingSettings = useCallback(async () => {
     settingsAbort.current?.abort();
     const ac = new AbortController();
@@ -244,13 +280,14 @@ export function InstantTrade() {
   }, []);
 
   const openSettings = () => {
+    if (instantPos === "custom") preSettingsPos.current = { x: prefsRef.current.x, y: prefsRef.current.y };
     setSettingsOpen(true);
     setDraft(null);
     setBaseline(null);
     void loadTradingSettings();
   };
 
-  const closeSettings = () => {
+  const closeSettings = (restorePos = true) => {
     if (savingSettings) return;
     settingsAbort.current?.abort();
     setSettingsOpen(false);
@@ -258,34 +295,43 @@ export function InstantTrade() {
     setSettingsSaveErr(null);
     setSettingsLoadErr(null);
     setDraft(null);
+    const savedPos = preSettingsPos.current;
+    preSettingsPos.current = null;
+    if (restorePos && savedPos && instantPos === "custom") {
+      setPrefs((p) => ({ ...p, x: savedPos.x, y: savedPos.y }));
+    }
   };
 
   // Arrastrar desde la cabecera
   const onDragStart = (e: React.PointerEvent) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button,select,input,textarea")) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button,select,input,textarea,[role=separator]")) return;
     e.preventDefault();
     const z = uiZoom();
     const start = prefsRef.current;
     const sx = e.clientX / z - start.x;
     const sy = e.clientY / z - start.y;
+    const measuredW = ref.current?.offsetWidth || undefined;
     const measuredH = ref.current?.offsetHeight || undefined;
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
+    interactingRef.current = true;
     let moved = false;
     const move = (ev: PointerEvent) => {
       moved = true;
       suppressTradeUntil.current = Date.now() + 250;
-      const next = clampCurrent({ x: ev.clientX / z - sx, y: ev.clientY / z - sy, w: start.w, h: start.h }, start.min, settingsOpen, measuredH);
+      const next = clampCurrent({ x: ev.clientX / z - sx, y: ev.clientY / z - sy, w: start.w, h: start.h }, start.min, settingsOpen, measuredW, measuredH);
       setPrefs((p) => ({ ...p, x: next.x, y: next.y }));
     };
     const end = (ev: PointerEvent) => {
+      interactingRef.current = false;
       if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", end);
       target.removeEventListener("pointercancel", end);
       if (moved) {
         suppressTradeUntil.current = Date.now() + 200;
-        const finalRect = clampCurrent({ x: ev.clientX / z - sx, y: ev.clientY / z - sy, w: start.w, h: start.h }, start.min, settingsOpen, measuredH);
+        const finalRect = clampCurrent({ x: ev.clientX / z - sx, y: ev.clientY / z - sy, w: start.w, h: start.h }, start.min, settingsOpen, measuredW, measuredH);
+        preSettingsPos.current = null;
         updateAppearance({ instantPos: "custom" });
         save({ x: finalRect.x, y: finalRect.y });
       }
@@ -295,41 +341,47 @@ export function InstantTrade() {
     target.addEventListener("pointercancel", end);
   };
 
-  // Redimensionar libremente desde bordes o esquinas (sin disparar acciones de trade)
-  const startResize = (edge: ResizeEdge, e: React.PointerEvent) => {
-    if (e.button !== 0 || prefsRef.current.min) return;
+  const canResizeHeight = !prefs.min && !settingsOpen && prefs.walletsOpen;
+
+  // Redimensionar libremente desde bordes o esquinas (sin disparar acciones de trade y sin mutar `h` en vistas de alto automático)
+  const onResizePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    const edge = e.currentTarget.dataset.resizeEdge as ResizeEdge | undefined;
+    if (!edge || e.button !== 0 || (prefsRef.current.min && !settingsOpen)) return;
+    const vertical = edge === "n" || edge === "s" || edge === "nw" || edge === "ne" || edge === "sw" || edge === "se";
+    if (vertical && !canResizeHeight) return;
     e.preventDefault();
     e.stopPropagation();
     const z = uiZoom();
-    const el = ref.current;
     const cur = prefsRef.current;
-    const startRect = {
-      x: cur.x,
-      y: cur.y,
-      w: cur.w,
-      h: !cur.walletsOpen && el ? Math.max(cur.h, el.offsetHeight) : cur.h,
-    };
+    const startRect = { x: cur.x, y: cur.y, w: cur.w, h: cur.h };
     const startX = e.clientX / z;
     const startY = e.clientY / z;
-    const target = e.currentTarget as HTMLElement;
+    const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
+    interactingRef.current = true;
     suppressTradeUntil.current = Date.now() + 400;
     let latest = startRect;
     const move = (ev: PointerEvent) => {
       suppressTradeUntil.current = Date.now() + 400;
       const dx = ev.clientX / z - startX;
-      const dy = ev.clientY / z - startY;
+      const dy = canResizeHeight ? ev.clientY / z - startY : 0;
       latest = resizeInstantRect(startRect, edge, dx, dy, { width: window.innerWidth, height: window.innerHeight, zoom: z });
-      setPrefs((p) => ({ ...p, x: latest.x, y: latest.y, w: latest.w, h: latest.h }));
+      setPrefs((p) => ({ ...p, x: latest.x, y: canResizeHeight ? latest.y : p.y, w: latest.w, h: canResizeHeight ? latest.h : p.h }));
     };
     const end = () => {
+      interactingRef.current = false;
       if (target.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", end);
       target.removeEventListener("pointercancel", end);
       suppressTradeUntil.current = Date.now() + 200;
-      if (edge === "w" || edge === "sw") updateAppearance({ instantPos: "custom" });
-      save({ x: latest.x, y: latest.y, w: latest.w, h: latest.h });
+      // Si se arrastró un borde que separa el panel de su anclaje, conservar la posición exacta; si crece desde el anclaje, conservar tamaño y posición
+      const detachesAnchor =
+        (instantPos === "bottom-right" && (edge === "e" || edge === "s" || edge === "se" || edge === "ne" || edge === "sw")) ||
+        (instantPos === "bottom-left" && (edge === "w" || edge === "s" || edge === "sw" || edge === "nw" || edge === "se")) ||
+        (instantPos === "top-right" && (edge === "e" || edge === "n" || edge === "ne" || edge === "nw" || edge === "se"));
+      if (detachesAnchor) updateAppearance({ instantPos: "custom" });
+      save(canResizeHeight ? { x: latest.x, y: latest.y, w: latest.w, h: latest.h } : { x: latest.x, w: latest.w });
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", end);
@@ -337,31 +389,34 @@ export function InstantTrade() {
   };
 
   const onResizeKey = (e: React.KeyboardEvent) => {
-    if (prefsRef.current.min) return;
+    if (prefsRef.current.min && !settingsOpen) return;
     const z = uiZoom();
     const cur = prefsRef.current;
     if (e.key === "Home") {
       e.preventDefault();
-      const reset = clampCurrent({ x: cur.x, y: cur.y, w: INSTANT_DEFAULT_W, h: INSTANT_DEFAULT_H }, false, settingsOpen);
-      save(reset);
+      const targetW = INSTANT_DEFAULT_W;
+      const targetH = canResizeHeight ? INSTANT_DEFAULT_H : cur.h;
+      const base = instantPos !== "custom" ? anchorFor(instantPos, false, targetW, targetH, settingsOpen) : { x: cur.x, y: cur.y };
+      const reset = clampCurrent({ x: base.x, y: base.y, w: targetW, h: targetH }, false, settingsOpen);
+      save(canResizeHeight ? reset : { x: reset.x, w: reset.w });
       return;
     }
-    const dx = e.key === "ArrowRight" ? KEYBOARD_RESIZE_STEP : e.key === "ArrowLeft" ? -KEYBOARD_RESIZE_STEP : 0;
-    const dy = e.key === "ArrowDown" ? KEYBOARD_RESIZE_STEP : e.key === "ArrowUp" ? -KEYBOARD_RESIZE_STEP : 0;
-    if (!dx && !dy) return;
+    const dw = e.key === "ArrowRight" ? KEYBOARD_RESIZE_STEP : e.key === "ArrowLeft" ? -KEYBOARD_RESIZE_STEP : 0;
+    const dh = canResizeHeight ? (e.key === "ArrowDown" ? KEYBOARD_RESIZE_STEP : e.key === "ArrowUp" ? -KEYBOARD_RESIZE_STEP : 0) : 0;
+    if (!dw && !dh) return;
     e.preventDefault();
-    const next = resizeInstantRect({ x: cur.x, y: cur.y, w: cur.w, h: cur.h }, "se", dx, dy, {
+    const next = keyboardResizeInstantRect({ x: cur.x, y: cur.y, w: cur.w, h: cur.h }, { dw, dh }, {
       width: window.innerWidth,
       height: window.innerHeight,
       zoom: z,
     });
-    save(next);
+    save(canResizeHeight ? next : { x: next.x, w: next.w });
   };
 
   const fire = useCallback(
     async (a: Action) => {
       if (Date.now() < suppressTradeUntil.current) return;
-      if (pending || !slip || blocked || savingSettings || settingsOpen) return;
+      if (pending || !slip || blocked || savingSettings || settingsOpen || settingsPending) return;
       let req: Parameters<typeof runOrder>[0];
       if (a.kind === "buy") {
         const lamports = presetLamports(presets[a.i]);
@@ -379,12 +434,12 @@ export function InstantTrade() {
       await runOrder(req, "instant");
       setPending(null);
     },
-    [pending, slip, blocked, savingSettings, settingsOpen, presets, selected, devHolding, allHolding],
+    [pending, slip, blocked, savingSettings, settingsOpen, settingsPending, presets, selected, devHolding, allHolding],
   );
 
   /** «Vender dev» y «Nuke all»: el primer clic arma, el segundo (en 3 s) envía. */
   const twoStep = (a: Action) => {
-    if (Date.now() < suppressTradeUntil.current || savingSettings || settingsOpen) return;
+    if (Date.now() < suppressTradeUntil.current || savingSettings || settingsOpen || settingsPending) return;
     const k = keyOf(a);
     if (confirm === k) return void fire(a);
     setConfirm(k);
@@ -410,13 +465,41 @@ export function InstantTrade() {
   );
   const settingsDirty = Object.keys(serverPatch).length > 0 || presetsChanged;
 
+  const finishSettingsClose = useCallback(() => {
+    setSettingsOpen(false);
+    setDraft(null);
+    setSettingsSaveErr(null);
+    const savedPos = preSettingsPos.current;
+    preSettingsPos.current = null;
+    if (savedPos && instantPos === "custom") setPrefs((p) => ({ ...p, x: savedPos.x, y: savedPos.y }));
+  }, [instantPos]);
+
+  // Si el sondeo periódico de `/chain/status` recupera tras un fallo de refresco, desbloquear y cerrar la alerta sola
+  useEffect(() => {
+    return useChain.subscribe((state, prev) => {
+      if (prev.settingsRefreshFailed && !state.settingsRefreshFailed && !state.settingsPending) {
+        finishSettingsClose();
+        toast({ tone: "buy", title: "Estado sincronizado", body: "Las órdenes de un clic ya usan los nuevos ajustes." });
+      }
+    });
+  }, [finishSettingsClose]);
+
+  const retrySync = async () => {
+    if (retryingSync) return;
+    setRetryingSync(true);
+    await useChain.getState().refreshStatusStrict();
+    setRetryingSync(false);
+  };
+
   const submitSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft || !baseline || !validation || !validation.valid || !settingsDirty || savingSettings) return;
+    const hasServerChanges = Object.keys(serverPatch).length > 0;
     setSavingSettings(true);
     setSettingsSaveErr(null);
+    if (hasServerChanges) useChain.getState().beginSettingsSave();
     try {
-      if (Object.keys(serverPatch).length > 0) {
+      if (hasServerChanges) {
         const updated = await api<SettingsDto>("/settings", { method: "PUT", body: serverPatch });
         setBaseline({
           slippageBuyPct: updated.slippageBuyPct,
@@ -425,16 +508,21 @@ export function InstantTrade() {
           jitoTipSol: updated.jitoTipSol,
           jitoEnabled: updated.jitoEnabled,
         });
-        // Actualizar inmediatamente el estado efectivo del Live antes de permitir nuevas órdenes
-        await useChain.getState().refreshStatus();
       }
       if (presetsChanged) {
         setAllPresets(draft.presets.map((v) => v.trim()));
       }
+      if (hasServerChanges) {
+        const refreshed = await useChain.getState().refreshStatusStrict();
+        if (!refreshed) {
+          setSettingsSaveErr("Ajustes guardados en el servidor, pero no se pudo confirmar el estado del Live. Las órdenes de un clic siguen bloqueadas hasta sincronizar.");
+          return;
+        }
+      }
       toast({ tone: "buy", title: "Ajustes de trading guardados", body: "Aplicados inmediatamente a tus órdenes de un clic." });
-      setSettingsOpen(false);
-      setDraft(null);
+      finishSettingsClose();
     } catch (err) {
+      if (hasServerChanges) useChain.getState().abortSettingsSave();
       setSettingsSaveErr((err as ApiError).message || "No se pudieron guardar los ajustes.");
     } finally {
       setSavingSettings(false);
@@ -442,11 +530,19 @@ export function InstantTrade() {
   };
 
   if (!ready || prefs.x < 0) return null;
-  const busy = !!pending || !slip || blocked || savingSettings;
+  const busy = !!pending || !slip || blocked || savingSettings || settingsPending;
   const isPillOnly = prefs.min && !settingsOpen;
   const panelWidth = isPillOnly ? INSTANT_PILL_W : prefs.min && settingsOpen ? Math.max(prefs.w, INSTANT_SETTINGS_MIN_W) : prefs.w;
-  const maxViewportH = typeof window !== "undefined" ? Math.max(220, Math.floor(window.innerHeight / uiZoom() - 42)) : 640;
-  const panelHeight = isPillOnly ? undefined : !prefs.min && !settingsOpen && prefs.walletsOpen ? prefs.h : undefined;
+  const maxViewportH = typeof window !== "undefined" ? Math.max(200, Math.floor(window.innerHeight / uiZoom() - 42)) : 640;
+  const panelHeight = canResizeHeight ? Math.min(prefs.h, maxViewportH) : undefined;
+  const primaryCorner: ResizeCorner =
+    typeof window !== "undefined"
+      ? choosePrimaryResizeCorner(
+          { x: prefs.x, y: prefs.y, w: panelWidth, h: panelHeight ?? prefs.h },
+          { width: window.innerWidth, height: window.innerHeight, zoom: uiZoom() },
+        )
+      : "nw";
+  const primarySide: "w" | "e" = primaryCorner.endsWith("w") ? "w" : "e";
 
   const label = (t: string, hint: string) => (
     <p className="mt-2.5 mb-1.5 flex items-baseline justify-between gap-2 text-[12px] font-medium">
@@ -463,6 +559,42 @@ export function InstantTrade() {
       : "Jito apagado"
     : null;
 
+  const renderCornerHandle = (corner: ResizeCorner) => {
+    const isPrimary = corner === primaryCorner;
+    const cfg = CORNER_CLS[corner];
+    if (isPrimary) {
+      return (
+        <div
+          key={corner}
+          role="separator"
+          tabIndex={0}
+          data-resize-edge={corner}
+          aria-label="Redimensionar Instant Trade"
+          aria-valuetext={`${Math.round(prefs.w)} por ${Math.round(prefs.h)} píxeles`}
+          title={`Arrastra para cambiar ancho y alto (teclado: flechas ±${KEYBOARD_RESIZE_STEP} px, Inicio restablece)`}
+          onPointerDown={onResizePointerDown}
+          onKeyDown={onResizeKey}
+          onClick={(e) => e.stopPropagation()}
+          className={`group absolute ${cfg.pos} ${cfg.cursor} ${cfg.pad} z-30 grid size-5 touch-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]`}
+        >
+          <svg viewBox="0 0 10 10" className={`size-2.5 text-muted transition-colors group-hover:text-fg ${cfg.rot}`} aria-hidden>
+            <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+    }
+    return (
+      <div
+        key={corner}
+        aria-hidden
+        data-resize-edge={corner}
+        onPointerDown={onResizePointerDown}
+        onClick={(e) => e.stopPropagation()}
+        className={`absolute ${cfg.pos} ${cfg.cursor} z-20 size-3.5 touch-none`}
+      />
+    );
+  };
+
   return (
     <div
       ref={ref}
@@ -471,6 +603,7 @@ export function InstantTrade() {
       data-instant-w={Math.round(panelWidth)}
       data-instant-h={Math.round(prefs.h)}
       data-wallets-open={prefs.walletsOpen ? "1" : "0"}
+      data-resize-corner={primaryCorner}
       className="@container fixed z-[60] flex flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--glass-strong)] shadow-[var(--shadow-float)] backdrop-blur-md transition-[box-shadow,border-color] duration-150"
       style={{
         left: prefs.x,
@@ -483,7 +616,7 @@ export function InstantTrade() {
       {/* Cabecera arrastrable */}
       <div
         onPointerDown={onDragStart}
-        className={`flex shrink-0 cursor-grab touch-none items-center gap-1.5 px-2.5 py-2 select-none active:cursor-grabbing ${!isPillOnly ? "border-b border-line/70" : ""}`}
+        className={`flex shrink-0 cursor-grab touch-none items-center gap-1.5 px-3 py-2 select-none active:cursor-grabbing ${!isPillOnly ? "border-b border-line/70" : ""}`}
       >
         <GripHorizontal className="size-4 shrink-0 text-faint" aria-hidden />
         <Zap className="size-3.5 shrink-0 text-accent" aria-hidden />
@@ -511,7 +644,7 @@ export function InstantTrade() {
             type="button"
             onClick={() => {
               if (savingSettings) return;
-              if (prefs.min && settingsOpen) setSettingsOpen(false);
+              if (settingsOpen) closeSettings(false);
               save({ min: !prefs.min });
             }}
             aria-label={prefs.min ? "Expandir panel" : "Minimizar panel"}
@@ -521,6 +654,16 @@ export function InstantTrade() {
           </button>
         </div>
       </div>
+
+      {/* Aviso persistente si el PUT guardó pero falló la sincronización de `/chain/status` */}
+      {!isPillOnly && settingsRefreshFailed && !settingsOpen && (
+        <div role="alert" className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-warn/35 bg-[var(--warn-soft)] px-2.5 py-1.5 text-[11px] text-warn">
+          <span>Ajustes guardados; sincronizando estado antes de operar.</span>
+          <button type="button" onClick={() => void retrySync()} disabled={retryingSync} className="btn h-6 shrink-0 px-2 text-[10.5px] text-fg">
+            {retryingSync ? <Loader2 className="size-3 animate-spin" aria-hidden /> : "Sincronizar"}
+          </button>
+        </div>
+      )}
 
       {/* Vista de Ajustes funcionales (accesible incluso con el panel minimizado) */}
       {settingsOpen && (
@@ -537,7 +680,7 @@ export function InstantTrade() {
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <p className="text-[12.5px] font-semibold text-fg">Ajustes de trading</p>
-            <button type="button" onClick={closeSettings} disabled={savingSettings} aria-label="Cerrar ajustes de trading" className="btn-ghost grid size-6 place-items-center rounded text-muted hover:text-fg disabled:opacity-40">
+            <button type="button" onClick={() => closeSettings()} disabled={savingSettings} aria-label="Cerrar ajustes de trading" className="btn-ghost grid size-6 place-items-center rounded text-muted hover:text-fg disabled:opacity-40">
               <X className="size-3.5" />
             </button>
           </div>
@@ -683,18 +826,24 @@ export function InstantTrade() {
                   ))}
                 </div>
                 {validation.errors.presets.some(Boolean) && (
-                  <p role="alert" className="mt-1 text-[10.5px] text-sell">Cada monto rápido debe ser mayor que 0 SOL.</p>
+                  <p role="alert" className="mt-1 text-[10.5px] text-sell">Cada monto rápido debe ser decimal simple mayor que 0 y hasta 9 decimales de SOL.</p>
                 )}
               </div>
 
               {settingsSaveErr && (
-                <p role="alert" className="rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] px-2.5 py-1.5 text-[11.5px] text-sell">
-                  {settingsSaveErr}
-                </p>
+                <div role="alert" className="space-y-1.5 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] px-2.5 py-1.5 text-[11.5px] text-sell">
+                  <p>{settingsSaveErr}</p>
+                  {settingsRefreshFailed && (
+                    <button type="button" onClick={() => void retrySync()} disabled={retryingSync} className="btn h-6 gap-1 px-2 text-[11px] text-fg">
+                      {retryingSync ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <RotateCcw className="size-3" aria-hidden />}
+                      Reintentar sincronización
+                    </button>
+                  )}
+                </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button type="button" onClick={closeSettings} disabled={savingSettings} className="btn h-8 px-3 text-[12px]">
+              <div className="sticky bottom-0 -mx-3 mt-2 flex items-center justify-end gap-2 border-t border-line/60 bg-[var(--glass-strong)] px-3 pt-2 pb-0.5">
+                <button type="button" onClick={() => closeSettings()} disabled={savingSettings} className="btn h-8 px-3 text-[12px]">
                   Cancelar
                 </button>
                 <button
@@ -875,7 +1024,9 @@ export function InstantTrade() {
 
           <div className="mt-2 shrink-0 pr-4 text-[11px] text-muted">
             <p>
-              {slip ? (
+              {settingsPending ? (
+                "Sincronizando ajustes con el servidor…"
+              ) : slip ? (
                 <>
                   Slippage {slip.buy.toLocaleString("es-ES")} % compra y {slip.sell.toLocaleString("es-ES")} % venta
                 </>
@@ -898,48 +1049,72 @@ export function InstantTrade() {
         </div>
       )}
 
-      {/* Tiradores de redimensionado libre (bordes y esquinas + soporte de teclado en esquina inferior derecha) */}
-      {!prefs.min && (
+      {/* Tiradores de redimensionado: los 4 bordes y 4 esquinas cuando el alto es manual; solo ancho en vistas de alto automático */}
+      {!prefs.min && canResizeHeight && (
         <>
           <div
             aria-hidden
-            onPointerDown={(e) => startResize("e", e)}
+            data-resize-edge="n"
+            onPointerDown={onResizePointerDown}
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-9 right-0 bottom-4 z-10 w-1.5 cursor-ew-resize touch-none"
+            className="absolute top-0 right-5 left-5 z-20 h-1.5 cursor-ns-resize touch-none"
           />
           <div
             aria-hidden
-            onPointerDown={(e) => startResize("w", e)}
+            data-resize-edge="s"
+            onPointerDown={onResizePointerDown}
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-9 bottom-4 left-0 z-10 w-1.5 cursor-ew-resize touch-none"
+            className="absolute right-5 bottom-0 left-5 z-20 h-1.5 cursor-ns-resize touch-none"
           />
           <div
             aria-hidden
-            onPointerDown={(e) => startResize("s", e)}
+            data-resize-edge="e"
+            onPointerDown={onResizePointerDown}
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-4 bottom-0 left-4 z-10 h-1.5 cursor-ns-resize touch-none"
+            className="absolute top-5 right-0 bottom-5 z-20 w-1.5 cursor-ew-resize touch-none"
           />
           <div
             aria-hidden
-            onPointerDown={(e) => startResize("sw", e)}
+            data-resize-edge="w"
+            onPointerDown={onResizePointerDown}
             onClick={(e) => e.stopPropagation()}
-            className="absolute bottom-0 left-0 z-20 size-3.5 cursor-nesw-resize touch-none"
+            className="absolute top-5 bottom-5 left-0 z-20 w-1.5 cursor-ew-resize touch-none"
           />
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-label="Redimensionar Instant Trade"
-            aria-valuetext={`${Math.round(prefs.w)} por ${Math.round(prefs.h)} píxeles`}
-            title="Arrastra para cambiar ancho y alto (teclado: flechas ±20 px, Inicio restablece)"
-            onPointerDown={(e) => startResize("se", e)}
-            onKeyDown={onResizeKey}
-            onClick={(e) => e.stopPropagation()}
-            className="group absolute right-0 bottom-0 z-20 grid size-5 cursor-nwse-resize touch-none place-items-end rounded-br-[var(--radius-lg)] p-1 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
-          >
-            <svg viewBox="0 0 10 10" className="size-2.5 text-faint transition-colors group-hover:text-fg" aria-hidden>
-              <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-            </svg>
-          </div>
+          {(["nw", "ne", "sw", "se"] as ResizeCorner[]).map(renderCornerHandle)}
+        </>
+      )}
+
+      {!isPillOnly && !canResizeHeight && (
+        <>
+          {(["w", "e"] as const).map((side) =>
+            side === primarySide ? (
+              <div
+                key={side}
+                role="separator"
+                tabIndex={0}
+                data-resize-edge={side}
+                aria-orientation="vertical"
+                aria-label="Redimensionar Instant Trade"
+                aria-valuetext={`${Math.round(prefs.w)} píxeles de ancho (alto automático)`}
+                title={`Arrastra para cambiar el ancho (teclado: flechas izquierda/derecha ±${KEYBOARD_RESIZE_STEP} px, Inicio restablece)`}
+                onPointerDown={onResizePointerDown}
+                onKeyDown={onResizeKey}
+                onClick={(e) => e.stopPropagation()}
+                className={`group absolute top-9 bottom-3 z-20 flex w-2.5 cursor-ew-resize touch-none items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] ${side === "w" ? "left-0" : "right-0"}`}
+              >
+                <span aria-hidden className="h-7 w-0.5 rounded-full bg-faint/60 transition-colors group-hover:bg-fg" />
+              </div>
+            ) : (
+              <div
+                key={side}
+                aria-hidden
+                data-resize-edge={side}
+                onPointerDown={onResizePointerDown}
+                onClick={(e) => e.stopPropagation()}
+                className={`absolute top-9 bottom-3 z-20 w-1.5 cursor-ew-resize touch-none ${side === "w" ? "left-0" : "right-0"}`}
+              />
+            ),
+          )}
         </>
       )}
     </div>
