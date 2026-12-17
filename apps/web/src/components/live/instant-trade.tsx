@@ -14,7 +14,7 @@ import { useJitoTip } from "@/lib/chain";
 import { uiZoom } from "@/lib/ui-zoom";
 import { useSession } from "@/lib/session";
 import { userKey } from "@/lib/local-prefs";
-import { BUY_SLIP, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
+import { useLiveSlippage, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { usePickedWallets } from "./wallet-checklist";
 
 const SELL_PCTS = [25, 50, 75, 100];
@@ -61,6 +61,7 @@ export function InstantTrade() {
   const rows = (position?.items ?? []).filter((p) => selIds.has(p.walletId));
   const pnl = lamToSol(rows.reduce((a, p) => a + p.valueLamports - p.costLamports, 0));
   const holding = selected.filter((w) => w.tokens > 0n).length;
+  const slip = useLiveSlippage();
   const blocked = info?.venue === "migrating";
   const tip = useJitoTip();
   const uid = useSession((s) => s.status?.user.id);
@@ -141,25 +142,25 @@ export function InstantTrade() {
 
   const fire = useCallback(
     async (a: Action) => {
-      if (pending || blocked) return;
+      if (pending || !slip || blocked) return;
       let req: Parameters<typeof runOrder>[0];
       if (a.kind === "buy") {
         const lamports = presetLamports(presets[a.i]);
         const ids = selected.map((w) => w.id);
         if (!ids.length || !Number.isFinite(lamports)) return;
-        req = { side: "buy", walletIds: ids, lamportsEach: String(lamports), slippagePct: BUY_SLIP };
+        req = { side: "buy", walletIds: ids, lamportsEach: String(lamports), slippagePct: slip.buy };
       } else {
         const from = a.kind === "sell" ? selected : a.kind === "dev" ? devHolding : allHolding;
         const ids = from.filter((w) => w.tokens > 0n).map((w) => w.id);
         if (!ids.length) return;
-        req = { side: "sell", walletIds: ids, pct: a.kind === "sell" ? SELL_PCTS[a.i] : a.kind === "dev" ? a.pct : 100, slippagePct: SELL_SLIP };
+        req = { side: "sell", walletIds: ids, pct: a.kind === "sell" ? SELL_PCTS[a.i] : a.kind === "dev" ? a.pct : 100, slippagePct: slip.sell };
       }
       setConfirm(null);
       setPending(keyOf(a));
       await runOrder(req, "instant");
       setPending(null);
     },
-    [pending, blocked, presets, selected, devHolding, allHolding],
+    [pending, slip, blocked, presets, selected, devHolding, allHolding],
   );
   /** «Vender dev» y «Nuke all»: el primer clic arma, el segundo (en 3 s) envía. */
   const twoStep = (a: Action) => {
@@ -174,7 +175,7 @@ export function InstantTrade() {
   }, [confirm]);
 
   if (!ready || prefs.x < 0) return null;
-  const busy = !!pending || blocked;
+  const busy = !!pending || !slip || blocked;
   const label = (t: string, hint: string) => (
     <p className="mt-2.5 mb-1.5 flex items-baseline justify-between text-[12px] font-medium">
       {t} <span className="text-[11px] font-normal text-faint">{hint}</span>
@@ -220,7 +221,7 @@ export function InstantTrade() {
             </div>
           )}
 
-          {label("Comprar", "SOL en cada wallet")}
+          {label("Comprar", slip?.buy === 100 ? "Hasta el doble de SOL" : "SOL en cada wallet")}
           <div className="grid grid-cols-4 gap-1.5">
             {presets.map((a, i) => (
               <button key={i} onClick={() => fire({ kind: "buy", i })} disabled={busy || selected.length === 0 || !Number.isFinite(presetLamports(a))} aria-label={`Comprar ${a} SOL en cada wallet`} className={`btn btn-buy h-10 justify-center px-2 ${pending === `buy-${i}` ? "animate-pulse" : ""}`}>
@@ -229,7 +230,7 @@ export function InstantTrade() {
             ))}
           </div>
 
-          {label("Vender", `% de cada wallet · ${holding}/${selected.length} con tokens`)}
+          {label("Vender", slip?.sell === 100 ? "Sin mínimo de SOL" : `% de cada wallet · ${holding}/${selected.length} con tokens`)}
           <div className="grid grid-cols-4 gap-1.5">
             {SELL_PCTS.map((p, i) => (
               <button key={p} onClick={() => fire({ kind: "sell", i })} disabled={busy || holding === 0} aria-label={`Vender el ${p} % de cada wallet`} className={`btn btn-sell h-10 justify-center px-2 ${pending === `sell-${i}` ? "animate-pulse" : ""}`}>
@@ -304,6 +305,7 @@ export function InstantTrade() {
             })}
           </ul>
 
+          <p className="mt-2 text-[11px] text-muted">{slip ? <>Slippage {slip.buy} % compra y {slip.sell} % venta</> : "Esperando el slippage de Ajustes…"}</p>
           {(blocked || tip > 0n) && (
             <p className="mt-2 text-[11px] leading-snug text-faint">
               {blocked ? (

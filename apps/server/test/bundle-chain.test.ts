@@ -36,6 +36,22 @@ run("Bundle de lanzamiento · compras armadas sin curva · surfpool", () => {
     await app?.close();
   });
 
+  it("el máximo de SOL de la dev y del bundle en los bytes del SDK coincide con la cotización", async () => {
+    const { adapter } = ctx.chain.get();
+    const mint = await ctx.vault.createMintKey(ctx.uid);
+    for (const slippagePct of [0.1, 15, 100]) {
+      const p = { mint, creator: dev.address, devBuyLamports: SOL / 10n, slippagePct, mayhem: false, holderReward: false };
+      const create = await adapter.buildCreateTx({ ...p, name: "Slippage", symbol: "SLIP", uri: "https://example.com/test" });
+      const [buy] = await adapter.buildLaunchBundleBuys({ ...p, buys: [{ user: buyers[0].address, lamports: SOL / 20n }] });
+      for (const tx of [create, buy]) {
+        const { instructions } = tx.payload as { instructions: { data: Buffer }[] };
+        const data = instructions[instructions.length - 1].data;
+        expect(data.readBigUInt64LE(8)).toBe(tx.quote!.amountOut);
+        expect(data.readBigUInt64LE(16)).toBe(tx.quote!.limit);
+      }
+    }
+  });
+
   for (const n of [1, 3]) {
     it(`creación y luego ${n} compra(s) del bundle, en orden: todas confirman y reciben tokens`, async () => {
       const chain = ctx.chain.get();

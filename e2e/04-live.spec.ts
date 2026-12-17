@@ -74,6 +74,39 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   await expect(page.getByRole("button", { name: /Recentrar/ })).toBeHidden();
 });
 
+test("Slippage · guarda 100 %, rechaza valores superiores y envía el valor de cada lado desde el Live", async ({ page }) => {
+  const a = await loginApi();
+  const { slippageBuyPct, slippageSellPct } = await json(a, "GET", "/settings");
+  try {
+    await loginUi(page, "/settings");
+    const save = page.getByRole("region", { name: /Slippage y|Slippage,/ }).getByRole("button", { name: "Guardar" });
+    await page.locator("#slip-buy").fill("75,5");
+    await page.locator("#slip-sell").fill("100,1");
+    await expect(save).toBeDisabled();
+    await page.locator("#slip-sell").fill("100");
+    await expect(page.getByText(/puedes vender sin mínimo/)).toBeVisible();
+    await save.click();
+    await expect(page.getByText("Trading guardado")).toBeVisible();
+    expect((await json(a, "GET", "/chain/status")).slippage).toEqual({ buy: 75.5, sell: 100 });
+    const sent: [string, number][] = [];
+    await page.route("**/api/trade", (route) => {
+      const body = route.request().postDataJSON();
+      sent.push([body.side, body.slippagePct]);
+      return route.fulfill({ status: 409, json: { message: "Orden interceptada en la prueba" } });
+    });
+    await page.goto("/t/" + shared.get().liveMint);
+    await page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first().click();
+    await page.getByRole("button", { name: "Vender el 25 % con las wallets marcadas" }).click();
+    const panel = page.getByRole("region", { name: "Instant Trade" });
+    await panel.getByRole("button", { name: "Expandir panel" }).click();
+    await panel.getByRole("button", { name: "Vender el 25 % de cada wallet" }).click();
+    await expect.poll(() => sent).toEqual([["buy", 75.5], ["sell", 100], ["sell", 100]]);
+  } finally {
+    await json(a, "PUT", "/settings", { slippageBuyPct, slippageSellPct });
+    await a.dispose();
+  }
+});
+
 test("E2E-11 · Instant Trade: lista de wallets por clic (sin atajos de teclado) compra y actualiza el P&L", async ({ page }) => {
   const { liveMint, liveHolders } = shared.get();
   await loginUi(page, `/t/${liveMint}`);

@@ -486,6 +486,7 @@ function AutomationFormInner({ initial, mint: presetMint, onClose, onSaved, seed
                 Slippage máx. %
               </label>
               <input id="auto-slip" inputMode="decimal" value={slippage} onChange={(e) => setSlippage(e.target.value)} className="field num h-9 py-0" />
+              {num(slippage) === 100 && <p role="status" className="mt-1 text-xs text-warn">{type === "trailing" || side === "sell" ? "Sin mínimo de SOL." : "Hasta el doble del monto."}</p>}
             </div>
             <div>
               <label htmlFor="auto-errs" className="mb-1.5 block text-[12px] text-muted" title="Ejecuciones seguidas en las que no entra ninguna wallet">

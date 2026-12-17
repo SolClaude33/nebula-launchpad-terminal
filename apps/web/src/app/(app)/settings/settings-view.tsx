@@ -7,7 +7,7 @@
 // nunca los devuelve, solo dice si están configurados. Una URL de RPC pegada con su clave se parte sola.
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Radio, Save, ShieldCheck, Sun, TriangleAlert, XCircle } from "lucide-react";
-import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, RPC_KEY_PLACEHOLDER, RPC_PRESETS, type SettingsDto } from "@nebula/shared";
+import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, RPC_KEY_PLACEHOLDER, RPC_PRESETS, SlippagePct, SLIPPAGE_RANGE, type SettingsDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
 import { useChain } from "@/lib/chain";
 import { useTheme } from "@/lib/theme";
@@ -430,18 +430,18 @@ function TradingSection({ s, save, admin }: { s: SettingsDto; save: (p: Patch, w
   const [busy, setBusy] = useState(false);
   const v = { buy: numOf(f.buy), sell: numOf(f.sell), prio: numOf(f.prio) };
   const errs = {
-    buy: !(v.buy >= 0.1 && v.buy <= 50) ? "Entre 0,1 % y 50 %" : null,
-    sell: !(v.sell >= 0.1 && v.sell <= 50) ? "Entre 0,1 % y 50 %" : null,
+    buy: !SlippagePct.safeParse(v.buy).success ? SLIPPAGE_RANGE : null,
+    sell: !SlippagePct.safeParse(v.sell).success ? SLIPPAGE_RANGE : null,
     prio: !(v.prio >= 0 && v.prio <= 0.1) ? "Entre 0 y 0,1 SOL" : null,
   };
   const dirty = v.buy !== s.slippageBuyPct || v.sell !== s.slippageSellPct || v.prio !== s.priorityFeeSol || (admin && f.early !== (s.snipeEarly ?? true));
   return (
     <Section id="trading" kicker="Órdenes" title={admin ? "Slippage, priority fee y snipe" : "Slippage y priority fee"}>
       <div className="grid grid-cols-3 gap-4">
-        <Field id="slip-buy" label="Slippage de compra (%)" error={errs.buy} hint="El valor que se envía; nunca un 100 % en silencio.">
+        <Field id="slip-buy" label="Slippage de compra (%)" error={errs.buy} hint={v.buy === 100 ? "Al 100 % puedes gastar hasta el doble en la compra." : "De 0,1 % a 100 % para compras de un clic."}>
           <input id="slip-buy" inputMode="decimal" value={f.buy} onChange={(e) => setF({ ...f, buy: e.target.value })} className="field num h-9" aria-invalid={!!errs.buy} />
         </Field>
-        <Field id="slip-sell" label="Slippage de venta (%)" error={errs.sell} hint="Las ventas siempre llevan protección de precio.">
+        <Field id="slip-sell" label="Slippage de venta (%)" error={errs.sell} hint={v.sell === 100 ? "Al 100 % puedes vender sin mínimo de SOL." : "De 0,1 % a 100 % para ventas programadas y de un clic."}>
           <input id="slip-sell" inputMode="decimal" value={f.sell} onChange={(e) => setF({ ...f, sell: e.target.value })} className="field num h-9" aria-invalid={!!errs.sell} />
         </Field>
         <Field id="prio" label="Priority fee (SOL por transacción)" error={errs.prio} hint="Se reparte por unidad de cómputo (límite de 400.000 CU).">
@@ -465,7 +465,7 @@ function TradingSection({ s, save, admin }: { s: SettingsDto; save: (p: Patch, w
           disabled={!dirty || Object.values(errs).some(Boolean)}
           onClick={async () => {
             setBusy(true);
-            await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio, ...(admin ? { snipeEarly: f.early } : {}) }, "Trading");
+            if (await save({ slippageBuyPct: v.buy, slippageSellPct: v.sell, priorityFeeSol: v.prio, ...(admin ? { snipeEarly: f.early } : {}) }, "Trading")) await useChain.getState().refreshStatus();
             setBusy(false);
           }}
         />

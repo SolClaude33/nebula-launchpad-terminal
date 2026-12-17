@@ -3,6 +3,7 @@
 // Cada envío lleva su idempotency key: launch:<id>:create y launch:<id>:buy:<walletId>.
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { SlippagePct } from "@nebula/shared";
 import type { Profile } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet, kvSet, logActivity } from "./db";
@@ -63,7 +64,7 @@ export const LaunchConfig = z.object({
    * `holders` es el snipe: compra después, cuando el bundle ha aterrizado. Una wallet no puede estar en los dos.
    */
   bundle: z.array(z.object({ walletId: z.string().min(1), lamports: z.string().regex(/^\d+$/) })).max(MAX_BUNDLE_BUYS).default([]),
-  slippagePct: z.number().min(0.1).max(50),
+  slippagePct: SlippagePct,
   mayhem: z.boolean().default(false),
   /**
    * Destino de las comisiones de creador: la dev, los holders (Holder Rewards) o un reparto fijo entre hasta 10
@@ -196,6 +197,8 @@ type Stored = LaunchConfig & { uri: string; preflight?: { ok: boolean; checks: C
 const ATA_BUFFER = 3_000_000n; // cuenta de token (Token-2022) + margen
 /** Snipe preparado: se usa si se firmó hace menos de esto (el blockhash vive ~150 bloques, ~30–60 s). */
 const PRESIGN_TTL_MS = 20_000;
+// Una lectura y una firma en paralelo con el final de la espera Pro. Nunca se espera al RPC para salir.
+const REFRESH_LEAD_MS = 250;
 /** Cada cuánto se miran las ventas programadas, y cuánto retraso se tolera antes de omitir una (sin acumular). */
 const SELL_TICK_MS = 100;
 const SELL_LATE_MS = 10_000;
@@ -527,6 +530,21 @@ export class Launches {
       return null;
     });
     this.prepared.set(id, job);
+  }
+
+  /** Si la curva confirmada ya se salió del margen previsto, prepara un reemplazo sin emitirlo.
+   * La decisión de envío sigue en el bucle Pro. Un RPC lento o sin curva deja intacta la firma original. */
+  private async refreshSnipe(id: string, owner: string, gen: number, walletId: string, original: PreparedTx, until: number) {
+    const chain = this.chain.get();
+    const q = original.quote;
+    if (!chain.sender.presign || !original.mint || !q || q.venue !== "curve" || q.amountIn <= 0n) return;
+    const tx = await chain.adapter.buildBuyTx({ mint: original.mint, user: original.payer, lamports: q.amountIn, slippagePct: q.slippagePct });
+    const now = tx.quote;
+    // Con el máximo autorizado, ¿todavía alcanzarían los tokens de la orden original?
+    if (!now || now.venue !== "curve" || now.amountOut <= 0n || now.amountOut * q.limit >= q.amountOut * q.amountIn) return;
+    if (Date.now() >= until || this.row(id)?.status !== "BUYING" || !isActive(this.db(), owner, gen)) return;
+    const [pre] = await chain.sender.presign(owner, [{ tx, idempotencyKey: `launch:${id}:buy:${walletId}` }]);
+    if (pre && Date.now() <= until) return { tx, pre };
   }
 
   /** Borradores con «comprobar y lanzar» en curso: un doble clic nunca prepara ni lanza dos veces. */
@@ -1390,6 +1408,7 @@ export class Launches {
         this.prepared.delete(id);
         const ready = prepJob ? await Promise.race([prepJob, new Promise<null>((res) => setTimeout(() => res(null), PRESIGN_WAIT_MS))]) : null;
         let usedPrepared = 0;
+        let refreshed = 0;
         const inflight: Promise<void>[] = [];
         let unknownLanding = false;
         let retried = 0;
@@ -1447,10 +1466,19 @@ export class Launches {
           // Espera fija (sin aleatoriedad). Se corta si el lanzamiento deja de estar en BUYING (pausa, bloqueo);
           // al reanudar, la espera de la wallet en curso cuenta de nuevo desde ese momento.
           const delayMs = pro ? (cfg.holders.find((h) => h.walletId === b.wallet_id)?.delayMs ?? 0) : 0;
+          const original = ready?.get(b.wallet_id);
+          let replacement: { tx: PreparedTx; pre: Presigned } | undefined;
+          let refreshing = false;
           if (delayMs > 0) {
             const until = lastStart + delayMs;
             while (Date.now() < until) {
               if (this.row(id)!.status !== "BUYING") break;
+              if (original && !refreshing && until - Date.now() <= REFRESH_LEAD_MS) {
+                refreshing = true;
+                void this.refreshSnipe(id, owner, gen, b.wallet_id, original.tx, until)
+                  .then((fresh) => { replacement = fresh; })
+                  .catch(() => {}); // la compra ya estaba firmada
+              }
               await new Promise((res) => setTimeout(res, Math.min(50, Math.max(1, until - Date.now()))));
             }
             if (this.row(id)!.status !== "BUYING") break;
@@ -1485,11 +1513,12 @@ export class Launches {
           const w = this.wallet(owner, b.wallet_id);
           let tx: PreparedTx;
           // Preparada de antemano y fresca (su blockhash vive ~30–60 s): sale ya. Si no, se arma con la curva real.
-          const pre = ready?.get(b.wallet_id);
+          const pre = replacement ?? original;
           const presigned = pre && Date.now() - pre.pre.at < PRESIGN_TTL_MS ? pre.pre : undefined;
           if (pre && presigned) {
             tx = pre.tx;
             usedPrepared++;
+            if (replacement) refreshed++;
           } else {
             try {
               tx = await chain.adapter.buildBuyTx({ mint: r.mint, user: w.address, lamports: BigInt(b.lamports), slippagePct: cfg.slippagePct });
@@ -1534,7 +1563,7 @@ export class Launches {
           );
         }
         await Promise.all(inflight);
-        if (usedPrepared) logActivity(this.db(), owner, "launch.snipe", `Snipe de $${cfg.symbol}: ${usedPrepared} de ${buys.length} compras salieron preparadas de antemano (sin construir ni simular al enviar)${usedEarly ? `; ${usedEarly} salieron antes de la confirmación de la creación` : ""}${retried ? `; ${retried} se rehicieron con la curva real porque la preparada falló` : ""}`);
+        if (usedPrepared) logActivity(this.db(), owner, "launch.snipe", `Snipe de $${cfg.symbol}: ${usedPrepared} de ${buys.length} compras salieron preparadas de antemano (sin construir ni simular al enviar)${usedEarly ? `; ${usedEarly} salieron antes de la confirmación de la creación` : ""}${refreshed ? `; ${refreshed} actualizadas durante la espera` : ""}${retried ? `; ${retried} se rehicieron con la curva real porque la preparada falló` : ""}`);
         if (unknownLanding) return this.pause(id, "BUYING");
         if (this.row(id)!.status !== "BUYING") return;
         this.set(id, "DONE");

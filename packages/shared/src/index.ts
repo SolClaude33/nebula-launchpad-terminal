@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { SlippagePct } from "./slippage";
+export { SlippagePct, SLIPPAGE_RANGE } from "./slippage";
 
 export const PROFILES = ["test", "mainnet"] as const;
 export type Profile = (typeof PROFILES)[number];
@@ -191,8 +193,8 @@ export const SettingsFields = z.object({
    * Aparte porque un bundle de creación compite con otros lanzamientos de Pump.fun; subirla no encarece compras ni ventas.
    */
   jitoBundleTipSol: z.number().min(0).max(JITO_MAX_BUNDLE_TIP_SOL),
-  slippageBuyPct: z.number().min(0.1).max(50),
-  slippageSellPct: z.number().min(0.1).max(50),
+  slippageBuyPct: SlippagePct,
+  slippageSellPct: SlippagePct,
   priorityFeeSol: z.number().min(0).max(0.1),
   /**
    * Snipe anticipado (modo Pro, sin Launch Guard): las compras del snipe salen a su hora contada desde que la

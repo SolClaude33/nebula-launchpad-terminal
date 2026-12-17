@@ -1,5 +1,6 @@
 "use client";
 
+import { SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
 import { useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Info, Loader2 } from "lucide-react";
 import { lamToSol, useLive } from "@/lib/live";
@@ -27,7 +28,7 @@ export function TradeTicket() {
   const slip = Number(slippage[side].replace(",", ".")) || 0;
   const holding = selected.filter((w) => w.tokens > 0n);
   const targets = buy ? selected : holding;
-  const slipError = slip < 0.1 || slip > 50 ? "Entre 0,1 % y 50 %." : null;
+  const slipError = !SlippagePct.safeParse(slip).success ? SLIPPAGE_RANGE : null;
   const { quote, error: quoteError } = useTradeQuote(targets.length && !slipError && (!buy || lamports > 0n) ? { side, walletIds: targets.map((w) => w.id), ...(buy ? { lamportsEach: lamports.toString() } : { pct }), slippagePct: slip } : null);
   const max = quote ? BigInt(quote.maxBuyPerWallet) : null;
   const okCount = quote ? quote.items.filter((i) => i.ok).length : targets.length;
@@ -111,6 +112,7 @@ export function TradeTicket() {
         </>
       )}
 
+      {slip === 100 && <p role="status" className="mt-2 text-xs text-warn">{buy ? "Al 100 % puedes gastar hasta el doble en la compra." : "Al 100 % puedes vender sin mínimo de SOL."}</p>}
       <div className="mt-4 grid grid-cols-2 gap-2">
         <div>
           <label htmlFor="ticket-slip" className="mb-1.5 block text-[12px] text-muted">
@@ -136,6 +138,7 @@ export function TradeTicket() {
       <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 p-3 text-[12px]" aria-busy={!quote && !quoteError}>
       <dl className="space-y-1.5">
         <Row label={buy ? `Compras (${okCount} × ${fmtSol(lamToSol(lamports), 3)})` : `Recibes aprox. (${okCount} wallets)`} value={c ? fmtSol(lamToSol(c.volume), 4) : "—"} strong />
+        {quote && okCount > 0 && <Row label={buy ? "Máximo de compra sin gastos" : "Mínimo de venta sin gastos"} value={fmtSol(lamToSol(quote.items.reduce((sum, i) => i.ok ? sum + BigInt(i.limit) : sum, 0n)), 6)} />}
         <Row label="Fee de red" value={c ? fmtSol(lamToSol(c.network), 6) : "—"} />
         <Row label="Priority fee" value={c ? fmtSol(lamToSol(c.priority), 5) : "—"} />
         {c && BigInt(c.jito) > 0n && <Row label="Propina Jito" value={fmtSol(lamToSol(c.jito), 6)} hint="Una por transacción, dentro de la misma tx (si falla, no se paga). Sale también por el Block Engine de Jito. Se configura en Ajustes." />}
@@ -143,7 +146,7 @@ export function TradeTicket() {
         <Row label={`Fee del pad${quote ? ` (${(quote.padFeeBps / 100).toLocaleString("es-ES")} %)` : ""}`} value={c ? fmtSol(lamToSol(c.padFee), 5) : "—"} hint="La informa el adaptador con las fees reales del programa; ya va incluida en el precio." />
       </dl>
       <dl className="mt-2.5 border-t border-line pt-2.5">
-        <Row label={buy ? "Total a gastar" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "—"} strong />
+        <Row label={buy ? "Total estimado" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "—"} strong />
       </dl>
         {skipped.length > 0 && <p className="pt-1 text-[11.5px] text-warn">{skipped.length === 1 ? `${skipped[0].label} se omitirá: ${skipped[0].reason}` : `${skipped.length} wallets se omitirán (saldo o tokens insuficientes).`}</p>}
         {quoteError && <p className="pt-1 text-[11.5px] text-sell">{quoteError}</p>}

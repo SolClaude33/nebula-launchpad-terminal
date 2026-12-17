@@ -188,7 +188,7 @@ export function StepParams({ goto }: { goto: (step: number, field?: string) => v
           <p className={head}>Compra</p>
           <div className="flex flex-wrap items-start gap-x-6 gap-y-2 px-4 pt-2 pb-3">
             <div className="w-[150px]">
-              <Field id="slippage" label="Slippage" error={fe.slippage} hint="Se envía tal cual.">
+              <Field id="slippage" label="Slippage" error={fe.slippage} hint={num(d.slippage) === 100 ? "Hasta el doble del monto de cada compra." : "De 0,1 % a 100 %."}>
                 <div className="relative">
                   <input id="slippage" inputMode="decimal" value={d.slippage} onChange={(e) => set({ slippage: e.target.value })} aria-invalid={!!fe.slippage} aria-describedby="slippage-msg" className="field num h-9 pr-8" />
                   <Suffix>%</Suffix>

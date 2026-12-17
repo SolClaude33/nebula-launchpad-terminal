@@ -2,7 +2,7 @@
 
 // Borrador del asistente de lanzamiento. Se autoguarda en la API local (REQ-LAUNCH-004);
 // el lanzamiento real lo prepara y ejecuta la API local con el draftId de este borrador.
-import { isSolanaAddress } from "@nebula/shared";
+import { isSolanaAddress, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 
@@ -303,7 +303,7 @@ export function fieldErrors(d: Draft) {
     if (bad) e.guardWhitelist = `Dirección no válida: ${bad.slice(0, 12)}…`;
   }
   const slip = num(d.slippage);
-  if (Number.isNaN(slip) || slip < 0.1 || slip > 50) e.slippage = "Entre 0,1 % y 50 %.";
+  if (!SlippagePct.safeParse(slip).success) e.slippage = SLIPPAGE_RANGE;
   if (d.launchMode === "pro" && d.plan.some((id) => Number.isNaN(delayOf(d, id)))) e.delays = "Espera: milisegundos enteros entre 0 y 10.000 (10 s).";
   {
     const bad = sellerIds(d).map((id) => sellOf(d, id)).find((s) => s && !sellOk(s));

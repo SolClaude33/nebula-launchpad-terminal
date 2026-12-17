@@ -9,12 +9,13 @@ import { Bot, Loader2, Plus, TriangleAlert } from "lucide-react";
 import { useLive } from "@/lib/live";
 import { runOrder } from "@/lib/trade";
 import { ACTIVE, useAutomations } from "@/lib/automations";
-import { BUY_SLIP, QUICK_SELL_PCTS, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
+import { useLiveSlippage, QUICK_SELL_PCTS, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { usePickedWallets } from "./wallet-checklist";
 import { useSession } from "@/lib/session";
 
 export function QuickPanel() {
   const { selected } = usePickedWallets();
+  const slip = useLiveSlippage();
   const blocked = useLive((s) => s.info?.venue === "migrating");
   const mint = useLive((s) => s.mint);
   const presets = useBuyPresets((s) => s.values);
@@ -30,11 +31,11 @@ export function QuickPanel() {
   const who = selected.length === 0 ? "ninguna wallet marcada" : `${selected.length} marcada${selected.length === 1 ? "" : "s"}${dev ? "" : ", sin dev"}`;
 
   const fire = async (key: string, action: { lamports: number } | { pct: number }) => {
-    if (busy || blocked) return;
+    if (busy || !slip || blocked) return;
     const ids = ("lamports" in action ? selected : holding).map((w) => w.id);
     if (ids.length === 0) return;
     setBusy(key);
-    await runOrder("lamports" in action ? { side: "buy", walletIds: ids, lamportsEach: String(action.lamports), slippagePct: BUY_SLIP } : { side: "sell", walletIds: ids, pct: action.pct, slippagePct: SELL_SLIP }, "instant");
+    await runOrder("lamports" in action ? { side: "buy", walletIds: ids, lamportsEach: String(action.lamports), slippagePct: slip.buy } : { side: "sell", walletIds: ids, pct: action.pct, slippagePct: slip.sell }, "instant");
     setBusy(null);
   };
 
@@ -45,6 +46,7 @@ export function QuickPanel() {
         <p className="mb-1.5 flex items-center gap-1.5 text-[12px]">
           <span className="font-semibold whitespace-nowrap">Venta rápida</span>
           <span className="truncate text-faint">{who}</span>
+          {slip?.sell === 100 && <span className="shrink-0 text-warn">Sin mínimo</span>}
           {busy?.startsWith("s") && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted" aria-label="Orden en curso" />}
           {dev && (
             <span className="chip chip-warn ml-auto h-5 shrink-0 px-1.5 text-[10px]" title="Has marcado la wallet dev: estas órdenes también salen de ella">
@@ -54,7 +56,7 @@ export function QuickPanel() {
         </p>
         <div className="grid grid-cols-3 gap-1">
           {QUICK_SELL_PCTS.map((p) => (
-            <button key={p} onClick={() => fire(`s${p}`, { pct: p })} disabled={!!busy || blocked || holding.length === 0} className={`qcell qcell-sell h-[27px] text-[12px] ${busy === `s${p}` ? "animate-pulse" : ""}`} aria-label={`Vender el ${p} % con las wallets marcadas`}>
+            <button key={p} onClick={() => fire(`s${p}`, { pct: p })} disabled={!!busy || !slip || blocked || holding.length === 0} className={`qcell qcell-sell h-[27px] text-[12px] ${busy === `s${p}` ? "animate-pulse" : ""}`} aria-label={`Vender el ${p} % con las wallets marcadas`}>
               {p}%
             </button>
           ))}
@@ -63,20 +65,21 @@ export function QuickPanel() {
         <p className="mt-2.5 mb-1.5 flex items-center gap-1.5 text-[12px]">
           <span className="font-semibold whitespace-nowrap">Compra rápida</span>
           <span className="truncate text-faint">SOL por wallet</span>
+          {slip?.buy === 100 && <span className="shrink-0 text-warn">Hasta el doble</span>}
           {busy?.startsWith("b") && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted" aria-label="Orden en curso" />}
         </p>
         <div className="grid grid-cols-4 gap-1">
           {presets.map((v, i) => {
             const lamports = presetLamports(v);
             return (
-              <button key={i} onClick={() => fire(`b${i}`, { lamports })} disabled={!!busy || blocked || selected.length === 0 || Number.isNaN(lamports)} className={`qcell qcell-buy h-[27px] text-[12px] ${busy === `b${i}` ? "animate-pulse" : ""}`} aria-label={`Comprar ${v} SOL con cada wallet marcada`}>
+              <button key={i} onClick={() => fire(`b${i}`, { lamports })} disabled={!!busy || !slip || blocked || selected.length === 0 || Number.isNaN(lamports)} className={`qcell qcell-buy h-[27px] text-[12px] ${busy === `b${i}` ? "animate-pulse" : ""}`} aria-label={`Comprar ${v} SOL con cada wallet marcada`}>
                 {v}
               </button>
             );
           })}
         </div>
         <p className="mt-2 text-[11px] leading-snug text-faint [@media(max-height:800px)]:hidden">
-          {blocked ? "Migrando a PumpSwap: se podrá operar cuando exista el pool." : selected.length === 0 ? "Marca wallets en «Mis wallets» para operar con ellas." : `Un clic envía la orden · slippage ${BUY_SLIP} % compra y ${SELL_SLIP} % venta.`}
+          {!slip ? "Esperando el slippage de Ajustes…" : blocked ? "Migrando a PumpSwap: se podrá operar cuando exista el pool." : selected.length === 0 ? "Marca wallets en «Mis wallets» para operar con ellas." : `Un clic envía la orden · slippage ${slip.buy} % compra y ${slip.sell} % venta.`}
         </p>
       </div>
     </div>

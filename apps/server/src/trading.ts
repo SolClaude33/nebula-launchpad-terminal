@@ -4,6 +4,7 @@
 // Un envío `pending` deja la wallet pendiente y la orden en pausa: nunca se marca como fallida.
 // "Escalonado" = una wallet tras otra con un retardo FIJO (sin aleatoriedad: §2.3 de la spec).
 import { z } from "zod";
+import { SlippagePct } from "@nebula/shared";
 import type { DB } from "./db";
 import { logActivity } from "./db";
 import { notFound } from "./owner";
@@ -40,7 +41,7 @@ const base = {
   walletIds: z.array(z.string()).min(1).max(100),
   lamportsEach: z.string().regex(/^\d+$/).optional(),
   pct: z.number().min(1).max(100).optional(),
-  slippagePct: z.number().min(0.1).max(50),
+  slippagePct: SlippagePct,
 };
 export const QuoteInput = z.object(base);
 export const OrderInput = z.object({ ...base, id: z.string().uuid(), mode: z.enum(["parallel", "staggered"]).default("parallel"), source: z.enum(["ticket", "instant"]).default("ticket") });

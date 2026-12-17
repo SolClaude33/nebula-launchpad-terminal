@@ -47,6 +47,22 @@ export const FEE_SHARE_SOCIAL_RENT = 2_136_720n;
 const SOCIALS_PER_TX = 5;
 const MIGRATING = () => Object.assign(new Error("La curva está completa y la migración a PumpSwap aún no ha ocurrido. Espera a que exista el pool."), { code: "MIGRATING" });
 
+// createV2AndBuyInstructions fija el slippage en 1 %. Para que dev y bundle usen el mismo
+// límite que se cotizó, armamos create_v2 y la compra Token-2022 con el SDK por separado.
+function launchCurve(global: Global, mint: PublicKey, creator: PublicKey, mayhem: boolean, holderReward = false) {
+  if (holderReward && !global.isHolderRewardEnabled) throw new Error("Pump.fun no tiene habilitadas las recompensas para holders.");
+  const curve = newBondingCurve(global, undefined, null, undefined, holderReward);
+  curve.creator = holderReward ? holderRewardsPda(mint) : creator;
+  curve.isMayhemMode = mayhem;
+  return curve;
+}
+
+function launchBuy(global: Global, bondingCurve: BondingCurve, mint: PublicKey, user: PublicKey, q: CurveQuote) {
+  // La curva aún no existe. El SDK usa creator e isMayhemMode de la curva prevista.
+  const bondingCurveAccountInfo: AccountInfo<Buffer> = { data: Buffer.alloc(0), executable: false, lamports: 0, owner: new PublicKey("11111111111111111111111111111111") };
+  return PUMP_SDK.buyInstructions({ global, bondingCurveAccountInfo, bondingCurve, associatedUserAccountInfo: null, mint, user, amount: bn(q.amountOut), solAmount: bn(q.amountIn), slippage: q.slippagePct, tokenProgram: TOKEN_2022_PROGRAM_ID });
+}
+
 export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("@solana/web3.js").AddressLookupTableAccount | null = () => null): LaunchpadAdapter {
   const sdks = new WeakMap<Connection, OnlinePumpSdk>();
   const online = () => {
@@ -267,10 +283,11 @@ export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("
       const { global, feeConfig } = await globals();
       const q = buyQuote(global, feeConfig, null, p.devBuyLamports, p.slippagePct);
       const base = { mint: new PublicKey(p.mint), name: p.name, symbol: p.symbol, uri: p.uri, creator: new PublicKey(p.creator), user: new PublicKey(p.creator), mayhemMode: p.mayhem, ...(p.holderReward ? { holderReward: true } : {}) };
-      const instructions =
-        p.devBuyLamports > 0n
-          ? await PUMP_SDK.createV2AndBuyInstructions({ global, ...base, amount: bn(q.amountOut), solAmount: bn(p.devBuyLamports) })
-          : [await PUMP_SDK.createV2Instruction(base)];
+      const instructions = [await PUMP_SDK.createV2Instruction(base)];
+      if (p.devBuyLamports > 0n) {
+        const curve = launchCurve(global, base.mint, base.creator, p.mayhem, p.holderReward);
+        instructions.push(...await launchBuy(global, curve, base.mint, base.user, q));
+      }
       const alt = getLaunchAlt();
       return { kind: "create", payer: p.creator, signers: [p.creator, p.mint], mint: p.mint, quote: q, payload: { instructions } satisfies PumpPayload, ...(alt ? { lookupTables: [alt] } : {}) };
     },
@@ -282,9 +299,7 @@ export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("
       if (!p.buys.length) return [];
       const { global, feeConfig } = await globals();
       const mint = new PublicKey(p.mint);
-      const c = newBondingCurve(global, undefined, null, undefined, p.holderReward);
-      c.creator = p.holderReward ? holderRewardsPda(mint) : new PublicKey(p.creator);
-      c.isMayhemMode = p.mayhem;
+      const c = launchCurve(global, mint, new PublicKey(p.creator), p.mayhem, p.holderReward);
       const feeBps = BigInt(global.feeBasisPoints.toString());
       const advance = (l: bigint, first: boolean) => {
         if (l <= 0n) return 0n;
@@ -297,13 +312,12 @@ export function createPumpFunAdapter(pool: RpcPool, getLaunchAlt: () => import("
         return tokens;
       };
       advance(p.devBuyLamports, true);
-      const accountInfo: AccountInfo<Buffer> = { data: Buffer.alloc(0), executable: false, lamports: 0, owner: new PublicKey("11111111111111111111111111111111") };
       const out: PreparedTx[] = [];
       for (const b of p.buys) {
         const seen = buyQuote(global, feeConfig, c, b.lamports, p.slippagePct);
         advance(b.lamports, false);
         const user = new PublicKey(b.user);
-        const instructions = await PUMP_SDK.buyInstructions({ global, bondingCurveAccountInfo: accountInfo, bondingCurve: c, associatedUserAccountInfo: null, mint, user, amount: bn(seen.amountOut), solAmount: bn(b.lamports), slippage: p.slippagePct, tokenProgram: TOKEN_2022_PROGRAM_ID });
+        const instructions = await launchBuy(global, c, mint, user, seen);
         out.push({ kind: "buy", payer: b.user, signers: [b.user], mint: p.mint, quote: seen, payload: { instructions } satisfies PumpPayload });
       }
       return out;

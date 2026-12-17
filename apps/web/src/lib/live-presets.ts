@@ -3,6 +3,7 @@
 // Montos de compra de los botones del Live (por wallet y «compra rápida»): cuatro valores en SOL que el operador
 // puede cambiar. Se guardan en este navegador y por cuenta (`userKey`); no viajan al servidor.
 import { create } from "zustand";
+import { useChain } from "./chain";
 import { userKey } from "@/lib/local-prefs";
 
 const KEY = "live.buyPresets";
@@ -11,8 +12,7 @@ export const DEFAULT_BUY_PRESETS = ["0,05", "0,1", "0,25", "0,5"];
 export const SELL_PCTS = [10, 25, 50, 75, 100] as const;
 export const QUICK_SELL_PCTS = [5, 10, 25, 50, 75, 100] as const;
 /** Slippage de las órdenes de un clic (por wallet, rápidas e Instant Trade): se envía exactamente este valor. */
-export const BUY_SLIP = 15;
-export const SELL_SLIP = 5;
+export const useLiveSlippage = () => useChain((s) => s.status?.slippage);
 
 const read = (key: string): string[] => {
   try {

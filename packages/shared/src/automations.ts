@@ -5,6 +5,7 @@
 // rampa DETERMINISTA del mínimo al máximo en pasos iguales, el mismo monto para todas las wallets de una
 // ejecución y un intervalo fijo sin variaciones.
 import { z } from "zod";
+import { SlippagePct } from "./slippage";
 
 export const AUTO_STATUSES = ["IDLE", "RUNNING", "PAUSED", "COMPLETED", "STOPPED", "FAILED", "TIMEOUT"] as const;
 export type AutoStatus = (typeof AUTO_STATUSES)[number];
@@ -29,8 +30,8 @@ const common = {
   mcMinUsd: Usd.nullable().default(null),
   mcMaxUsd: Usd.nullable().default(null),
   startDelaySec: z.number().int().min(0).max(AUTO_MAX_INTERVAL_SEC).default(0),
-  /** por defecto 5 % también en ventas: una venta nunca sale sin protección de precio */
-  slippagePct: z.number().min(0.1).max(50).default(AUTO_DEFAULT_SLIPPAGE),
+  /** Por defecto 5 %. Solo un 100 % explícito elimina el mínimo de venta. */
+  slippagePct: SlippagePct.default(AUTO_DEFAULT_SLIPPAGE),
   maxErrors: z.number().int().min(1).max(50).default(AUTO_DEFAULT_MAX_ERRORS),
   mode: z.enum(["parallel", "staggered"]).default("parallel"),
 };

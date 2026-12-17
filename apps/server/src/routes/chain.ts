@@ -5,7 +5,7 @@ import { logActivity } from "../db";
 import { VaultError } from "../signer";
 import { bundleTransport } from "../chain/jito";
 import { solToLamports } from "../chain/types";
-import { storedSettings } from "../settings";
+import { settingsFor } from "../settings";
 import { ownedWallets, uid } from "../owner";
 
 export const chainRoutes =
@@ -38,7 +38,8 @@ export const chainRoutes =
       const st = ctx.chain.state();
       const isAdmin = req.user?.role === "admin" && ctx.auth.adminSessionAlive(req.sessionId);
       const grpc = isAdmin ? st.grpc : { configured: st.grpc.configured, connected: st.grpc.connected, latencyMs: st.grpc.latencyMs };
-      return { profile: ctx.profile, ...st, grpc, solUsd, sendPerSec: storedSettings(ctx.db()).rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
+      const prefs = settingsFor(ctx.db(), me);
+      return { profile: ctx.profile, ...st, grpc, solUsd, slippage: { buy: prefs.slippageBuyPct, sell: prefs.slippageSellPct }, sendPerSec: prefs.rpcSendPerSec ?? 0, jito: { enabled: j.enabled, tipLamports: (j.enabled ? j.tipLamports : 0n).toString(), bundleTipLamports: ctx.chain.bundleTip(me).toString(), simulated: j.simulated, bundle: bundleTransport(j, mode === "off" ? "off" : mode) } };
     });
 
     // Saldos de todas las wallets activas (lecturas en lotes de 100)

@@ -14,7 +14,7 @@ import { lamToSol, toTokens, useLive } from "@/lib/live";
 import { runOrder } from "@/lib/trade";
 import { useJitoTip } from "@/lib/chain";
 import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
-import { BUY_SLIP, SELL_PCTS, SELL_SLIP, presetLamports, useBuyPresets } from "@/lib/live-presets";
+import { useLiveSlippage, SELL_PCTS, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { useSession } from "@/lib/session";
 
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -26,7 +26,8 @@ const cell = "qcell h-7 w-10 min-w-0 px-0 text-[12.5px]";
 export function WalletsPanel() {
   const position = useLive((s) => s.position);
   const decimals = useLive((s) => s.info?.decimals ?? 6);
-  const blocked = useLive((s) => s.info?.venue === "migrating");
+  const slip = useLiveSlippage();
+  const blocked = useLive((s) => s.info?.venue === "migrating") || !slip;
   const picked = useLive((s) => s.picked);
   const setPicked = useLive((s) => s.setPicked);
   const presets = useBuyPresets((s) => s.values);
@@ -52,7 +53,7 @@ export function WalletsPanel() {
   const run = async (id: string, action: { lamports: number } | { pct: number }) => {
     if (blocked || busy[id]) return;
     setBusy((b) => ({ ...b, [id]: true }));
-    await runOrder("lamports" in action ? { side: "buy", walletIds: [id], lamportsEach: String(action.lamports), slippagePct: BUY_SLIP } : { side: "sell", walletIds: [id], pct: action.pct, slippagePct: SELL_SLIP }, "instant");
+    await runOrder("lamports" in action ? { side: "buy", walletIds: [id], lamportsEach: String(action.lamports), slippagePct: slip.buy } : { side: "sell", walletIds: [id], pct: action.pct, slippagePct: slip.sell }, "instant");
     setBusy((b) => ({ ...b, [id]: false }));
   };
 
@@ -64,7 +65,7 @@ export function WalletsPanel() {
           <span className="num text-fg">{marked}</span> marcada{marked === 1 ? "" : "s"}
         </span>
         <span className={editing ? "hidden" : "hidden min-w-0 truncate text-muted @[760px]:inline"}>
-          Un clic envía la orden · Slippage {BUY_SLIP} % compra y {SELL_SLIP} % venta
+          {slip ? `Un clic envía la orden · Slippage ${slip.buy} % compra y ${slip.sell} % venta` : "Esperando el slippage de Ajustes…"}
           {tip > 0n && (
             <>
               {" "}

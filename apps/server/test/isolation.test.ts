@@ -710,6 +710,8 @@ describe("Ajustes", () => {
     const reload = vi.spyOn(ctx.chain, "reload");
     await ok(b, "PUT", "/settings", changes);
     expect.soft(await get(b, "/settings")).toMatchObject(changes);
+    expect((await get(b, "/chain/status")).slippage).toEqual({ buy: 9, sell: 7 });
+    expect((await get(a, "/chain/status")).slippage).toEqual({ buy: mine.slippageBuyPct, sell: mine.slippageSellPct });
     expect.soft(await get(a, "/settings")).toEqual(mine);
     expect(reload.mock.calls.length).toBe(0);
   });

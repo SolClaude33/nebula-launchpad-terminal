@@ -264,6 +264,58 @@ describe("Snipe rápido · mock", () => {
     }
   });
 
+  it("Pro actualiza dos cotizaciones desfasadas durante la espera, con el mismo tope y un envío por wallet", async () => {
+    const adapter = ctx.chain.get().adapter;
+    const prepare = adapter.buildLaunchBundleBuys;
+    // El pronóstico pedía un 58 % más de tokens de los que ahora compra el mismo monto.
+    adapter.buildLaunchBundleBuys = async (params) => (await prepare.call(adapter, params)).map((tx) => {
+      const tokens = tx.quote!.amountOut * 158n / 100n;
+      return { ...tx, quote: { ...tx.quote!, amountOut: tokens }, payload: { ...(tx.payload as object), tokens } };
+    });
+    const sends: [string | undefined, bigint | undefined][] = [];
+    let batch = 0;
+    sender.presign = async (_owner, items) => {
+      batch++;
+      return items.map(() => ({ at: Date.now(), signature: String(batch), raw: null }));
+    };
+    sender.send = async (tx, opts) => {
+      if (tx.kind === "buy" && !opts.simulateOnly) sends.push([opts.presigned?.signature, tx.quote?.limit]);
+      return original.send.call(sender, tx, opts);
+    };
+    try {
+      const c = cfg({ devBuyLamports: "10000000", holders: holders.map((h, i) => ({ walletId: h.id, lamports: String((i + 1) * 20_000_000), delayMs: 350 })) });
+      expect((await call("POST", "/api/launches/launch", c)).status).toBe(200);
+      const v = await until(c.draftId);
+      expect(v.buys.map((b: { status: string }) => b.status)).toEqual(["OK", "OK"]);
+      expect(sends).toEqual([["2", 23_000_000n], ["3", 46_000_000n]]);
+    } finally {
+      adapter.buildLaunchBundleBuys = prepare;
+      restore();
+    }
+  });
+
+  it("un RPC sin respuesta durante la espera no bloquea ni duplica la compra original", async () => {
+    const adapter = ctx.chain.get().adapter;
+    const build = adapter.buildBuyTx;
+    let reads = 0;
+    let sent = 0;
+    adapter.buildBuyTx = () => { reads++; return new Promise<PreparedTx>(() => {}); };
+    sender.presign = async (_owner, items) => items.map(() => ({ at: Date.now(), signature: "pre", raw: null }));
+    sender.send = async (tx, opts) => {
+      if (tx.kind === "buy" && opts.presigned?.signature === "pre") sent++;
+      return original.send.call(sender, tx, opts);
+    };
+    try {
+      const c = cfg({ devBuyLamports: "10000000" });
+      expect((await call("POST", "/api/launches/launch", c)).status).toBe(200);
+      expect((await until(c.draftId)).status).toBe("DONE");
+      expect([reads, sent]).toEqual([1, 1]);
+    } finally {
+      adapter.buildBuyTx = build;
+      restore();
+    }
+  });
+
   it("una compra preparada que falla por precio se rehace una vez con la curva real", async () => {
     const sends: { presigned: boolean }[] = [];
     sender.presign = async (_owner, items) => items.map((): Presigned => ({ at: Date.now(), signature: "pre", raw: null }));
