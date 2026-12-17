@@ -32,7 +32,7 @@ import {
   useDraft,
   type SellDraft,
 } from "@/lib/draft";
-import { bulkApplySell, bulkAssignRole, bulkClearSell, bulkSetAmount, bulkSetDelay, clearLatentSells, safeBulkTargets, type BulkRole } from "@/lib/draft-bulk";
+import { assignWalletRole, bulkApplySell, bulkAssignRole, bulkClearSell, bulkSetAmount, bulkSetDelay, safeBulkTargets, type BulkRole } from "@/lib/draft-bulk";
 import { fmtLamports, useBundleTip, useJitoTip } from "@/lib/chain";
 import { DisperseDialog } from "@/components/wallets/funds-dialogs";
 import { FieldCard } from "./ui";
@@ -129,22 +129,11 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
 
   const assign = (id: string, role: Role) => {
     setBulkNotice(null);
-    let dev = d.devWalletId === id ? "" : d.devWalletId;
-    let nb = bundle.filter((x) => x !== id);
-    let np = d.plan.filter((x) => x !== id);
-    if (role === "dev") {
-      dev = id;
-      setSelectedIds((cur) => cur.filter((x) => x !== id));
-    } else if (role === "bundle") {
-      if (bundle.includes(id)) return;
-      if (nb.length >= MAX_BUNDLE_BUYS) return;
-      nb = [...nb, id];
-    } else if (role === "snipe") {
-      if (d.plan.includes(id)) return;
-      np = [...np, id];
-    }
-    const clearedSells = role === "none" ? clearLatentSells(d, [id]) : undefined;
-    set({ devWalletId: dev, bundle: nb, plan: np, ...(clearedSells ? { sells: clearedSells } : {}) });
+    const cur = useDraft.getState().draft;
+    const patch = assignWalletRole(cur, id, role);
+    if (!Object.keys(patch).length) return;
+    if (role === "dev") setSelectedIds((sel) => sel.filter((x) => x !== id));
+    set(patch);
   };
 
   const applyBulkRole = (role: BulkRole) => {
@@ -158,8 +147,12 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
   };
 
   const allToSnipe = () => {
+    setBulkNotice(null);
+    const cur = useDraft.getState().draft;
     const ids = shown.map((w) => w.id).filter((id) => roleOf(id) === "none");
-    if (ids.length) set({ plan: [...d.plan, ...ids] });
+    if (!ids.length) return;
+    const res = bulkAssignRole(cur, ids, "snipe");
+    if (res.ok) set(res.patch);
   };
 
   const opt = (id: string, r: Role, label: string, disabled: boolean, title?: string) => {

@@ -100,50 +100,72 @@ function decimalsForStep(step: number, minDec: number, maxDec: number) {
 }
 
 /**
+ * Formatea un precio por token (USD o SOL) de forma pura y normalizada (`toExponential`),
+ * compartida por cabecera (`TokenBar`) y gráfico (`PriceChart`, eje Y, líneas y tooltip):
+ * - Microprecios (< 0,01): notación con subíndice `0,0₅176` (5 ceros tras la coma y luego 176),
+ *   sin errores de `Math.log10`, sin ceros espurios (`0,0₄016`) y con acarreo limpio en potencias de 10.
+ * - Misma representación decimal y unidad (`$...` / `... SOL`) en cabecera y gráfico.
+ */
+export function formatTokenPrice(
+  value: number,
+  opts: { usd: boolean; span?: number; sigDigits?: number },
+): string {
+  if (!Number.isFinite(value) || value <= 0) return opts.usd ? "$0" : "0 SOL";
+  const prefix = opts.usd ? "$" : "";
+  const suffix = opts.usd ? "" : " SOL";
+  const hasSpan = typeof opts.span === "number" && opts.span > 0 && Number.isFinite(opts.span);
+  const step = hasSpan ? opts.span! / 6 : value * 0.02;
+
+  if (value >= 1) {
+    const dec = hasSpan ? decimalsForStep(step, 2, 4) : 2;
+    return `${prefix}${value.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
+  }
+  if (value >= 0.01) {
+    const dec = hasSpan ? decimalsForStep(step, 3, 5) : 3;
+    return `${prefix}${value.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
+  }
+
+  // Microprecio (< 0,01): elegir cifras significativas suficientes para distinguir ticks a distancia `step`
+  let sig: number;
+  if (typeof opts.sigDigits === "number") {
+    sig = Math.max(1, Math.min(8, Math.round(opts.sigDigits)));
+  } else if (hasSpan) {
+    const valExp = Math.floor(Math.log10(value));
+    const stepExp = step > 0 && Number.isFinite(step) ? Math.floor(Math.log10(step)) : valExp - 2;
+    sig = Math.max(3, Math.min(6, valExp - stepExp + 1));
+  } else {
+    sig = 3;
+  }
+
+  // Normalizar tras redondear a `sig` cifras significativas (maneja cambios de orden de magnitud y acarreos automáticamente)
+  const [mantStr, expPart] = value.toExponential(sig - 1).split("e");
+  const exp = Number(expPart);
+  if (exp >= -2) {
+    // El redondeo cruzó hacia >= 0,01 (p. ej. 0,009999 -> 0,01)
+    const rounded = Number(`${mantStr}e${exp}`);
+    const dec = hasSpan ? decimalsForStep(step, 3, 5) : 3;
+    return `${prefix}${rounded.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
+  }
+  const zeros = -exp - 1; // 1.76e-6 -> exp=-6 -> 5 ceros tras la coma: 0,00000176 -> 0,0₅176
+  const rawDigits = mantStr.replace(".", "");
+  const digits = rawDigits.replace(/0+$/, "") || rawDigits[0];
+  if (zeros < 3) return `${prefix}0,${"0".repeat(zeros)}${digits}${suffix}`;
+  return `${prefix}0,0${toSub(zeros)}${digits}${suffix}`;
+}
+
+/**
  * Formatea una etiqueta del eje Y o tooltip adaptando la precisión al rango visible (`span`)
  * para evitar etiquetas repetidas por redondeo.
- * En microprecios usa representación científica normalizada (`toExponential`) para evitar
- * errores de `Math.log10`, ceros espurios (`0,0₄016`) y acarreos entre órdenes de magnitud (`9,999 -> 10`).
  */
 export function formatAxisValue(
   value: number,
   opts: { metric: "mc" | "price"; usd: boolean; span?: number },
 ): string {
   if (!Number.isFinite(value) || value <= 0) return opts.usd ? "$0" : "0 SOL";
-  const step = opts.span && opts.span > 0 ? opts.span / 6 : value * 0.02;
-
   if (opts.metric === "price") {
-    const prefix = opts.usd ? "$" : "";
-    const suffix = opts.usd ? "" : " SOL";
-    if (value >= 1) {
-      const dec = decimalsForStep(step, 2, 4);
-      return `${prefix}${value.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
-    }
-    if (value >= 0.01) {
-      const dec = decimalsForStep(step, 3, 5);
-      return `${prefix}${value.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
-    }
-
-    // Microprecio (< 0,01): elegir cifras significativas suficientes para distinguir ticks a distancia `step`
-    const valExp = Math.floor(Math.log10(value));
-    const stepExp = step > 0 && Number.isFinite(step) ? Math.floor(Math.log10(step)) : valExp - 2;
-    const sigDigits = Math.max(3, Math.min(6, valExp - stepExp + 1));
-
-    // Normalizar tras redondear a `sigDigits` cifras significativas (maneja cambios de orden de magnitud automáticamente)
-    const [mantStr, expPart] = value.toExponential(sigDigits - 1).split("e");
-    const exp = Number(expPart);
-    if (exp >= -2) {
-      // El redondeo cruzó hacia >= 0,01
-      const rounded = Number(`${mantStr}e${exp}`);
-      const dec = decimalsForStep(step, 3, 5);
-      return `${prefix}${rounded.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
-    }
-    const zeros = -exp - 1; // 1.6e-6 -> exp=-6 -> 5 ceros tras la coma: 0,0000016 -> 0,0₅16
-    const rawDigits = mantStr.replace(".", "");
-    const digits = rawDigits.replace(/0+$/, "") || rawDigits[0];
-    if (zeros < 3) return `${prefix}0,${"0".repeat(zeros)}${digits}${suffix}`;
-    return `${prefix}0,0${toSub(zeros)}${digits}${suffix}`;
+    return formatTokenPrice(value, { usd: opts.usd, span: opts.span });
   }
+  const step = opts.span && opts.span > 0 ? opts.span / 6 : value * 0.02;
 
   if (!opts.usd) {
     const dec = decimalsForStep(step, value >= 100 ? 1 : 2, 4);

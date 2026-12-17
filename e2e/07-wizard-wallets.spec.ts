@@ -115,4 +115,12 @@ test("en Wallets se configura delay en ms y venta programada en números para De
   await bulk.getByRole("button", { name: "Quitar papel" }).click();
   await bulk.getByRole("button", { name: "A Snipe" }).click();
   await expect(page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` })).not.toBeChecked();
+
+  // Cambiar la wallet dev desde el selector desactiva devSell para que no pase a la nueva dev
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${dev.label}` })).toBeChecked();
+  await page.getByRole("radiogroup", { name: `Papel de ${snipe.label}` }).getByRole("radio", { name: "Dev" }).click();
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` })).not.toBeChecked();
+
+  // Pie de la barra lateral identifica v0.8.0
+  await expect(page.getByRole("complementary", { name: "Navegación principal" })).toContainText("v0.8.0");
 });

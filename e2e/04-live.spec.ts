@@ -51,6 +51,14 @@ test("Live · layout Clásica por defecto, Pro con anchos persistentes, Focus y 
   await expect(priceCanvas).toBeVisible();
   await expect.poll(async () => Number(await priceCanvas.getAttribute("data-precision") ?? "0")).toBeGreaterThanOrEqual(6);
   await expect(chart).toContainText(/\$0,0/);
+  // Cabecera (TokenBar) y gráfico comparten el mismo orden de magnitud normalizado (mismo subíndice de ceros)
+  const barPriceText = await page.getByRole("region", { name: "Resumen del token" }).innerText();
+  const chartPriceText = await chart.innerText();
+  const barMicro = /\$0,0([₀-₉]+)/.exec(barPriceText);
+  const chartMicro = /\$0,0([₀-₉]+)/.exec(chartPriceText);
+  expect(barMicro).not.toBeNull();
+  expect(chartMicro).not.toBeNull();
+  expect(barMicro![1]).toBe(chartMicro![1]);
 
   await page.getByRole("radio", { name: "5s", exact: true }).click();
   await expect(page.getByRole("radio", { name: "5s", exact: true })).toHaveAttribute("aria-checked", "true");

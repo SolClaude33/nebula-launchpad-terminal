@@ -8,6 +8,7 @@
 
 export const MAX_BULK_BUNDLE = 4;
 export type BulkRole = "none" | "bundle" | "snipe";
+export type WalletRole = "none" | "dev" | "bundle" | "snipe";
 
 export type BulkSellDraft = { on: boolean; by: "time" | "mc"; ms: string; mcK: string; pct: string };
 export type DraftBulkLike = {
@@ -75,19 +76,24 @@ export function effectiveAmountTextMap(d: DraftBulkLike): Record<string, string>
   return out;
 }
 
-/** Desactiva `sells[id].on` para las wallets quitadas de rol (evita ventas latentes al reactivar; nunca toca `devSell`). */
-export function clearLatentSells(d: Pick<DraftBulkLike, "devWalletId" | "sells">, removedIds: string[]): Record<string, BulkSellDraft> | undefined {
-  if (!removedIds.length || !d.sells) return undefined;
+function disableSellsFor(sells: Record<string, BulkSellDraft> | undefined, ids: string[]): Record<string, BulkSellDraft> | undefined {
+  if (!ids.length || !sells) return undefined;
   let changed = false;
-  const next = { ...d.sells };
-  for (const id of removedIds) {
-    if (!id || id === d.devWalletId) continue;
+  const next = { ...sells };
+  for (const id of ids) {
+    if (!id) continue;
     if (next[id]?.on) {
       next[id] = { ...next[id], on: false };
       changed = true;
     }
   }
   return changed ? next : undefined;
+}
+
+/** Desactiva `sells[id].on` para las wallets quitadas o recién activadas desde «none» (evita ventas latentes; nunca toca `devWalletId` ni `devSell`). */
+export function clearLatentSells(d: Pick<DraftBulkLike, "devWalletId" | "sells">, targetIds: string[]): Record<string, BulkSellDraft> | undefined {
+  const safe = targetIds.filter((id) => !!id && id !== d.devWalletId);
+  return disableSellsFor(d.sells, safe);
 }
 
 /** Filtra explícitamente la wallet dev de cualquier selección de edición múltiple. */
@@ -103,11 +109,12 @@ export function safeBulkTargets(d: Pick<DraftBulkLike, "devWalletId">, ids: stri
 }
 
 /**
- * Asigna un papel (`bundle` | `snipe` | `none`) a varias wallets a la vez:
- * - Protege siempre la dev.
+ * Asigna un papel (`bundle` | `snipe` | `none`) a varias wallets a la vez (usado por edición múltiple y «Todas a snipe»):
+ * - Protege siempre la dev (`devWalletId` y `devSell`).
  * - En `bundle`: rechaza el lote completo con aviso si las nuevas no caben en las plazas libres (máx. 4),
  *   y preserva orden e idempotencia para las que ya estaban en `bundle`.
- * - En `snipe`: preserva orden e idempotencia para las que ya estaban en `plan`.
+ * - En `snipe` / `bundle`: conserva ventas explícitas de wallets que ya eran activas (`bundle <-> snipe`),
+ *   pero desactiva cualquier `sells[id].on` latente de wallets que entraban desde sin rol (`none`, p. ej. borradores antiguos).
  * - En `none`: desactiva `sells[id].on` para evitar ventas latentes al reasignar después.
  */
 export function bulkAssignRole(d: DraftBulkLike, ids: string[], role: BulkRole): BulkRoleResult {
@@ -116,6 +123,8 @@ export function bulkAssignRole(d: DraftBulkLike, ids: string[], role: BulkRole):
   const curBundle = d.bundle ?? [];
   const curPlan = d.plan;
   const tSet = new Set(targets);
+  const activeBefore = new Set([...curBundle, ...curPlan]);
+  const newlyActivated = targets.filter((id) => !activeBefore.has(id));
 
   if (role === "bundle") {
     const curSet = new Set(curBundle);
@@ -130,7 +139,8 @@ export function bulkAssignRole(d: DraftBulkLike, ids: string[], role: BulkRole):
     }
     const nb = [...curBundle, ...incoming];
     const np = curPlan.filter((x) => !tSet.has(x));
-    return { ok: true, patch: { bundle: nb, plan: np } };
+    const sells = clearLatentSells(d, newlyActivated);
+    return { ok: true, patch: { bundle: nb, plan: np, ...(sells ? { sells } : {}) } };
   }
 
   if (role === "snipe") {
@@ -138,7 +148,8 @@ export function bulkAssignRole(d: DraftBulkLike, ids: string[], role: BulkRole):
     const incoming = targets.filter((id) => !curSet.has(id));
     const nb = curBundle.filter((x) => !tSet.has(x));
     const np = [...curPlan, ...incoming];
-    return { ok: true, patch: { bundle: nb, plan: np } };
+    const sells = clearLatentSells(d, newlyActivated);
+    return { ok: true, patch: { bundle: nb, plan: np, ...(sells ? { sells } : {}) } };
   }
 
   // role === "none": quitar de bundle y plan, y desactivar ventas latentes (nunca toca devSell)
@@ -146,6 +157,48 @@ export function bulkAssignRole(d: DraftBulkLike, ids: string[], role: BulkRole):
   const np = curPlan.filter((x) => !tSet.has(x));
   const sells = clearLatentSells(d, targets);
   return { ok: true, patch: { bundle: nb, plan: np, ...(sells ? { sells } : {}) } };
+}
+
+/**
+ * Cambia el papel de una sola wallet desde el selector de la fila (dev | bundle | snipe | none):
+ * - Conserva ventas explícitas solo al mover una wallet activa entre `bundle` y `snipe`.
+ * - Al activar desde `none` o desde `dev`, limpia cualquier `sells[id].on` latente.
+ * - Al cambiar o quitar la dev, desactiva `devSell.on` para que la venta de la dev original nunca pase a otra dev.
+ * - Al pasar una wallet con venta de snipe/bundle a `dev` o `none`, desactiva `sells[id].on` para que no reaparezca después.
+ */
+export function assignWalletRole(d: DraftBulkLike, id: string, role: WalletRole): Partial<DraftBulkLike> {
+  if (!id) return {};
+  const curBundle = d.bundle ?? [];
+  const curPlan = d.plan;
+  const prevRole: WalletRole = id === d.devWalletId ? "dev" : curBundle.includes(id) ? "bundle" : curPlan.includes(id) ? "snipe" : "none";
+  if (prevRole === role) return {};
+  if (role === "bundle" && curBundle.length >= MAX_BULK_BUNDLE) return {};
+
+  const oldDev = d.devWalletId;
+  let dev = prevRole === "dev" ? "" : oldDev;
+  let nb = curBundle.filter((x) => x !== id);
+  let np = curPlan.filter((x) => x !== id);
+
+  if (role === "dev") dev = id;
+  else if (role === "bundle") nb = [...nb, id];
+  else if (role === "snipe") np = [...np, id];
+
+  const devChanged = dev !== oldDev;
+  const devSell = devChanged && d.devSell?.on ? { ...d.devSell, on: false } : undefined;
+
+  const isSwapActive = (prevRole === "bundle" && role === "snipe") || (prevRole === "snipe" && role === "bundle");
+  const clearIds: string[] = [];
+  if (!isSwapActive) clearIds.push(id);
+  if (role === "dev" && oldDev && oldDev !== id) clearIds.push(oldDev);
+  const sells = disableSellsFor(d.sells, clearIds);
+
+  return {
+    devWalletId: dev,
+    bundle: nb,
+    plan: np,
+    ...(sells ? { sells } : {}),
+    ...(devSell ? { devSell } : {}),
+  };
 }
 
 /** Aplica un monto SOL en lote solo a las wallets marcadas con papel bundle/snipe (conserva lamports exactos de las demás y no toca ventas). */

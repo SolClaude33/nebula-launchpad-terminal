@@ -10,6 +10,7 @@ import { Address } from "@/components/address";
 import { LiveNumber } from "@/components/live-number";
 import { fmtMoney, lamToSol, useHourChange, useLive } from "@/lib/live";
 import { fmtNum, fmtSol, fmtUsd, timeAgo } from "@/lib/format";
+import { formatTokenPrice } from "@/lib/chart-math";
 import { BRAND } from "@/lib/brand";
 import { GraduationOrbit } from "./graduation-orbit";
 import { TokenGlyph, TrackStar, XIcon } from "./token-header";
@@ -20,15 +21,9 @@ const VENUE = {
   pumpswap: { label: "PumpSwap", hint: "Graduado" },
 } as const;
 
-const SUB = "₀₁₂₃₄₅₆₇₈₉";
-/** Precio diminuto como en los terminales: $0,0₅16 (cinco ceros tras la coma y luego las cifras). */
+/** Precio por token normalizado, unificado con el gráfico (`chart-math.ts`): p. ej. $0,0₅176 o 0,0₅176 SOL. */
 export function fmtTiny(v: number, prefix = "$") {
-  if (!(v > 0)) return `${prefix}0`;
-  if (v >= 0.01) return `${prefix}${v.toLocaleString("es-ES", { maximumSignificantDigits: 3 })}`;
-  const zeros = Math.floor(-Math.log10(v)) - 1;
-  const digits = Math.round(v * 10 ** (zeros + 3)).toString().slice(0, 3).replace(/0+$/, "") || "0";
-  if (zeros < 3) return `${prefix}0,${"0".repeat(zeros)}${digits}`;
-  return `${prefix}0,0${String(zeros).split("").map((d) => SUB[Number(d)]).join("")}${digits}`;
+  return formatTokenPrice(v, { usd: prefix === "$" });
 }
 
 /** Supply en unidades enteras, abreviada: 1.000 M, 950 K. */

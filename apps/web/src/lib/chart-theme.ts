@@ -15,6 +15,7 @@ export {
   computeLimitedRange,
   computeSeriesPriceFormat,
   formatAxisValue,
+  formatTokenPrice,
 } from "./chart-math";
 
 export const OBSERVED_APPEARANCE_ATTRS = ["data-theme", "data-candle", "data-chart-grid", "data-density", "data-font-scale"];

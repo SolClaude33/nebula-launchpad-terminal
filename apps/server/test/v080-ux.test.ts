@@ -14,12 +14,14 @@ import {
   computeLimitedRange,
   computeSeriesPriceFormat,
   formatAxisValue,
+  formatTokenPrice,
   MIN_VISIBLE_SLOTS,
 } from "../../web/src/lib/chart-math";
 import { defaultLiveFrame, mcToValue } from "../../web/src/lib/live-candles";
 import { opsOf, secondsOf, type SimActorLike, type SimPointLike } from "../../web/src/lib/plan-sim-bars";
 import { parseTradeIssue } from "../../web/src/lib/trade-errors";
 import {
+  assignWalletRole,
   bulkApplySell,
   bulkAssignRole,
   bulkClearSell,
@@ -74,6 +76,36 @@ describe("v0.8.0 · gráfico Live, microprecios normalizados y escala compartida
       formatAxisValue(v, { metric: "price", usd: true, span: 2e-7 }),
     );
     expect(new Set(priceTicks).size).toBe(priceTicks.length);
+  });
+
+  it("formatTokenPrice unifica cabecera y gráfico en USD y SOL para 0.00000176, 0.0000016, potencias de diez y acarreos", () => {
+    // Regresión ronda 2: cabecera y gráfico deben mostrar exactamente $0,0₅176 (nunca $0,0₄18)
+    expect(formatTokenPrice(0.00000176, { usd: true })).toBe("$0,0₅176");
+    expect(formatAxisValue(0.00000176, { metric: "price", usd: true })).toBe("$0,0₅176");
+    expect(formatTokenPrice(0.00000176, { usd: false })).toBe("0,0₅176 SOL");
+    expect(formatAxisValue(0.00000176, { metric: "price", usd: false })).toBe("0,0₅176 SOL");
+
+    expect(formatTokenPrice(0.0000016, { usd: true })).toBe("$0,0₅16");
+    expect(formatTokenPrice(0.0000016, { usd: false })).toBe("0,0₅16 SOL");
+
+    // Potencias de diez exactas
+    expect(formatTokenPrice(1e-6, { usd: true })).toBe("$0,0₅1");
+    expect(formatTokenPrice(1e-5, { usd: true })).toBe("$0,0₄1");
+    expect(formatTokenPrice(1e-4, { usd: true })).toBe("$0,0₃1");
+    expect(formatTokenPrice(1e-3, { usd: true })).toBe("$0,001");
+    expect(formatTokenPrice(1e-2, { usd: true })).toBe("$0,010");
+    expect(formatTokenPrice(1e-1, { usd: true })).toBe("$0,100");
+    expect(formatTokenPrice(1, { usd: true })).toBe("$1,00");
+    expect(formatTokenPrice(1e-6, { usd: false })).toBe("0,0₅1 SOL");
+
+    // Acarreos por redondeo entre órdenes de magnitud
+    expect(formatTokenPrice(0.000009996, { usd: true })).toBe("$0,0₄1");
+    expect(formatTokenPrice(0.00009996, { usd: true })).toBe("$0,0₃1");
+    expect(formatTokenPrice(0.0009996, { usd: true })).toBe("$0,001");
+    expect(formatTokenPrice(0.009999, { usd: true })).toBe("$0,010");
+    expect(formatTokenPrice(0.000009996, { usd: false })).toBe("0,0₄1 SOL");
+    expect(formatTokenPrice(0, { usd: true })).toBe("$0");
+    expect(formatTokenPrice(0, { usd: false })).toBe("0 SOL");
   });
 
   it("computeSeriesPriceFormat configura minMove y precision suficientes para microprecios", () => {
@@ -263,6 +295,110 @@ describe("v0.8.0 · seguridad del asistente y regresiones de edición múltiple"
     d = { ...d, ...bulkClearSell(d, ["w-dev", "w-s2"]) };
     expect(d.devSell).toEqual(devSell);
     expect(d.sells?.["w-s2"]?.on).toBe(false);
+  });
+
+  it("regresión ronda 2 · borrador antiguo con ventas latentes (z fuera de plan/bundle): alta por lote, fila y allToSnipe las limpia sin tocar devSell ni ventas activas", () => {
+    const devSell = { on: true, by: "time" as const, ms: "10000", mcK: "50", pct: "50" };
+    const base: DraftBulkLike = {
+      launchMode: "pro",
+      amountMode: "fixed",
+      fixedAmount: "0,1",
+      rangeMin: "0,1",
+      rangeMax: "0,3",
+      devWalletId: "w-dev",
+      devBuy: "0,5",
+      bundle: ["w-b1"],
+      plan: ["w-s1"],
+      sells: {
+        "w-b1": { on: true, by: "time", ms: "12000", mcK: "50", pct: "80" },
+        "w-s1": { on: true, by: "time", ms: "15000", mcK: "50", pct: "90" },
+        // Borrador antiguo: z está fuera de plan y bundle pero conserva sells.z.on = true
+        z: { on: true, by: "time", ms: "20000", mcK: "50", pct: "100" },
+        z2: { on: true, by: "mc", ms: "20000", mcK: "60", pct: "75" },
+      },
+      devSell,
+    };
+
+    // 1) Alta por lote a snipe limpia sells.z.on y conserva sells de w-b1 (activa que cambia de bundle a snipe) y devSell
+    const rBulkSnipe = bulkAssignRole(base, ["w-dev", "w-b1", "z"], "snipe");
+    expect(rBulkSnipe.ok).toBe(true);
+    const d1 = { ...base, ...rBulkSnipe.patch };
+    expect(d1.plan).toEqual(["w-s1", "w-b1", "z"]);
+    expect(d1.sells?.z?.on).toBe(false);
+    expect(d1.sells?.["w-b1"]?.on).toBe(true);
+    expect(d1.devSell).toEqual(devSell);
+
+    // 2) Alta por lote a bundle limpia sells.z.on y conserva sells de w-s1 (snipe -> bundle)
+    const rBulkBundle = bulkAssignRole(base, ["w-s1", "z"], "bundle");
+    expect(rBulkBundle.ok).toBe(true);
+    const d2 = { ...base, ...rBulkBundle.patch };
+    expect(d2.bundle).toEqual(["w-b1", "w-s1", "z"]);
+    expect(d2.sells?.z?.on).toBe(false);
+    expect(d2.sells?.["w-s1"]?.on).toBe(true);
+    expect(d2.devSell).toEqual(devSell);
+
+    // 3) Flujo allToSnipe (todas las sin rol -> snipe): limpia z y z2 sin tocar activas ni devSell
+    const rAll = bulkAssignRole(base, ["z", "z2"], "snipe");
+    expect(rAll.ok).toBe(true);
+    const d3 = { ...base, ...rAll.patch };
+    expect(d3.sells?.z?.on).toBe(false);
+    expect(d3.sells?.z2?.on).toBe(false);
+    expect(d3.sells?.["w-b1"]?.on).toBe(true);
+    expect(d3.sells?.["w-s1"]?.on).toBe(true);
+    expect(d3.devSell).toEqual(devSell);
+
+    // 4) Alta por fila (assignWalletRole): z (none -> snipe / bundle) limpia sells.z.on; w-b1 (bundle -> snipe) la conserva
+    const dRowSnipe = { ...base, ...assignWalletRole(base, "z", "snipe") };
+    expect(dRowSnipe.plan).toContain("z");
+    expect(dRowSnipe.sells?.z?.on).toBe(false);
+    expect(dRowSnipe.devSell).toEqual(devSell);
+
+    const dRowSwap = { ...base, ...assignWalletRole(base, "w-b1", "snipe") };
+    expect(dRowSwap.sells?.["w-b1"]?.on).toBe(true);
+  });
+
+  it("regresión ronda 2 · cambiar dev desde el selector desactiva devSell anterior y evita que ventas de snipe reaparezcan al pasar por dev", () => {
+    const devSell = { on: true, by: "time" as const, ms: "10000", mcK: "50", pct: "50" };
+    let d: DraftBulkLike = {
+      launchMode: "pro",
+      amountMode: "fixed",
+      fixedAmount: "0,1",
+      rangeMin: "0,1",
+      rangeMax: "0,3",
+      devWalletId: "w-dev1",
+      devBuy: "0,5",
+      bundle: ["w-b1"],
+      plan: ["w-s1"],
+      sells: {
+        "w-b1": { on: true, by: "time", ms: "12000", mcK: "50", pct: "80" },
+        "w-s1": { on: true, by: "time", ms: "15000", mcK: "50", pct: "90" },
+      },
+      devSell,
+    };
+
+    // 1) Promover w-s1 a dev: la devSell activa de w-dev1 NO pasa a w-s1, y la venta de snipe de w-s1 se desactiva
+    d = { ...d, ...assignWalletRole(d, "w-s1", "dev") };
+    expect(d.devWalletId).toBe("w-s1");
+    expect(d.plan).not.toContain("w-s1");
+    expect(d.devSell?.on).toBe(false);
+    expect(d.sells?.["w-s1"]?.on).toBe(false);
+    // La venta explícita de w-b1 no se ve afectada
+    expect(d.sells?.["w-b1"]?.on).toBe(true);
+
+    // 2) Devolver w-s1 a snipe (dev -> snipe) NO revive su antigua venta de snipe
+    d = { ...d, ...assignWalletRole(d, "w-s1", "snipe") };
+    expect(d.devWalletId).toBe("");
+    expect(d.plan).toContain("w-s1");
+    expect(d.sells?.["w-s1"]?.on).toBe(false);
+
+    // 3) Si w-dev1 vuelve a ser dev con devSell activa y se quita (dev -> none), devSell se apaga y no pasa al elegir w-dev2
+    d = { ...d, devWalletId: "w-dev1", devSell };
+    d = { ...d, ...assignWalletRole(d, "w-dev1", "none") };
+    expect(d.devWalletId).toBe("");
+    expect(d.devSell?.on).toBe(false);
+    d = { ...d, ...assignWalletRole(d, "w-dev2", "dev") };
+    expect(d.devWalletId).toBe("w-dev2");
+    expect(d.devSell?.on).toBe(false);
   });
 });
 
