@@ -32,6 +32,7 @@ import {
 import {
   canShowAxisLabel,
   computeLiveRange,
+  formatLiveAxisValue,
   liveCandleColors,
   liveCandlePalette,
   liveChartOptions,
@@ -267,7 +268,7 @@ export function PriceChart({
               : clock(t, secRef.current < 60),
         },
         localization: {
-          priceFormatter: (p: number) => formatAxisValue(p, { metric: metricRef.current, usd: usdRef.current, span: spanRef.current }),
+          priceFormatter: (p: number) => formatLiveAxisValue(p, { metric: metricRef.current, usd: usdRef.current, span: spanRef.current }),
           locale: "es-ES",
           timeFormatter: (t: Time) => new Date(Number(t) * 1000).toLocaleDateString("es-ES") + " " + clock(t, true),
         },

@@ -1,5 +1,6 @@
 // Encuadre y espaciado específicos del gráfico EN VIVO (inspiración visual Axiom/GMGN).
 // Separado deliberadamente de `chart-math.ts` para dejar intacto el gráfico de simulación del plan.
+import { formatAxisValue } from "./chart-math";
 
 /** Espaciado por defecto entre centros de vela (px): ~6 px -> cuerpo de 4-5 px, hueco limpio y mecha centrada de 1 px. */
 export const LIVE_DEFAULT_BAR_SPACING = 6;
@@ -128,4 +129,18 @@ export function canShowAxisLabel(price: number, occupied: number[], span: number
   if (!Number.isFinite(price) || price <= 0) return false;
   const minGap = Math.max(span * minGapFrac, price * 0.012);
   return occupied.every((other) => Math.abs(price - other) >= minGap);
+}
+
+/**
+ * Formateador específico del eje Y del gráfico Live:
+ * nunca emite etiquetas negativas ni repetidas «$0» / «0 SOL» bajo cero en el margen del volumen,
+ * sin alterar `formatAxisValue` compartido con el gráfico de simulación.
+ */
+export function formatLiveAxisValue(
+  value: number,
+  opts: { metric: "mc" | "price"; usd: boolean; span?: number },
+): string {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (opts.span && opts.span > 0 && value < opts.span * 1e-5) return "";
+  return formatAxisValue(value, opts);
 }

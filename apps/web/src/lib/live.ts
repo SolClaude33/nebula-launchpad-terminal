@@ -97,7 +97,12 @@ export const useLive = create<LiveState>((set, get) => ({
       set((st) => {
         // Si dos sondeos se cruzan solo se acepta la respuesta del cursor vigente. Así no se duplica volumen.
         const trades = s.trades.length
-          ? [...st.trades, ...s.trades].sort((a, b) => a.ts - b.ts || a.slot - b.slot || a.seq - b.seq).slice(-MAX_TRADES)
+          ? (() => {
+              const bySeq = new Map<number, Trade>();
+              for (const t of st.trades) bySeq.set(t.seq, t);
+              for (const t of s.trades) bySeq.set(t.seq, t);
+              return [...bySeq.values()].sort((a, b) => a.ts - b.ts || a.slot - b.slot || a.seq - b.seq).slice(-MAX_TRADES);
+            })()
           : st.trades;
         const seconds = mergeSeconds(st.seconds, s.trades.map((t) => [t.ts, t.slot, t.seq, Number(t.mc), Number(t.lamports)]));
         const history = s.historyBefore ? { before: s.historyBefore, through: s.cursor } : st.history;

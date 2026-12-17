@@ -1,6 +1,6 @@
 // El índice se llena desde ambos extremos. El orden de llegada no determina el cierre de una vela.
 export type Point = [ts: number, slot: number, seq: number, mc: number, lamports: number];
-export type Second = { time: number; first: Point; last: Point; high: number; low: number; volume: number };
+export type Second = { time: number; first: Point; last: Point; high: number; low: number; volume: number; seqs?: Set<number> };
 export type Candle = { time: number; open: number; high: number; low: number; close: number; vol: number };
 
 export const LIVE_FRAMES = [
@@ -16,38 +16,73 @@ export type ChartMetric = "mc" | "price";
 
 const order = (a: Point, b: Point) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
-/** Conserva solo OHLC y volumen por segundo, con las dos referencias necesarias para unir páginas partidas. */
+function findSecond(arr: Second[], time: number): Second | undefined {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = arr[mid].time;
+    if (t === time) return arr[mid];
+    if (t < time) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return undefined;
+}
+
+/**
+ * Conserva OHLC y volumen por segundo, con deduplicación exacta por `seq` para que páginas
+ * solapadas, reintentos o trades tardíos nunca dupliquen volumen ni alteren OHLC.
+ */
 export function mergeSeconds(previous: Second[], points: Point[]) {
   if (!points.length) return previous;
-  const changes = new Map<number, Second>();
+  const touched = new Map<number, Second>();
+  let changed = false;
+
   for (const p of points) {
     const time = Math.floor(p[0] / 1000);
-    const old = changes.get(time);
-    if (!old) changes.set(time, { time, first: p, last: p, high: p[3], low: p[3], volume: p[4] });
-    else {
-      if (order(p, old.first) < 0) old.first = p;
-      if (order(p, old.last) > 0) old.last = p;
-      old.low = Math.min(old.low, p[3]);
-      old.high = Math.max(old.high, p[3]);
-      old.volume += p[4];
+    const seq = p[2];
+    let bar = touched.get(time);
+    if (!bar) {
+      const existing = findSecond(previous, time);
+      if (existing) {
+        const known = existing.seqs ?? new Set<number>([existing.first[2], existing.last[2]]);
+        if (known.has(seq)) continue;
+        bar = {
+          time,
+          first: existing.first,
+          last: existing.last,
+          high: existing.high,
+          low: existing.low,
+          volume: existing.volume,
+          seqs: new Set(known),
+        };
+        touched.set(time, bar);
+      } else {
+        bar = { time, first: p, last: p, high: p[3], low: p[3], volume: p[4], seqs: new Set([seq]) };
+        touched.set(time, bar);
+        changed = true;
+        continue;
+      }
     }
+    if (bar.seqs!.has(seq)) continue;
+    bar.seqs!.add(seq);
+    if (order(p, bar.first) < 0) bar.first = p;
+    if (order(p, bar.last) > 0) bar.last = p;
+    bar.low = Math.min(bar.low, p[3]);
+    bar.high = Math.max(bar.high, p[3]);
+    bar.volume += p[4];
+    changed = true;
   }
-  const incoming = [...changes.values()].sort((a, b) => a.time - b.time);
+
+  if (!changed) return previous;
+  const incoming = [...touched.values()].sort((a, b) => a.time - b.time);
   if (!previous.length || previous[previous.length - 1].time < incoming[0].time) return previous.concat(incoming);
   if (incoming[incoming.length - 1].time < previous[0].time) return incoming.concat(previous);
   const merged: Second[] = [];
   let i = 0;
   for (const bar of incoming) {
     while (i < previous.length && previous[i].time < bar.time) merged.push(previous[i++]);
-    const old = previous[i];
-    if (old?.time === bar.time) {
-      if (order(old.first, bar.first) < 0) bar.first = old.first;
-      if (order(old.last, bar.last) > 0) bar.last = old.last;
-      bar.high = Math.max(old.high, bar.high);
-      bar.low = Math.min(old.low, bar.low);
-      bar.volume += old.volume;
-      i++;
-    }
+    if (previous[i]?.time === bar.time) i++;
     merged.push(bar);
   }
   return merged.concat(previous.slice(i));

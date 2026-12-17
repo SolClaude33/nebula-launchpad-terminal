@@ -14,6 +14,7 @@ export {
   canShowAxisLabel,
   computeLiveRange,
   estimateLiveCandleBodyPx,
+  formatLiveAxisValue,
 } from "./live-chart-math";
 
 /**
