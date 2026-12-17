@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2, PauseCircle, Play, ServerCrash } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAppearance } from "@/lib/appearance";
 import { useSession } from "@/lib/session";
 import { useBalancesPolling } from "@/lib/chain";
 import type { SessionStatus } from "@nebula/shared";
@@ -18,12 +19,17 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const status = useSession((s) => s.status);
   const error = useSession((s) => s.error);
   const refresh = useSession((s) => s.refresh);
+  const loadAppearance = useAppearance((s) => s.load);
 
   useEffect(() => {
     refresh();
     const id = setInterval(refresh, 15_000);
     return () => clearInterval(id);
   }, [refresh]);
+
+  useEffect(() => {
+    loadAppearance(status?.user.id ?? null);
+  }, [status?.user.id, loadAppearance]);
 
   useEffect(() => {
     if (status?.user.mustChangePassword) router.replace(`/account/password?next=${encodeURIComponent(pathname + window.location.search)}`);

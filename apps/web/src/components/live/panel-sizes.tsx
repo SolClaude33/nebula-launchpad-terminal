@@ -10,22 +10,30 @@ const MIN = { feed: 228, side: 260 };
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
 // Cada tirador mueve su propia columna. Se reservan 8 px para cada tirador y espacio para el gráfico.
-export function usePanelSizes() {
+export function usePanelSizes(hasFeedEnabled = false) {
   const uid = useSession((s) => s.status?.user.id);
   const key = userKey(uid, "live.widths.v1");
   const [el, container] = useState<HTMLDivElement | null>(null);
-  const [box, setBox] = useState({ width: 0, side: 320, feed: 300, hasFeed: false });
+  const [box, setBox] = useState({ width: 0, side: 320, feed: 300, wideEnough: false });
   const [prefs, setPrefs] = useState<Widths>({});
   useEffect(() => {
     if (!el) return;
     const measure = () => {
       const style = getComputedStyle(el);
-      setBox({ width: el.clientWidth, side: parseInt(style.getPropertyValue("--side")), feed: parseInt(style.getPropertyValue("--feed")), hasFeed: matchMedia("(min-width: 75rem)").matches });
+      setBox({
+        width: el.clientWidth,
+        side: parseInt(style.getPropertyValue("--side")),
+        feed: parseInt(style.getPropertyValue("--feed")),
+        wideEnough: matchMedia("(min-width: 75rem)").matches,
+      });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     window.addEventListener("resize", measure);
-    return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [el]);
   useEffect(() => {
     const next: Widths = {};
@@ -37,9 +45,10 @@ export function usePanelSizes() {
     setPrefs(next);
   }, [key]);
 
-  const available = box.width - 328 - (box.hasFeed ? 16 : 8);
-  const side = clamp(prefs.side ?? box.side, MIN.side, available - (box.hasFeed ? MIN.feed : 0));
-  const feed = box.hasFeed ? clamp(prefs.feed ?? box.feed, MIN.feed, available - side) : 0;
+  const hasFeed = hasFeedEnabled && box.wideEnough;
+  const available = box.width - 328 - (hasFeed ? 16 : 8);
+  const side = clamp(prefs.side ?? box.side, MIN.side, Math.max(MIN.side, available - (hasFeed ? MIN.feed : 0)));
+  const feed = hasFeed ? clamp(prefs.feed ?? box.feed, MIN.feed, Math.max(MIN.feed, available - side)) : 0;
   const widths = { side, feed };
   const save = (next: Widths) => {
     setPrefs(next);
@@ -54,9 +63,16 @@ export function usePanelSizes() {
     const change = (v: number) => ({ ...prefs, [panel]: clamp(Math.round(v), min, max) });
     const reset = () => save({ ...prefs, [panel]: undefined });
     return (
-      <div role="separator" aria-label={panel === "side" ? "Redimensionar panel de operación" : "Redimensionar gráfico y trades"}
-        aria-orientation="vertical" aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} aria-valuetext={width + " píxeles"}
-        tabIndex={0} title="Arrastra o usa las flechas. Doble clic para restablecer."
+      <div
+        role="separator"
+        aria-label={panel === "side" ? "Redimensionar panel de operación" : "Redimensionar gráfico y trades"}
+        aria-orientation="vertical"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={width}
+        aria-valuetext={width + " píxeles"}
+        tabIndex={0}
+        title="Arrastra o usa las flechas. Doble clic para restablecer."
         className={`group w-2 shrink-0 cursor-col-resize touch-none items-center justify-center ${panel === "feed" ? "hidden min-[75rem]:flex" : "flex"}`}
         onDoubleClick={reset}
         onKeyDown={(e) => {
@@ -84,10 +100,11 @@ export function usePanelSizes() {
           };
           target.addEventListener("pointermove", move);
           target.addEventListener("lostpointercapture", end);
-        }}>
+        }}
+      >
         <span className="h-10 w-[3px] rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
       </div>
     );
   };
-  return { container, separator, side: box.width ? side : undefined, feed: box.width && box.hasFeed ? feed : undefined };
+  return { container, separator, side: box.width ? side : undefined, feed: box.width && hasFeed ? feed : undefined };
 }

@@ -62,12 +62,28 @@ export const BUNDLE_WAIT_MS = 100_000;
 /** Primer reenvío de una tx suelta, antes del ciclo normal: si el primer envío se perdió, no espera 2 s. */
 export const EARLY_REBROADCAST_MS = 600;
 
+export function extractProgramCode(text: string): number | undefined {
+  if (/0x1772|"Custom":6002\b|\b6002\b|TooMuchSolRequired/i.test(text)) return 6002;
+  if (/0x1773|"Custom":6003\b|\b6003\b|TooLittleSolReceived/i.test(text)) return 6003;
+  const dec = /"Custom":(\d+)\b/.exec(text);
+  if (dec) return Number(dec[1]);
+  const hex = /custom program error:\s*0x([0-9a-f]+)/i.exec(text);
+  if (hex) return parseInt(hex[1], 16);
+  return undefined;
+}
+
 export function classify(logs: string[] | null | undefined, err: unknown): { code: SendErrorCode; message: string } {
   // Un Error de JS se serializa como «{}»: su nombre y su mensaje se añaden aparte (p. ej. «block height exceeded»)
   const errText = err instanceof Error ? `${err.name}: ${err.message}` : "";
   const text = `${JSON.stringify(err ?? "")} ${errText} ${(logs ?? []).join("\n")}`;
   // 6002/6003 = 0x1772/0x1773: así llega el error de una tx que falló YA en la cadena (sin logs, solo el código)
-  if (/0x1772|0x1773|"Custom":600[23]\b|TooMuchSolRequired|TooLittleSolReceived|slippage/i.test(text)) return { code: "SLIPPAGE", message: "Slippage excedido: el precio se movió más que la tolerancia configurada." };
+  if (/0x1772|"Custom":6002\b|TooMuchSolRequired/i.test(text)) {
+    return { code: "SLIPPAGE", message: "Slippage excedido (6002 · TooMuchSolRequired): la compra exigió más SOL que el máximo configurado." };
+  }
+  if (/0x1773|"Custom":6003\b|TooLittleSolReceived/i.test(text)) {
+    return { code: "SLIPPAGE", message: "Slippage excedido (6003 · TooLittleSolReceived): la venta devolvió menos SOL que el mínimo configurado." };
+  }
+  if (/slippage/i.test(text)) return { code: "SLIPPAGE", message: "Slippage excedido: el precio se movió más que la tolerancia configurada." };
   if (/0x1775|BondingCurveComplete/i.test(text)) return { code: "CURVE_COMPLETE", message: "La curva está completa; el token se opera en PumpSwap." };
   if (/InsufficientFundsForRent|insufficient funds for rent/i.test(text)) return { code: "RENT", message: "Una cuenta quedaría por debajo del mínimo exento de rent (≈ 0,00089 SOL)." };
   if (/insufficient lamports|insufficient funds|no record of a prior credit|"Custom":1\b/i.test(text)) return { code: "INSUFFICIENT_FUNDS", message: "Saldo insuficiente para el monto, las fees o el rent." };

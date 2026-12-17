@@ -3,6 +3,17 @@ export type Point = [ts: number, slot: number, seq: number, mc: number, lamports
 export type Second = { time: number; first: Point; last: Point; high: number; low: number; volume: number };
 export type Candle = { time: number; open: number; high: number; low: number; close: number; vol: number };
 
+export const LIVE_FRAMES = [
+  { id: "Todo", sec: 0 },
+  { id: "1s", sec: 1 },
+  { id: "5s", sec: 5 },
+  { id: "15s", sec: 15 },
+  { id: "1m", sec: 60 },
+  { id: "5m", sec: 300 },
+] as const;
+export type LiveFrameId = (typeof LIVE_FRAMES)[number]["id"];
+export type ChartMetric = "mc" | "price";
+
 const order = (a: Point, b: Point) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 /** Conserva solo OHLC y volumen por segundo, con las dos referencias necesarias para unir páginas partidas. */
@@ -59,4 +70,29 @@ export function candlesOf(seconds: Second[], sec: number, toValue: (mc: number) 
     }
   }
   return out;
+}
+
+/** Convierte un market cap en lamports a la métrica y moneda elegidas (MCap o Precio por token, USD o SOL). */
+export function mcToValue(mcLamports: number, opts: { metric: ChartMetric; solUsd: number | null; supplyTokens: number }): number {
+  const solMc = mcLamports / 1e9;
+  const base = opts.metric === "price" && opts.supplyTokens > 0 ? solMc / opts.supplyTokens : solMc;
+  return opts.solUsd ? base * opts.solUsd : base;
+}
+
+/**
+ * Marco temporal por defecto según la preferencia de Apariencia y la edad del token (referencia 3d02344):
+ * - En automático: 1 s en lanzamientos nuevos (< 20 min) y 15 s en tokens anteriores.
+ * - Si el usuario fijó un marco concreto en Apariencia, se respeta.
+ */
+export function defaultLiveFrame(opts: {
+  pref: "auto" | LiveFrameId;
+  createdAt: number | null;
+  firstSecond: number | null;
+  nowMs?: number;
+}): LiveFrameId {
+  if (opts.pref !== "auto") return opts.pref;
+  const now = opts.nowMs ?? Date.now();
+  const originMs = opts.createdAt ?? (opts.firstSecond !== null ? opts.firstSecond * 1000 : null);
+  if (originMs !== null && now - originMs < 20 * 60_000) return "1s";
+  return "15s";
 }

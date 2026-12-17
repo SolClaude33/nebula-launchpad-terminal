@@ -77,7 +77,7 @@ export function TradeTicket() {
       {buy ? (
         <>
           <label className="mt-4 mb-1.5 flex justify-between text-[12px] text-muted" htmlFor="ticket-amount">
-            SOL por wallet <span className="num text-faint">máx. {max === null ? "—" : fmtSol(lamToSol(max), 4)}</span>
+            SOL por wallet <span className="num text-faint">máx. {max === null ? "N/D" : fmtSol(lamToSol(max), 4)}</span>
           </label>
           <div className="relative">
             <input id="ticket-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!amountError} aria-describedby="ticket-amount-err" className="field num h-10 pr-14 text-[15px]" />
@@ -137,16 +137,16 @@ export function TradeTicket() {
 
       <div className="mt-4 rounded-[var(--radius-sm)] border border-line bg-surface-2/40 p-3 text-[12px]" aria-busy={!quote && !quoteError}>
       <dl className="space-y-1.5">
-        <Row label={buy ? `Compras (${okCount} × ${fmtSol(lamToSol(lamports), 3)})` : `Recibes aprox. (${okCount} wallets)`} value={c ? fmtSol(lamToSol(c.volume), 4) : "—"} strong />
+        <Row label={buy ? `Compras (${okCount} × ${fmtSol(lamToSol(lamports), 3)})` : `Recibes aprox. (${okCount} wallets)`} value={c ? fmtSol(lamToSol(c.volume), 4) : "N/D"} strong />
         {quote && okCount > 0 && <Row label={buy ? "Máximo de compra sin gastos" : "Mínimo de venta sin gastos"} value={fmtSol(lamToSol(quote.items.reduce((sum, i) => i.ok ? sum + BigInt(i.limit) : sum, 0n)), 6)} />}
-        <Row label="Fee de red" value={c ? fmtSol(lamToSol(c.network), 6) : "—"} />
-        <Row label="Priority fee" value={c ? fmtSol(lamToSol(c.priority), 5) : "—"} />
+        <Row label="Fee de red" value={c ? fmtSol(lamToSol(c.network), 6) : "N/D"} />
+        <Row label="Priority fee" value={c ? fmtSol(lamToSol(c.priority), 5) : "N/D"} />
         {c && BigInt(c.jito) > 0n && <Row label="Propina Jito" value={fmtSol(lamToSol(c.jito), 6)} hint="Una por transacción, dentro de la misma tx (si falla, no se paga). Sale también por el Block Engine de Jito. Se configura en Ajustes." />}
         {c && BigInt(c.rent) > 0n && <Row label="Rent de cuentas nuevas" value={fmtSol(lamToSol(c.rent), 5)} hint="Cuenta de token y cuentas del programa que crea la primera compra. La de token se recupera al cerrarla vacía." />}
-        <Row label={`Fee del pad${quote ? ` (${(quote.padFeeBps / 100).toLocaleString("es-ES")} %)` : ""}`} value={c ? fmtSol(lamToSol(c.padFee), 5) : "—"} hint="La informa el adaptador con las fees reales del programa; ya va incluida en el precio." />
+        <Row label={`Fee del pad${quote ? ` (${(quote.padFeeBps / 100).toLocaleString("es-ES")} %)` : ""}`} value={c ? fmtSol(lamToSol(c.padFee), 5) : "N/D"} hint="La informa el adaptador con las fees reales del programa; ya va incluida en el precio." />
       </dl>
       <dl className="mt-2.5 border-t border-line pt-2.5">
-        <Row label={buy ? "Total estimado" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "—"} strong />
+        <Row label={buy ? "Total estimado" : "Coste de la operación"} value={c ? fmtSol(lamToSol(c.total), 4) : "N/D"} strong />
       </dl>
         {skipped.length > 0 && <p className="pt-1 text-[11.5px] text-warn">{skipped.length === 1 ? `${skipped[0].label} se omitirá: ${skipped[0].reason}` : `${skipped.length} wallets se omitirán (saldo o tokens insuficientes).`}</p>}
         {quoteError && <p className="pt-1 text-[11.5px] text-sell">{quoteError}</p>}

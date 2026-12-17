@@ -12,8 +12,10 @@ import { addPaused, assertUnambiguousPauses } from "./tasks";
 import type { Vault } from "./signer";
 import { VaultError } from "./signer";
 import type { ChainManager } from "./chain-manager";
+import type { PreparedTx } from "./chain/types";
 import type { Live } from "./live";
 import { txFee } from "./chain/fees";
+import { extractProgramCode } from "./chain/sender";
 import { claimId } from "./client-ids";
 import { assertActive, generation } from "./active";
 
@@ -55,9 +57,33 @@ export type InternalOrder = Omit<OrderInput, "source"> & { source: "ticket" | "i
 
 type ItemStatus = "PENDING" | "OK" | "FAILED" | "SKIPPED";
 type W = { id: string; label: string; address: string };
+export type ItemDiagnostic = {
+  code?: string;
+  programCode?: number;
+  amountIn?: string;
+  expectedOut?: string;
+  limit?: string;
+  slippagePct: number;
+  venue?: string;
+  marketCapLamports?: string;
+  quotedAt?: number;
+};
+
+const MAX_DIAGNOSTICS = 400;
 
 export class Trading {
   private running = new Set<string>();
+  /** Contexto documentado al construir/enviar cada wallet (en memoria, sin cambiar migraciones SQLite). */
+  private diagnostics = new Map<string, ItemDiagnostic>();
+
+  private setDiagnostic(orderId: string, ord: number, diag: ItemDiagnostic) {
+    const k = `${orderId}:${ord}`;
+    this.diagnostics.set(k, diag);
+    if (this.diagnostics.size > MAX_DIAGNOSTICS) {
+      const oldest = this.diagnostics.keys().next().value;
+      if (oldest) this.diagnostics.delete(oldest);
+    }
+  }
 
   constructor(
     private db: () => DB,
@@ -186,7 +212,8 @@ export class Trading {
       .prepare("SELECT i.ord, i.wallet_id AS walletId, w.label, w.address, i.status, i.amount, i.result, i.signature, i.reason, MAX(i.attempts - 1, 0) AS retries FROM trade_order_item i LEFT JOIN wallet w ON w.id = i.wallet_id AND w.user_id = ? WHERE i.order_id = ? ORDER BY i.ord")
       .all(o.user_id, id) as { ord: number; walletId: string; label: string; address: string; status: ItemStatus; amount: string | null; result: string | null; signature: string | null; reason: string | null; retries: number }[];
     const cfg = JSON.parse(o.config) as InternalOrder;
-    return { id: o.id, mint: o.mint, side: o.side, status: o.status, mode: cfg.mode, source: cfg.source, slippagePct: cfg.slippagePct, lamportsEach: cfg.lamportsEach ?? null, pct: cfg.pct ?? null, tokensEach: cfg.tokensEach ?? null, taskId: cfg.taskId ?? null, items, createdAt: o.created_at, updatedAt: o.updated_at };
+    const enriched = items.map((it) => ({ ...it, diagnostic: this.diagnostics.get(`${id}:${it.ord}`) ?? null }));
+    return { id: o.id, mint: o.mint, side: o.side, status: o.status, mode: cfg.mode, source: cfg.source, slippagePct: cfg.slippagePct, lamportsEach: cfg.lamportsEach ?? null, pct: cfg.pct ?? null, tokensEach: cfg.tokensEach ?? null, taskId: cfg.taskId ?? null, items: enriched, createdAt: o.created_at, updatedAt: o.updated_at };
   }
 
   /** Crea y lanza la orden. Repetir con el mismo id devuelve la misma orden (doble clic). */
@@ -346,17 +373,35 @@ export class Trading {
         }
       }
       const build = () => (cfg.side === "buy" ? chain.adapter.buildBuyTx({ mint, user: w.address, lamports: amount, slippagePct: cfg.slippagePct }) : chain.adapter.buildSellTx({ mint, user: w.address, tokens: amount, slippagePct: cfg.slippagePct }));
-      let tx;
+      let tx: PreparedTx;
       try {
         tx = await build();
       } catch (e) {
-        if ((e as { code?: string }).code === "MIGRATING") return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
+        if ((e as { code?: string }).code === "MIGRATING") {
+          this.setDiagnostic(id, it.ord, { code: "MIGRATING", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
+          return void upd.run("FAILED", null, null, null, (e as Error).message, id, it.ord), null;
+        }
         throw e;
       }
+      const quoteSnapshot = (): Omit<ItemDiagnostic, "code" | "programCode"> =>
+        tx.quote
+          ? {
+              amountIn: tx.quote.amountIn.toString(),
+              expectedOut: tx.quote.amountOut.toString(),
+              limit: tx.quote.limit.toString(),
+              slippagePct: tx.quote.slippagePct,
+              venue: tx.quote.venue,
+              marketCapLamports: tx.quote.marketCapLamports.toString(),
+              quotedAt: Date.now(),
+            }
+          : { amountIn: amount.toString(), slippagePct: cfg.slippagePct };
       let res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
       // Reparto de comisiones: al fijarlo, el creador de la curva pasa a ser su configuración y una orden armada justo
       // antes falla en la simulación (creator_vault, 2006 ConstraintSeeds; no sale nada). Se rehace una vez.
-      if (res.status === "failed" && res.code === "SIMULATION_FAILED" && /creator_vault/.test(res.message) && /ConstraintSeeds|2006/.test(res.message)) res = await chain.sender.send(await build(), { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
+      if (res.status === "failed" && res.code === "SIMULATION_FAILED" && /creator_vault/.test(res.message) && /ConstraintSeeds|2006/.test(res.message)) {
+        tx = await build();
+        res = await chain.sender.send(tx, { idempotencyKey: key, owner, gen: this.gens.get(id) ?? -1 });
+      }
       if (res.status === "confirmed") {
         // Resultado real leído de la cadena: tokens recibidos (compra) o SOL neto recibido (venta)
         const [sol2, tok2] = await Promise.all([chain.reader.balances([w.address]), chain.reader.tokenBalance(mint, w.address)]);
@@ -366,10 +411,13 @@ export class Trading {
         return null;
       }
       if (res.status === "pending") {
+        this.setDiagnostic(id, it.ord, { ...quoteSnapshot(), code: "PENDING" });
         upd.run("PENDING", null, null, res.signature ?? null, res.message, id, it.ord);
         return res.message;
       }
       if (res.status === "failed") {
+        const programCode = extractProgramCode(res.message);
+        this.setDiagnostic(id, it.ord, { ...quoteSnapshot(), code: res.code, ...(programCode ? { programCode } : {}) });
         if (res.code === "UNKNOWN") return res.message;
         upd.run("FAILED", null, null, res.signature ?? null, res.message, id, it.ord);
       }

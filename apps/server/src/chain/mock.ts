@@ -173,7 +173,7 @@ export class MockLedger {
       if (this.curves.has(o.mint)) return fail("SIMULATION_FAILED", "El mint ya existe");
       const curve: Curve = { vSol: INIT.vSol, vTok: INIT.vTok, realSol: 0n, realTok: INIT.realTok, complete: false, creator: o.creator, creatorVault: 0n, name: o.name, symbol: o.symbol, mayhem: o.mayhem };
       const cost = o.devBuy > 0n ? MockLedger.costFor(curve, o.tokens) : 0n;
-      if (cost > o.maxSol) return fail("SLIPPAGE", "slippage: Too much SOL required to buy the given amount of tokens.");
+      if (cost > o.maxSol) return fail("SLIPPAGE", "Slippage excedido (6002 · TooMuchSolRequired): la compra exigió más SOL que el máximo configurado.");
       const need = cost + MINT_RENT + MOCK_ATA_RENT + TX_FEE;
       if (this.balance(o.creator) < need) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para crear el token");
       this.curves.set(o.mint, curve);
@@ -278,7 +278,7 @@ export class MockLedger {
     const venue = pool ? { vSol: pool.quote, vTok: pool.base } : c;
     if (o.op === "buy") {
       const cost = MockLedger.costFor(venue, o.tokens);
-      if (cost > o.maxSol) return fail("SLIPPAGE", "slippage: Too much SOL required to buy the given amount of tokens.");
+      if (cost > o.maxSol) return fail("SLIPPAGE", "Slippage excedido (6002 · TooMuchSolRequired): la compra exigió más SOL que el máximo configurado.");
       const rent = this.tokenOf(o.mint, o.user) === 0n ? MOCK_ATA_RENT : 0n;
       if (this.balance(o.user) < cost + rent + TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente: monto + fees + rent");
       if (pool) {
@@ -296,7 +296,7 @@ export class MockLedger {
     // sell
     if (this.tokenOf(o.mint, o.user) < o.tokens) return fail("SIMULATION_FAILED", "No hay tokens suficientes para vender");
     const out = MockLedger.sellOut(venue, o.tokens);
-    if (out < o.minSol) return fail("SLIPPAGE", "slippage: Too little SOL received to sell the given amount of tokens.");
+    if (out < o.minSol) return fail("SLIPPAGE", "Slippage excedido (6003 · TooLittleSolReceived): la venta devolvió menos SOL que el mínimo configurado.");
     if (this.balance(o.user) < TX_FEE) return fail("INSUFFICIENT_FUNDS", "Saldo insuficiente para la fee de red");
     const gross = out + bpsOf(out, FEE_BPS);
     if (pool) {

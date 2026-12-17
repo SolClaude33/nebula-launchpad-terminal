@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { ArrowLeft, Loader2, Orbit, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Loader2, Minimize2, Orbit, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAppearance, type LiveLayout } from "@/lib/appearance";
 import { useChain } from "@/lib/chain";
 import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
+import { userKey } from "@/lib/local-prefs";
+import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import { useAmbient, useTokenTint } from "@/lib/token-image";
 import { usePanelSizes } from "@/components/live/panel-sizes";
@@ -16,6 +19,7 @@ import { QuickPanel } from "@/components/live/quick-panel";
 import { TradeFeed } from "@/components/live/trade-feed";
 import { ActivityTabs } from "@/components/live/activity-tabs";
 import { TradeTicket } from "@/components/live/trade-ticket";
+import { TradeErrorPanel } from "@/components/live/trade-error-panel";
 import { PositionCard } from "@/components/live/position-card";
 import { InstantTrade } from "@/components/live/instant-trade";
 import { LaunchPending, LaunchStrip, useLaunchWatch } from "@/components/live/launch-strip";
@@ -27,27 +31,23 @@ const PriceChart = dynamic(() => import("@/components/live/price-chart").then((m
   loading: () => <div className="skeleton m-3 h-[calc(100%-1.5rem)]" />,
 });
 
-// v2: el reparto guardado con la versión anterior (gráfico más bajo) no se hereda
-const SPLIT_KEY = "nebula.live.split.v2";
-const SIDE_KEY = "nebula.live.side";
 type Side = "quick" | "ticket";
+
+const LAYOUTS: [LiveLayout, string][] = [
+  ["classic", "Clásica"],
+  ["pro", "Pro"],
+  ["focus", "Focus"],
+];
 
 export function Workspace() {
   const { address } = useParams<{ address: string }>();
-  // Lanzamiento recién aprobado desde el asistente (?launch=<id>): solo se muestra, nunca se ejecuta desde aquí
   const launchParam = useSearchParams().get("launch");
-  // Sin ?launch (p. ej. al volver al token más tarde): si el mint es de un lanzamiento propio se sigue su estado,
-  // para que unas ventas programadas pendientes estén siempre a la vista y se puedan cancelar.
   const ownLaunchId = useLive((s) => (s.mint === address ? (s.token?.launchId ?? null) : null));
   const launchId = launchParam ?? ownLaunchId;
   const { view: launchView, refresh: refreshLaunch } = useLaunchWatch(launchId);
   const launchHere = !!launchParam && (!launchView || launchView.mint === address);
-  // La ficha del clic en «Lanzar» (el asistente abre este Live sin esperar al servidor): mientras se comprueba, o si la
-  // comprobación encontró algo, la pantalla la pinta ella; la vista del servidor puede ser aún la de un intento anterior
   const pending = useLaunchRun((s) => (s.pending && s.pending.id === launchParam && s.pending.mint === address ? s.pending : null));
   const unsent = !!pending && pending.phase !== "sent";
-  // Mientras la creación no esté confirmada el mint no existe: sondear el Live solo daría 404 cada segundo
-  // (solo con la vista ya cargada o la ficha del clic: si /launches/<id> no responde, el Live carga como siempre)
   const awaitingCreate = launchHere && (unsent || (!!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status)));
   useLiveFeed(address, !awaitingCreate, launchHere);
   useDefaultPicks(address);
@@ -55,27 +55,72 @@ export function Workspace() {
   const error = useLive((s) => s.error);
   const venue = useLive((s) => s.info?.venue);
   const [launchClosed, setLaunchClosed] = useState(false);
-  const { container, separator, side: sideWidth, feed: feedWidth } = usePanelSizes();
+
+  const uid = useSession((s) => s.status?.user.id);
+  const splitKey = userKey(uid, "live.split.v3");
+  const sideKey = userKey(uid, "live.side.v2");
+
+  const layout = useAppearance((a) => a.prefs.liveLayout);
+  const updateAppearance = useAppearance((a) => a.update);
+  const prevLayout = useRef<"classic" | "pro">("classic");
+
+  const setLayout = useCallback(
+    (next: LiveLayout) => {
+      if (next !== "focus") prevLayout.current = next;
+      else if (layout !== "focus") prevLayout.current = layout;
+      updateAppearance({ liveLayout: next });
+    },
+    [layout, updateAppearance],
+  );
+
+  const exitFocus = useCallback(() => {
+    updateAppearance({ liveLayout: prevLayout.current });
+  }, [updateAppearance]);
+
+  const toggleMaximize = useCallback(() => {
+    if (layout === "focus") exitFocus();
+    else setLayout("focus");
+  }, [layout, exitFocus, setLayout]);
+
+  // Escape sale de Focus y restaura la distribución anterior (si no hay diálogo modal abierto)
+  useEffect(() => {
+    if (layout !== "focus") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector("[role=dialog]")) return;
+      e.preventDefault();
+      exitFocus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [layout, exitFocus]);
+
+  const isPro = layout === "pro";
+  const isFocus = layout === "focus";
+
+  const { container, separator, side: sideWidth, feed: feedWidth } = usePanelSizes(isPro);
   const [split, setSplit] = useState(0.62);
   const [side, setSideState] = useState<Side>("quick");
   const [showInstant, setShowInstant] = useState(true);
   const col = useRef<HTMLDivElement>(null);
-  // la luz ambiental de la app toma el color de la foto del token mientras su Live está abierto
   const tint = useTokenTint(address);
   useAmbient(ready ? tint : null);
 
   useEffect(() => {
+    if (!splitKey || !sideKey) return;
     try {
-      const v = Number(localStorage.getItem(SPLIT_KEY));
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local leída tras montar para no romper la hidratación
+      const v = Number(localStorage.getItem(splitKey));
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia aislada por cuenta leída tras montar
       if (v > 0.25 && v < 0.8) setSplit(v);
-      if (localStorage.getItem(SIDE_KEY) === "ticket") setSideState("ticket");
+      else setSplit(0.62);
+      setSideState(localStorage.getItem(sideKey) === "ticket" ? "ticket" : "quick");
     } catch {}
-  }, []);
+  }, [splitKey, sideKey]);
+
   const setSide = (v: Side) => {
     setSideState(v);
+    if (!sideKey) return;
     try {
-      localStorage.setItem(SIDE_KEY, v);
+      localStorage.setItem(sideKey, v);
     } catch {}
   };
 
@@ -93,9 +138,11 @@ export function Workspace() {
     const up = () => {
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
-      try {
-        localStorage.setItem(SPLIT_KEY, String(last));
-      } catch {}
+      if (splitKey) {
+        try {
+          localStorage.setItem(splitKey, String(last));
+        } catch {}
+      }
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
@@ -106,23 +153,42 @@ export function Workspace() {
       e.preventDefault();
       setSplit((s) => {
         const v = Math.max(0.3, Math.min(0.75, s + (e.key === "ArrowUp" ? -0.03 : 0.03)));
-        try {
-          localStorage.setItem(SPLIT_KEY, String(v));
-        } catch {}
+        if (splitKey) {
+          try {
+            localStorage.setItem(splitKey, String(v));
+          } catch {}
+        }
         return v;
       });
     }
   };
 
-  // El token aún no existe (se está creando): «Creando $SYM…» en lugar del error
   if (!ready && launchHere && (!error || error.status === 404)) return <LaunchPending view={launchView} refresh={refreshLaunch} pending={pending} id={launchParam} />;
   if (!ready && error) return <WorkspaceError status={error.status} message={error.message} />;
   if (!ready) return <WorkspaceSkeleton />;
 
+  const layoutSlot = (
+    <div className="flex items-center gap-1">
+      {isFocus && (
+        <button type="button" onClick={exitFocus} className="btn h-6 bg-[var(--primary)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110">
+          <Minimize2 className="size-3" aria-hidden /> Salir de Focus (Esc)
+        </button>
+      )}
+      <div role="radiogroup" aria-label="Distribución del Live" className="seg h-6 shrink-0">
+        {LAYOUTS.map(([id, label]) => (
+          <button key={id} type="button" role="radio" aria-checked={layout === id} onClick={() => setLayout(id)} className="h-5 px-2 text-[11px] font-medium">
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <div className="app-fill relative flex min-h-[480px] flex-col gap-2 overflow-hidden p-2">
-      {/* Arriba, a todo el ancho: avisos y la barra del token (market cap, precio, supply, ATH, Top 10, holders…) */}
-      {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />}
+      {launchView && launchView.mint === address && (launchHere ? !launchClosed : sellsLive(launchView)) && (
+        <LaunchStrip view={launchView} refresh={refreshLaunch} onClose={() => setLaunchClosed(true)} />
+      )}
       {venue === "migrating" && <MigratingNotice mint={address} />}
       {error && (
         <p role="status" className="flex shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-warn/25 bg-[var(--warn-soft)] px-3 py-1.5 text-[12px] text-warn">
@@ -131,63 +197,94 @@ export function Workspace() {
       )}
       <TokenBar mint={address} />
 
-      <div ref={container} className="flex min-h-0 flex-1 [--side:300px] [--feed:300px] xl:[--side:320px] min-[94rem]:[--side:360px] min-[94rem]:[--feed:340px] min-[112rem]:[--side:400px] min-[112rem]:[--feed:380px]">
-        {/* Izquierda: el gráfico con la lista de trades al lado y, debajo, «Mis wallets» · Holders · Todos los trades */}
-        <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0" style={{ height: `${split * 100}%` }}>
-            <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
-              <PriceChart sells={launchView && launchView.mint === address ? launchView.sells : undefined} />
+      {isFocus ? (
+        <section aria-label="Gráfico" className="isle isle-lit min-h-0 flex-1">
+          <PriceChart
+            sells={launchView && launchView.mint === address ? launchView.sells : undefined}
+            maximized
+            onToggleMaximize={toggleMaximize}
+            layoutSlot={layoutSlot}
+          />
+        </section>
+      ) : (
+        <div
+          ref={container}
+          className="flex min-h-0 flex-1 [--side:300px] [--feed:300px] xl:[--side:320px] min-[94rem]:[--side:360px] min-[94rem]:[--feed:340px] min-[112rem]:[--side:400px] min-[112rem]:[--feed:380px]"
+        >
+          {/* Izquierda: gráfico (grande en Clásica; con feed lateral en Pro) + pestañas inferiores */}
+          <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0" style={{ height: `${split * 100}%` }}>
+              <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
+                <PriceChart
+                  sells={launchView && launchView.mint === address ? launchView.sells : undefined}
+                  maximized={false}
+                  onToggleMaximize={toggleMaximize}
+                  layoutSlot={layoutSlot}
+                />
+              </section>
+              {isPro && (
+                <>
+                  {separator("feed")}
+                  <div style={{ width: feedWidth }} className="isle @container hidden min-h-0 w-[var(--feed)] shrink-0 flex-col min-[75rem]:flex">
+                    <TradeFeed />
+                  </div>
+                </>
+              )}
+            </div>
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Redimensionar gráfico y actividad"
+              aria-valuenow={Math.round(split * 100)}
+              aria-valuemin={30}
+              aria-valuemax={75}
+              tabIndex={0}
+              onPointerDown={startResize}
+              onKeyDown={onSplitKey}
+              className="group flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center"
+            >
+              <span className="h-[3px] w-10 rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
+            </div>
+            <section aria-label="Actividad" className="isle min-h-0 flex-1">
+              <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
             </section>
-            {/* la lista de trades junto al gráfico desde 1200 px; por debajo queda la pestaña «Todos los trades» */}
-            {separator("feed")}
-            <div style={{ width: feedWidth }} className="isle @container hidden min-h-0 w-[var(--feed)] shrink-0 flex-col min-[75rem]:flex">
-              <TradeFeed />
+          </div>
+
+          {separator("side")}
+          {/* Derecha: operar (rápido o ticket) y tu posición en el token */}
+          <aside aria-label="Operar" style={{ width: sideWidth }} className="isle @container flex min-w-0 w-[var(--side)] shrink-0 flex-col">
+            <div className="shrink-0 border-b border-line px-2.5 py-2">
+              <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
+                {(
+                  [
+                    ["quick", "Rápido"],
+                    ["ticket", "Ticket"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    role="tab"
+                    id={`side-tab-${id}`}
+                    aria-selected={side === id}
+                    aria-controls="side-panel"
+                    onClick={() => setSide(id)}
+                    className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Redimensionar gráfico y actividad"
-            aria-valuenow={Math.round(split * 100)}
-            aria-valuemin={30}
-            aria-valuemax={75}
-            tabIndex={0}
-            onPointerDown={startResize}
-            onKeyDown={onSplitKey}
-            className="group flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center"
-          >
-            <span className="h-[3px] w-10 rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
-          </div>
-          <section aria-label="Actividad" className="isle min-h-0 flex-1">
-            <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
-          </section>
+            <div role="tabpanel" id="side-panel" aria-labelledby={`side-tab-${side}`} className="scroll-thin relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+              {side === "quick" ? <QuickPanel /> : <TradeTicket />}
+              <TradeErrorPanel onOpenTicket={() => setSide("ticket")} />
+              <PositionCard />
+            </div>
+          </aside>
         </div>
+      )}
 
-        {separator("side")}
-        {/* Derecha: operar (rápido o ticket) y tu posición en el token */}
-        <aside aria-label="Operar" style={{ width: sideWidth }} className="isle @container flex min-w-0 w-[var(--side)] shrink-0 flex-col">
-          <div className="shrink-0 border-b border-line px-2.5 py-2">
-            <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
-              {(
-                [
-                  ["quick", "Rápido"],
-                  ["ticket", "Ticket"],
-                ] as const
-              ).map(([id, label]) => (
-                <button key={id} role="tab" id={`side-tab-${id}`} aria-selected={side === id} aria-controls="side-panel" onClick={() => setSide(id)} className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div role="tabpanel" id="side-panel" aria-labelledby={`side-tab-${side}`} className="scroll-thin relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-            {side === "quick" ? <QuickPanel /> : <TradeTicket />}
-            <PositionCard />
-          </div>
-        </aside>
-      </div>
-
-      {showInstant && <InstantTrade />}
+      {showInstant && !isFocus && <InstantTrade />}
     </div>
   );
 }

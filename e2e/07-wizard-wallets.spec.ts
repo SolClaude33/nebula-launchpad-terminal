@@ -74,4 +74,10 @@ test("en Wallets se configura delay en ms y venta programada en números para De
   await expect(page.getByLabel(`Porcentaje que vende ${dev.label}`)).toHaveValue("50");
   await expect(page.getByLabel(`Market cap, en miles de USD, al que vende ${snipe.label}`)).toHaveValue("75");
   await expect(page.getByLabel(`Porcentaje que vende ${snipe.label}`)).toHaveValue("80");
+
+  // Modo compacto comparte el mismo estado y prevuelo sin perder la configuración
+  await page.getByRole("radiogroup", { name: "Formato del asistente" }).getByRole("radio", { name: "Compacto", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "Prevuelo y costes" })).toBeVisible();
+  await expect(page.locator("#slippage")).toHaveValue("50");
+  await page.getByRole("radiogroup", { name: "Formato del asistente" }).getByRole("radio", { name: "Guiado", exact: true }).click();
 });

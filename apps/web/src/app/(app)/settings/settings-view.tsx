@@ -6,9 +6,10 @@
 // Los secretos (claves de RPC y de Pinata) se escriben aquí y se guardan cifrados en el servidor, que
 // nunca los devuelve, solo dice si están configurados. Una URL de RPC pegada con su clave se parte sola.
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Radio, Save, ShieldCheck, Sun, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Lock, Moon, Plug, Radio, RotateCcw, Save, ShieldCheck, Sun, TriangleAlert, Volume2, XCircle } from "lucide-react";
 import { JITO_DEFAULT_ENDPOINT, JITO_MAX_BUNDLE_TIP_SOL, JITO_MIN_TIP_SOL, RPC_KEY_PLACEHOLDER, RPC_PRESETS, SlippagePct, SLIPPAGE_RANGE, type SettingsDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
+import { CANDLE_PALETTES, playFeedbackSound, useAppearance, type CandlePalette, type ChartDefaultFrame, type Density, type FontScale, type InstantPos, type LiveLayout } from "@/lib/appearance";
 import { useChain } from "@/lib/chain";
 import { useTheme } from "@/lib/theme";
 import { useSession } from "@/lib/session";
@@ -573,47 +574,206 @@ function SecuritySection({ s, save }: { s: SettingsDto; save: (p: Patch, what: s
   const [layout, setLayout] = useState(s.keyboardLayout);
   const theme = useTheme((t) => t.theme);
   const setTheme = useTheme((t) => t.set);
+  const prefs = useAppearance((a) => a.prefs);
+  const update = useAppearance((a) => a.update);
+  const resetAppearance = useAppearance((a) => a.reset);
   const [busy, setBusy] = useState(false);
   const dirty = layout !== s.keyboardLayout;
+  const resetAll = () => {
+    resetAppearance();
+    setTheme("dark");
+    toast({ tone: "info", title: "Apariencia restablecida", body: "Se restauraron los valores predeterminados de tu cuenta." });
+  };
   return (
-    <Section id="security" kicker="Teclado y tema" title="Apariencia">
-      <div className="grid grid-cols-3 gap-4">
-        <Field id="layout" label="Distribución del teclado" hint="Atajos Espacio+tecla del Instant Trade.">
-          <select id="layout" value={layout} onChange={(e) => setLayout(e.target.value as SettingsDto["keyboardLayout"])} className="field h-9">
-            <option value="qwerty">QWERTY</option>
-            <option value="azerty">AZERTY</option>
-            <option value="qwertz">QWERTZ</option>
-          </select>
-        </Field>
+    <Section
+      id="security"
+      kicker="Interfaz por cuenta"
+      title="Apariencia"
+      aside={
+        <button type="button" onClick={resetAll} className="btn btn-ghost h-8 px-2.5 text-[12px]">
+          <RotateCcw className="size-3.5" aria-hidden /> Restablecer valores predeterminados
+        </button>
+      }
+    >
+      <p className="mb-4 max-w-[70ch] text-[12.5px] text-muted">
+        Estas preferencias se guardan en este navegador de forma aislada para tu cuenta y se aplican al momento.
+      </p>
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div>
           <p id="theme-l" className="mb-1.5 text-[12.5px] font-medium">
             Tema
           </p>
-          <div role="radiogroup" aria-labelledby="theme-l" className="inline-flex gap-1 rounded-[var(--radius-sm)] border border-line bg-surface-2/60 p-1">
+          <div role="radiogroup" aria-labelledby="theme-l" className="seg inline-flex">
             {(
               [
                 ["dark", "Oscuro", Moon],
                 ["light", "Claro", Sun],
               ] as const
             ).map(([k, l, Icon]) => (
-              <button key={k} role="radio" aria-checked={theme === k} onClick={() => setTheme(k)} className={`flex h-7 items-center gap-1.5 rounded-[6px] px-3 text-[12.5px] font-medium transition-colors ${theme === k ? "bg-surface-3 text-fg" : "text-muted hover:text-fg"}`}>
+              <button key={k} type="button" role="radio" aria-checked={theme === k} onClick={() => setTheme(k)} className="flex h-7 items-center gap-1.5 px-3 text-[12.5px] font-medium">
                 <Icon className="size-3.5" aria-hidden /> {l}
               </button>
             ))}
           </div>
-          <p className="mt-1 text-[11.5px] text-faint">Se aplica al momento.</p>
+        </div>
+
+        <div>
+          <p id="density-l" className="mb-1.5 text-[12.5px] font-medium">
+            Densidad
+          </p>
+          <div role="radiogroup" aria-labelledby="density-l" className="seg inline-flex">
+            {(
+              [
+                ["compact", "Compacta"],
+                ["normal", "Normal"],
+                ["comfortable", "Cómoda"],
+              ] as [Density, string][]
+            ).map(([k, l]) => (
+              <button key={k} type="button" role="radio" aria-checked={prefs.density === k} onClick={() => update({ density: k })} className="h-7 px-2.5 text-[12px] font-medium">
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <p id="font-scale-l" className="mb-1.5 text-[12.5px] font-medium">
+            Tipografía
+          </p>
+          <div role="radiogroup" aria-labelledby="font-scale-l" className="seg inline-flex">
+            {(
+              [
+                ["sm", "Pequeña"],
+                ["md", "Normal"],
+                ["lg", "Grande"],
+              ] as [FontScale, string][]
+            ).map(([k, l]) => (
+              <button key={k} type="button" role="radio" aria-checked={prefs.fontScale === k} onClick={() => update({ fontScale: k })} className="h-7 px-2.5 text-[12px] font-medium">
+                {l}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
-      <div className="mt-4 flex justify-end">
-        <SaveBtn
-          busy={busy}
-          disabled={!dirty}
-          onClick={async () => {
-            setBusy(true);
-            await save({ keyboardLayout: layout }, "Apariencia");
-            setBusy(false);
-          }}
-        />
+
+      {/* Paleta de velas */}
+      <div className="mt-5 border-t border-line pt-4">
+        <p id="candles-l" className="mb-2 text-[12.5px] font-medium">
+          Colores de velas
+        </p>
+        <div role="radiogroup" aria-labelledby="candles-l" className="grid grid-cols-2 gap-2 md:grid-cols-4">
+          {(Object.keys(CANDLE_PALETTES) as CandlePalette[]).map((k) => {
+            const p = CANDLE_PALETTES[k];
+            const up = theme === "light" ? p.lightUp : p.darkUp;
+            const down = theme === "light" ? p.lightDown : p.darkDown;
+            return (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={prefs.candlePalette === k}
+                onClick={() => update({ candlePalette: k })}
+                className={`flex items-center gap-2.5 rounded-[var(--radius-sm)] border px-3 py-2 text-left text-[12px] transition-colors ${prefs.candlePalette === k ? "border-accent bg-[color-mix(in_oklab,var(--accent)_10%,var(--surface-2))] text-fg" : "border-line bg-surface-2/50 text-muted hover:text-fg"}`}
+              >
+                <span aria-hidden className="flex items-end gap-1">
+                  <span className="h-4 w-1.5 rounded-[1px]" style={{ background: up }} />
+                  <span className="h-3 w-1.5 rounded-[1px]" style={{ background: down }} />
+                </span>
+                <span className="font-medium">{p.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Gráfico y Live */}
+      <div className="mt-5 grid grid-cols-1 gap-4 border-t border-line pt-4 md:grid-cols-3">
+        <Field id="chart-frame-def" label="Marco temporal inicial" hint="Automático usa 1 s en lanzamientos nuevos y 15 s en anteriores.">
+          <select id="chart-frame-def" value={prefs.chartFrame} onChange={(e) => update({ chartFrame: e.target.value as ChartDefaultFrame })} className="field h-9 text-[12.5px]">
+            <option value="auto">Automático (1 s / 15 s)</option>
+            <option value="Todo">Todo</option>
+            <option value="1s">1s</option>
+            <option value="5s">5s</option>
+            <option value="15s">15s</option>
+            <option value="1m">1m</option>
+            <option value="5m">5m</option>
+          </select>
+        </Field>
+
+        <Field id="live-layout-def" label="Distribución del Live" hint="Clásica prioriza el gráfico grande; Pro muestra el feed lateral.">
+          <select id="live-layout-def" value={prefs.liveLayout} onChange={(e) => update({ liveLayout: e.target.value as LiveLayout })} className="field h-9 text-[12.5px]">
+            <option value="classic">Clásica (predeterminada)</option>
+            <option value="pro">Pro (con trades laterales)</option>
+            <option value="focus">Focus (gráfico maximizado)</option>
+          </select>
+        </Field>
+
+        <Field id="instant-pos-def" label="Posición de Instant Trade" hint="Minimizado nunca tapa las velas.">
+          <select id="instant-pos-def" value={prefs.instantPos} onChange={(e) => update({ instantPos: e.target.value as InstantPos })} className="field h-9 text-[12.5px]">
+            <option value="bottom-right">Abajo derecha</option>
+            <option value="bottom-left">Abajo izquierda</option>
+            <option value="top-right">Arriba derecha</option>
+            <option value="custom">Personalizada (al arrastrar)</option>
+          </select>
+        </Field>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-[12.5px]">
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={prefs.chartGrid} onChange={(e) => update({ chartGrid: e.target.checked })} className="size-4 accent-[var(--accent)]" />
+          Cuadrícula tenue en los gráficos
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={prefs.chartMarkers} onChange={(e) => update({ chartMarkers: e.target.checked })} className="size-4 accent-[var(--accent)]" />
+          Marcadores de operaciones visibles por defecto
+        </label>
+      </div>
+
+      {/* Sonidos opcionales y teclado */}
+      <div className="mt-5 grid grid-cols-1 gap-4 border-t border-line pt-4 md:grid-cols-2">
+        <div className="space-y-2.5">
+          <p className="text-[12.5px] font-medium">Sonidos opcionales (apagados por defecto)</p>
+          <div className="flex items-center gap-3 text-[12.5px]">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input type="checkbox" checked={prefs.soundSuccess} onChange={(e) => update({ soundSuccess: e.target.checked })} className="size-4 accent-[var(--accent)]" />
+              Confirmación de operación
+            </label>
+            <button type="button" onClick={() => playFeedbackSound("success", true)} className="btn btn-ghost h-7 px-2 text-[11.5px]" aria-label="Probar sonido de confirmación">
+              <Volume2 className="size-3" aria-hidden /> Probar
+            </button>
+          </div>
+          <div className="flex items-center gap-3 text-[12.5px]">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input type="checkbox" checked={prefs.soundError} onChange={(e) => update({ soundError: e.target.checked })} className="size-4 accent-[var(--accent)]" />
+              Error de operación
+            </label>
+            <button type="button" onClick={() => playFeedbackSound("error", true)} className="btn btn-ghost h-7 px-2 text-[11.5px]" aria-label="Probar sonido de error">
+              <Volume2 className="size-3" aria-hidden /> Probar
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <Field id="layout" label="Distribución del teclado" hint="Preferencia guardada en el servidor para tu cuenta.">
+            <div className="flex items-center gap-2">
+              <select id="layout" value={layout} onChange={(e) => setLayout(e.target.value as SettingsDto["keyboardLayout"])} className="field h-9 flex-1">
+                <option value="qwerty">QWERTY</option>
+                <option value="azerty">AZERTY</option>
+                <option value="qwertz">QWERTZ</option>
+              </select>
+              <SaveBtn
+                busy={busy}
+                disabled={!dirty}
+                onClick={async () => {
+                  setBusy(true);
+                  await save({ keyboardLayout: layout }, "Apariencia");
+                  setBusy(false);
+                }}
+              />
+            </div>
+          </Field>
+        </div>
       </div>
     </Section>
   );

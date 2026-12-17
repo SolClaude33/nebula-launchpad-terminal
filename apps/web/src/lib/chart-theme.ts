@@ -1,27 +1,80 @@
 "use client";
 
-// Aspecto común de los gráficos de velas (Live y simulación del plan): colores del tema, letra, cruz y escala. La
-// librería mide en píxeles de pantalla: el contenedor del lienzo lleva zoom inverso (`[zoom:calc(1/var(--ui-zoom))]`)
-// y la letra se compensa con `uiZoom()`.
+// Lógica y estética compartida de los gráficos de velas (Live y simulación del plan):
+// colores del tema y Apariencia, espaciado uniforme limitado en píxeles, escala Y adaptativa honesta
+// y formateo del eje sin etiquetas repetidas por redondeo.
 import { ColorType, CrosshairMode, type ChartOptions, type DeepPartial } from "lightweight-charts";
 import { uiZoom } from "./ui-zoom";
+import { DEFAULT_BAR_SPACING, MAX_BAR_SPACING } from "./chart-math";
+
+export {
+  DEFAULT_BAR_SPACING,
+  MAX_BAR_SPACING,
+  MIN_VISIBLE_SLOTS,
+  computeAdaptivePriceRange,
+  computeLimitedRange,
+  formatAxisValue,
+} from "./chart-math";
+
+export const OBSERVED_APPEARANCE_ATTRS = ["data-theme", "data-candle", "data-chart-grid", "data-density", "data-font-scale"];
 
 export const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** Opciones base de un gráfico de velas con el tema actual. */
+/** Opciones base de un gráfico de velas con el tema y la apariencia actuales. */
 export function chartOptions(extra: DeepPartial<ChartOptions> = {}): DeepPartial<ChartOptions> {
+  const gridColor = css("--grid-line") || "rgba(255, 255, 255, 0.045)";
+  const gridVisible = gridColor !== "transparent";
   return {
     autoSize: true,
     ...extra,
-    layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--text-faint"), fontFamily: css("--font-inter") || "system-ui, sans-serif", fontSize: Math.round(12 * uiZoom()), attributionLogo: false, ...extra.layout },
-    grid: { vertLines: { color: css("--grid-line") }, horzLines: { color: css("--grid-line") }, ...extra.grid },
-    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.12, bottom: 0.22 }, ...extra.rightPriceScale },
-    crosshair: { mode: CrosshairMode.Normal, vertLine: { color: css("--border-strong"), labelBackgroundColor: css("--surface-3") }, horzLine: { color: css("--border-strong"), labelBackgroundColor: css("--surface-3") }, ...extra.crosshair },
+    layout: {
+      background: { type: ColorType.Solid, color: "transparent" },
+      textColor: css("--text-faint") || "#98989e",
+      fontFamily: css("--font-inter") || "system-ui, sans-serif",
+      fontSize: Math.round(11.5 * uiZoom()),
+      attributionLogo: false,
+      ...extra.layout,
+    },
+    grid: {
+      vertLines: { color: gridColor, visible: gridVisible },
+      horzLines: { color: gridColor, visible: gridVisible },
+      ...extra.grid,
+    },
+    rightPriceScale: {
+      borderVisible: false,
+      scaleMargins: { top: 0.12, bottom: 0.18 },
+      ...extra.rightPriceScale,
+    },
+    timeScale: {
+      borderVisible: false,
+      barSpacing: DEFAULT_BAR_SPACING,
+      maxBarSpacing: MAX_BAR_SPACING,
+      minBarSpacing: 0.5,
+      ...extra.timeScale,
+    },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: { color: css("--border-strong") || "rgba(255,255,255,0.16)", labelBackgroundColor: css("--surface-3") || "#1f1f23" },
+      horzLine: { color: css("--border-strong") || "rgba(255,255,255,0.16)", labelBackgroundColor: css("--surface-3") || "#1f1f23" },
+      ...extra.crosshair,
+    },
   };
 }
 
-/** Colores de las velas (compra/venta del sistema). */
-export const candleColors = () => ({ upColor: css("--buy"), downColor: css("--sell"), borderVisible: false, wickUpColor: css("--buy"), wickDownColor: css("--sell") });
+/** Colores de las velas (esmeralda/coral por defecto o paleta elegida en Apariencia), con mechas y bordes nítidos. */
+export const candleColors = () => {
+  const up = css("--candle-up") || css("--buy") || "#10b981";
+  const down = css("--candle-down") || css("--sell") || "#f43f5e";
+  return {
+    upColor: up,
+    downColor: down,
+    borderVisible: true,
+    borderUpColor: up,
+    borderDownColor: down,
+    wickUpColor: up,
+    wickDownColor: down,
+  };
+};
 
 /** `#rrggbb` del tema con transparencia (el lienzo no entiende `color-mix`). */
 export function alpha(hex: string, a: number) {
@@ -31,8 +84,8 @@ export function alpha(hex: string, a: number) {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 }
 
-/** Volumen en el pie del gráfico, en su propia escala; translúcido para no competir con las velas. */
-export const volumeColor = (side: "buy" | "sell") => alpha(css(side === "buy" ? "--buy" : "--sell"), 0.45);
+/** Volumen discreto en el pie del gráfico, translúcido para no competir con las velas. */
+export const volumeColor = (side: "buy" | "sell") => alpha(css(side === "buy" ? "--candle-up" : "--candle-down") || css(side === "buy" ? "--buy" : "--sell"), 0.26);
 
-/** Texto de una burbuja de operación: DB/DS para la dev (la creadora), B/S para el resto. */
+/** Texto corto de una burbuja de operación: DB/DS para la dev (creadora), B/S para el resto. */
 export const markText = (side: "buy" | "sell", dev: boolean) => (dev ? (side === "buy" ? "DB" : "DS") : side === "buy" ? "B" : "S");

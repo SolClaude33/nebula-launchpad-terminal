@@ -3,7 +3,9 @@
 // Órdenes reales del ticket y del Instant Trade (REQ-LIVE-002/003) contra la API local.
 // El id de la orden lo genera la interfaz: un reintento o un doble clic con el mismo id no duplica nada.
 import { useEffect, useMemo, useState } from "react";
+import { create } from "zustand";
 import { api, ApiError } from "@/lib/api";
+import { playFeedbackSound } from "@/lib/appearance";
 import { toast } from "@/lib/toast";
 import { fmtSol, fmtTokens } from "@/lib/format";
 import { lamToSol, refreshLive, toTokens, useLive } from "@/lib/live";
@@ -11,8 +13,39 @@ import { useSession } from "@/lib/session";
 import { userKey } from "@/lib/local-prefs";
 
 export type Side = "buy" | "sell";
-export type OrderItem = { ord: number; walletId: string; label: string; address: string; status: "PENDING" | "OK" | "FAILED" | "SKIPPED"; amount: string | null; result: string | null; signature: string | null; reason: string | null };
-export type OrderView = { id: string; mint: string; side: Side; status: "RUNNING" | "PAUSED" | "COMPLETED" | "PARTIAL" | "FAILED"; items: OrderItem[] };
+export type ItemDiagnostic = {
+  code?: string;
+  programCode?: number;
+  amountIn?: string;
+  expectedOut?: string;
+  limit?: string;
+  slippagePct: number;
+  venue?: string;
+  marketCapLamports?: string;
+  quotedAt?: number;
+};
+export type OrderItem = {
+  ord: number;
+  walletId: string;
+  label: string;
+  address: string;
+  status: "PENDING" | "OK" | "FAILED" | "SKIPPED";
+  amount: string | null;
+  result: string | null;
+  signature: string | null;
+  reason: string | null;
+  diagnostic?: ItemDiagnostic | null;
+};
+export type OrderView = {
+  id: string;
+  mint: string;
+  side: Side;
+  status: "RUNNING" | "PAUSED" | "COMPLETED" | "PARTIAL" | "FAILED";
+  slippagePct?: number;
+  lamportsEach?: string | null;
+  pct?: number | null;
+  items: OrderItem[];
+};
 export type TradeQuote = {
   venue: "curve" | "migrating" | "pumpswap";
   padFeeBps: number;
@@ -24,6 +57,21 @@ export type TradeQuote = {
   tipPerTx: string;
 };
 export type OrderRequest = { side: Side; walletIds: string[]; lamportsEach?: string; pct?: number; slippagePct: number; mode?: "parallel" | "staggered" };
+
+export type TradeReport = {
+  mint: string;
+  order: OrderView;
+  req: OrderRequest;
+  source: "ticket" | "instant";
+  at: number;
+};
+
+/** Última orden con incidencias (fallidas o pendientes) para mostrar el panel accionable en Operar. */
+export const useTradeReport = create<{ report: TradeReport | null; set: (r: TradeReport | null) => void; clear: () => void }>((set) => ({
+  report: null,
+  set: (report) => set({ report }),
+  clear: () => set({ report: null }),
+}));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,6 +89,7 @@ export async function runOrder(req: OrderRequest, source: "ticket" | "instant") 
       v = await api<OrderView>(`/trade/${id}`);
     }
   } catch (e) {
+    playFeedbackSound("error");
     toast({ tone: "error", title: req.side === "buy" ? "No se pudo comprar" : "No se pudo vender", body: (e as ApiError).message });
     return null;
   }
@@ -51,6 +100,17 @@ export async function runOrder(req: OrderRequest, source: "ticket" | "instant") 
   const pending = v.items.filter((i) => i.status === "PENDING").length;
   const got = ok.reduce((a, i) => a + Number(i.result ?? 0), 0);
   const where = source === "instant" ? "Instant Trade" : `Ticket · ${req.mode === "staggered" ? "escalonado" : "en paralelo"}`;
+
+  if (failed > 0 || pending > 0) {
+    useTradeReport.getState().set({ mint, order: v, req, source, at: Date.now() });
+  } else {
+    const cur = useTradeReport.getState().report;
+    if (cur && cur.mint === mint) useTradeReport.getState().clear();
+  }
+
+  if (failed > 0) playFeedbackSound("error");
+  else if (ok.length > 0 && pending === 0) playFeedbackSound("success");
+
   toast({
     tone: pending ? "warn" : ok.length === 0 ? "error" : failed || skipped ? "warn" : buy ? "buy" : "sell",
     title: pending ? `${buy ? "Compra" : "Venta"} en pausa · confirmación pendiente` : `${buy ? "Compra" : "Venta"} · ${ok.length}/${v.items.length} wallets entraron`,
@@ -112,11 +172,9 @@ export function useWalletPicker(storeKey: string) {
       localStorage.setItem(key, v);
     } catch {}
   };
-  // una carpeta que ya no existe (o de otra cuenta) nunca se convierte en «todas»: queda en solo las marcadas
   const validScope = scope === "all" || scope === "picked" || folders.some((f) => f.id === scope) ? scope : "picked";
   const pos = useMemo(() => new Map((position?.items ?? []).map((p) => [p.walletId, p])), [position]);
   const selected = useMemo(() => {
-    // «Marcadas»: exactamente las marcadas en el panel (incluida la dev si se marcó a mano)
     if (validScope === "picked") return wallets.filter((w) => picked.includes(w.id)).map((w) => ({ ...w, tokens: BigInt(pos.get(w.id)?.tokens ?? "0"), lamports: BigInt(pos.get(w.id)?.lamports ?? "0") }));
     const base = validScope === "all" ? wallets : wallets.filter((w) => w.folderIds.includes(validScope));
     return base.filter((w) => includeDev || w.role !== "dev").map((w) => ({ ...w, tokens: BigInt(pos.get(w.id)?.tokens ?? "0"), lamports: BigInt(pos.get(w.id)?.lamports ?? "0") }));

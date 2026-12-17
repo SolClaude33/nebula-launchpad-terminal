@@ -8,13 +8,14 @@ import { WalletsPanel } from "@/components/live/wallets-panel";
 import { fmtPct, fmtTokens, timeAgo } from "@/lib/format";
 
 type Tab = "wallets" | "holders" | "trades";
+type TradeFilter = "all" | "own" | "dev" | "ext";
 
-const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice(1) : "—");
+const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice(1) : "N/D");
 
 /** Pestañas bajo el gráfico: Mis wallets (por defecto) · Holders · Todos los trades. A la derecha, el Instant Trade. */
 export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInstant: () => void }) {
   const [tab, setTab] = useState<Tab>("wallets");
-  const [onlyOwn, setOnlyOwn] = useState(false);
+  const [filter, setFilter] = useState<TradeFilter>("all");
   const holders = useLive((s) => s.holders);
   const walletsCount = useLive((s) => s.position?.items.length ?? 0);
   const tradesCount = useLive((s) => s.stats?.trades);
@@ -46,19 +47,29 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
           ))}
         </div>
         {tab === "trades" && (
-          <label className="ml-2 flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted">
-            <input type="checkbox" checked={onlyOwn} onChange={(e) => setOnlyOwn(e.target.checked)} className="size-3.5 accent-[var(--pick)]" />
-            Solo las mías
-          </label>
+          <div role="radiogroup" aria-label="Filtro de trades" className="seg ml-2 h-6 shrink-0">
+            {(
+              [
+                ["all", "Todos"],
+                ["own", "Míos"],
+                ["dev", "Dev"],
+                ["ext", "Externos"],
+              ] as [TradeFilter, string][]
+            ).map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={filter === id} onClick={() => setFilter(id)} className="h-5 px-2 text-[11px] font-medium">
+                {label}
+              </button>
+            ))}
+          </div>
         )}
-        <button onClick={onInstant} aria-pressed={instant} title={instant ? "Ocultar el panel flotante" : "Mostrar el panel flotante (atajos con Espacio)"} className={`ml-auto flex h-6 items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-[12px] transition-colors ${instant ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-1 hover:text-fg"}`}>
+        <button onClick={onInstant} aria-pressed={instant} title={instant ? "Ocultar el panel flotante" : "Mostrar el panel flotante"} className={`ml-auto flex h-6 items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-[12px] transition-colors ${instant ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-1 hover:text-fg"}`}>
           <Zap className={`size-3.5 ${instant ? "text-pick" : ""}`} aria-hidden /> Instant<span className="sr-only"> Trade flotante</span>
         </button>
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0} className="scroll-thin relative min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-b">
         {tab === "wallets" && <WalletsPanel />}
         {tab === "holders" && <HoldersTable />}
-        {tab === "trades" && <TradesTable onlyOwn={onlyOwn} />}
+        {tab === "trades" && <TradesTable filter={filter} />}
       </div>
     </div>
   );
@@ -76,17 +87,38 @@ function useNow(ms = 1000) {
 const th = "telemetry sticky top-0 z-10 bg-surface-1 px-3 py-2 text-left font-normal";
 const td = "px-3 py-[5px] whitespace-nowrap";
 
-function TradesTable({ onlyOwn }: { onlyOwn: boolean }) {
+function TradesTable({ filter }: { filter: TradeFilter }) {
   const trades = useLive((s) => s.trades);
+  const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator ?? "");
   const decimals = useLive((s) => s.info?.decimals ?? 6);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
   const now = useNow();
   // Solo animan las filas que llegan después de abrir la tabla
   const [mountedAt] = useState(() => Date.now());
-  const list = useMemo(() => (onlyOwn ? trades.filter((t) => t.own) : trades).slice(-80).reverse(), [trades, onlyOwn]);
+  const list = useMemo(() => {
+    const filtered =
+      filter === "all"
+        ? trades
+        : filter === "own"
+          ? trades.filter((t) => !!t.own)
+          : filter === "dev"
+            ? trades.filter((t) => t.user === creator)
+            : trades.filter((t) => !t.own && t.user !== creator);
+    return filtered.slice(-80).reverse();
+  }, [trades, filter, creator]);
 
   if (list.length === 0)
-    return <p className="p-8 text-center text-[13px] text-muted">{onlyOwn ? "Aún no hay operaciones de tus wallets en este token. Usa los botones de «Mis wallets», la venta rápida o el ticket." : "Aún no hay trades indexados de este token."}</p>;
+    return (
+      <p className="p-8 text-center text-[13px] text-muted">
+        {filter === "own"
+          ? "Aún no hay operaciones de tus wallets en este token. Usa los botones de «Mis wallets», la venta rápida o el ticket."
+          : filter === "dev"
+            ? "Aún no hay operaciones de la wallet dev."
+            : filter === "ext"
+              ? "Sin trades externos todavía."
+              : "Aún no hay trades indexados de este token."}
+      </p>
+    );
 
   return (
     <table className="w-full text-[12.5px]">
@@ -171,7 +203,7 @@ function HoldersTable() {
             const tone = h.system ? "curve" : h.own ? "own" : "ext";
             return (
               <tr key={h.owner} className={`border-t border-line/60 ${h.own ? "bg-[color-mix(in_oklab,var(--accent-a)_6%,transparent)]" : ""}`}>
-                <td className={`${td} num text-faint`}>{h.system ? "—" : rank}</td>
+                <td className={`${td} num text-faint`}>{h.system ? "·" : rank}</td>
                 <td className={td}>
                   {h.system ? (
                     <span className="chip h-5 px-1.5 text-[10.5px]">{h.system}</span>

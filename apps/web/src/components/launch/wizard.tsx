@@ -11,7 +11,9 @@ import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, Rocket, RotateCcw, Save, Send, Settings2, SlidersHorizontal, Wallet, X } from "lucide-react";
 import { useDraft } from "@/lib/draft";
+import { userKey } from "@/lib/local-prefs";
 import { applyLaunchPreset, listPresets } from "@/lib/presets";
+import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import { PresetMenu } from "./preset-menu";
 import { useLaunchRun } from "@/lib/launch-run";
@@ -25,6 +27,9 @@ import { LaunchHeader, usePendings, type StepMeta } from "./launch-header";
 const loading = () => <p role="status" className="p-4 text-sm text-muted">Cargando el plan…</p>;
 const StepParams = dynamic(() => import("./step-params").then((m) => m.StepParams), { loading });
 const StepReview = dynamic(() => import("./step-review").then((m) => m.StepReview), { loading });
+const LaunchCompact = dynamic(() => import("./launch-compact").then((m) => m.LaunchCompact), { loading });
+
+type WizardLayout = "guided" | "compact";
 
 /** Los pasos: nombre de la pestaña y lo que dice la cabecera (título, qué se decide ahí, icono). */
 const STEP_META: StepMeta[] = [
@@ -55,7 +60,25 @@ export function LaunchWizard() {
   // ?step=5: el Live devuelve aquí («Volver a Revisar») cuando la comprobación del lanzamiento encontró algo
   const stepParam = Number(params.get("step"));
   const [step, setStep] = useState(Number.isInteger(stepParam) && stepParam >= 1 ? Math.min(stepParam, STEPS.length) : 1);
-  const clone = useClone(d.draftId, hydrated ? step : 0);
+  const uid = useSession((s) => s.status?.user.id);
+  const modeKey = userKey(uid, "launch.layout.v1");
+  const [wizardLayout, setWizardLayoutState] = useState<WizardLayout>("guided");
+  useEffect(() => {
+    if (!modeKey) return;
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- preferencia local del modo del asistente leída tras hidratar
+      setWizardLayoutState(localStorage.getItem(modeKey) === "compact" ? "compact" : "guided");
+    } catch {}
+  }, [modeKey]);
+  const setWizardLayout = (next: WizardLayout) => {
+    setWizardLayoutState(next);
+    if (!modeKey) return;
+    try {
+      localStorage.setItem(modeKey, next);
+    } catch {}
+  };
+  const compact = wizardLayout === "compact";
+  const clone = useClone(d.draftId, hydrated ? (compact ? 1 : step) : 0);
   const { blockers: pendings } = usePendings();
 
   useEffect(() => {
@@ -123,7 +146,23 @@ export function LaunchWizard() {
     <div className="launch-wizard app-fill flex flex-col">
       {/* Pestañas de pasos, centradas */}
       <div className="sticky top-11 z-20 grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 bg-bg px-4">
-        <span aria-hidden />
+        <div className="flex items-center">
+          <div role="radiogroup" aria-label="Formato del asistente" className="seg h-7">
+            {(
+              [
+                ["guided", "Guiado"],
+                ["compact", "Compacto"],
+              ] as [WizardLayout, string][]
+            ).map(([id, label]) => (
+              <button key={id} type="button" role="radio" aria-checked={wizardLayout === id} onClick={() => setWizardLayout(id)} className="h-6 px-2.5 text-[11.5px] font-medium">
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {compact ? (
+          <p className="text-[12.5px] font-medium text-muted">Modo compacto · todo en una pantalla</p>
+        ) : (
         <nav aria-label="Pasos del lanzamiento">
           <ol className="flex items-center gap-0.5">
             {STEPS.map((name, i) => {
@@ -144,6 +183,7 @@ export function LaunchWizard() {
             })}
           </ol>
         </nav>
+        )}
         <div className="flex items-center justify-end gap-1">
           <PresetMenu />
           <button onClick={() => router.push("/launches/drafts")} className="btn btn-ghost size-8 p-0" aria-label="Cerrar asistente (el borrador se conserva)" title="Cerrar · Esc">
@@ -154,14 +194,34 @@ export function LaunchWizard() {
 
       {/* Columna reglada */}
       <div className="mx-auto flex w-full max-w-[1520px] flex-auto flex-col px-2 min-[128rem]:max-w-[1680px]">
-        <LaunchHeader step={step} meta={STEP_META[step - 1]} names={STEPS} goto={goto} />
+        <LaunchHeader
+          step={compact ? 5 : step}
+          meta={compact ? { name: "Compacto", title: "Lanzamiento rápido", lead: "Configura token, wallets, plan y prevuelo en una sola pantalla.", icon: Rocket } : STEP_META[step - 1]}
+          names={STEPS}
+          goto={(s, field) => {
+            if (compact && field) {
+              const el = document.getElementById(field);
+              el?.scrollIntoView({ block: "center", behavior: "smooth" });
+              (el?.matches("input,textarea,select,button,[tabindex]") ? el : el?.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
+            } else {
+              if (compact) setWizardLayout("guided");
+              goto(s, field);
+            }
+          }}
+        />
 
-        <main key={step} className="grid flex-auto grid-cols-[minmax(0,1fr)]">
-          {step === 1 && <StepToken clone={clone} />}
-          {step === 2 && <StepMode />}
-          {step === 3 && <StepWallets />}
-          {step === 4 && <StepParams goto={goto} />}
-          {step === 5 && <StepReview goto={goto} />}
+        <main key={compact ? "compact" : step} className="grid flex-auto grid-cols-[minmax(0,1fr)]">
+          {compact ? (
+            <LaunchCompact clone={clone} goto={goto} />
+          ) : (
+            <>
+              {step === 1 && <StepToken clone={clone} />}
+              {step === 2 && <StepMode />}
+              {step === 3 && <StepWallets />}
+              {step === 4 && <StepParams goto={goto} />}
+              {step === 5 && <StepReview goto={goto} />}
+            </>
+          )}
         </main>
 
         <footer className="sticky bottom-[var(--status-h)] z-20 flex shrink-0 items-center gap-2 bg-bg px-4 py-2">
@@ -188,16 +248,18 @@ export function LaunchWizard() {
           >
             <RotateCcw className="size-3.5" aria-hidden /> Descartar
           </button>
-          <div className="ml-auto flex items-center gap-2">
-            <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn btn-ghost h-8 px-3 text-[13px]">
-              <ArrowLeft className="size-4" aria-hidden /> Atrás
-            </button>
-            {step < STEPS.length && (
-              <button onClick={() => goto(step + 1)} className="btn btn-primary h-8 px-5 text-[13px] font-semibold">
-                {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
+          {!compact && (
+            <div className="ml-auto flex items-center gap-2">
+              <button onClick={() => goto(step - 1)} disabled={step === 1} className="btn btn-ghost h-8 px-3 text-[13px]">
+                <ArrowLeft className="size-4" aria-hidden /> Atrás
               </button>
-            )}
-          </div>
+              {step < STEPS.length && (
+                <button onClick={() => goto(step + 1)} className="btn btn-primary h-8 px-5 text-[13px] font-semibold">
+                  {STEPS[step]} <ArrowRight className="size-4" aria-hidden />
+                </button>
+              )}
+            </div>
+          )}
         </footer>
       </div>
     </div>

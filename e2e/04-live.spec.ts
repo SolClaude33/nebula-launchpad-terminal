@@ -19,7 +19,7 @@ test.beforeAll(async () => {
   shared.set({ liveMint: mint, liveFolder: folder.id, liveHolders: holders.map((h) => h.id), liveDev: dev.id });
 });
 
-test("Live · curva despejada y anchos ajustables persistentes", async ({ page }) => {
+test("Live · layout Clásica por defecto, Pro con anchos persistentes, Focus y zoom sin recentrado", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await loginUi(page, `/t/${shared.get().liveMint}`);
   const ring = page.getByRole("img", { name: /Progreso hacia la graduación/ });
@@ -29,8 +29,38 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
     const rect = svg.getBoundingClientRect();
     return svg.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   })).toBe(true);
-  await expect(page.getByRole("radio", { name: "Todo", exact: true })).toHaveAttribute("aria-checked", "true");
+
+  // Por defecto: layout Clásica (sin feed lateral) y marco 1s (lanzamiento nuevo < 20 min)
+  await expect(page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Clásica", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("region", { name: "Trades en vivo" })).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "1s", exact: true })).toHaveAttribute("aria-checked", "true");
+
+  // Instant Trade minimizado no tapa el gráfico
   const chart = page.getByRole("region", { name: "Gráfico", exact: true });
+  const instant = page.getByRole("region", { name: "Instant Trade" });
+  await expect(instant).toBeVisible();
+  const chartBox = (await chart.boundingBox())!;
+  const instantBox = (await instant.boundingBox())!;
+  const overlapsChart = !(instantBox.x + instantBox.width <= chartBox.x || instantBox.x >= chartBox.x + chartBox.width || instantBox.y + instantBox.height <= chartBox.y || instantBox.y >= chartBox.y + chartBox.height);
+  expect(overlapsChart).toBe(false);
+
+  // Selector MCap / Precio funciona y conserva unidades
+  await page.getByRole("radiogroup", { name: "Unidad del gráfico" }).getByRole("radio", { name: "Precio", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Gráfico de velas del precio por token en vivo" })).toBeVisible();
+  await page.getByRole("radiogroup", { name: "Unidad del gráfico" }).getByRole("radio", { name: "MCap", exact: true }).click();
+
+  // Focus maximiza el gráfico y Escape restaura Clásica
+  await page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Focus", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Salir de Focus/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Actividad" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("region", { name: "Actividad" })).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Clásica", exact: true })).toHaveAttribute("aria-checked", "true");
+
+  // Cambiar a Pro muestra el feed lateral y ambos separadores con anchos persistentes por cuenta
+  await page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Pro", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Trades en vivo" })).toBeVisible();
+  await page.getByRole("radio", { name: "Todo", exact: true }).click();
   const chartWidth = async () => (await chart.boundingBox())!.width;
   const before = await chartWidth();
   const trades = page.getByRole("separator", { name: "Redimensionar gráfico y trades" });
@@ -45,6 +75,7 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   await expect.poll(chartWidth).toBe(before + 56);
   await page.reload();
   await expect(chart).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Pro", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect.poll(chartWidth).toBe(before + 56);
   await side.press("Home");
   await trades.press("Home");
@@ -57,7 +88,7 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   await trades.dblclick();
   await expect.poll(chartWidth).toBe(before);
 
-  // El gráfico no se recentra solo tras hacer zoom o arrastrar, incluso mientras avanza el reloj en un token recién lanzado
+  // El gráfico no se recentra solo tras hacer zoom o arrastrar, incluso mientras avanza el reloj o cambia de tamaño
   const canvas = page.getByRole("img", { name: "Gráfico de velas del market cap en vivo" });
   const box = (await canvas.boundingBox())!;
   await expect.poll(() => canvas.getAttribute("data-range")).not.toBeNull();
@@ -72,6 +103,9 @@ test("Live · curva despejada y anchos ajustables persistentes", async ({ page }
   expect(await canvas.getAttribute("data-range")).toBe(lockedRange);
   await page.getByRole("button", { name: /Recentrar/ }).click();
   await expect(page.getByRole("button", { name: /Recentrar/ })).toBeHidden();
+
+  // Restaurar Clásica para los tests posteriores
+  await page.getByRole("radiogroup", { name: "Distribución del Live" }).getByRole("radio", { name: "Clásica", exact: true }).click();
 });
 
 test("Slippage · guarda 100 %, rechaza valores superiores y envía el valor de cada lado desde el Live", async ({ page }) => {

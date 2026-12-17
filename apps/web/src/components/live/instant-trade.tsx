@@ -11,6 +11,7 @@ import { runOrder } from "@/lib/trade";
 import { fmtSol, fmtTokens } from "@/lib/format";
 import { LiveNumber } from "@/components/live-number";
 import { useJitoTip } from "@/lib/chain";
+import { useAppearance, type InstantPos } from "@/lib/appearance";
 import { uiZoom } from "@/lib/ui-zoom";
 import { useSession } from "@/lib/session";
 import { userKey } from "@/lib/local-prefs";
@@ -65,6 +66,8 @@ export function InstantTrade() {
   const blocked = info?.venue === "migrating";
   const tip = useJitoTip();
   const uid = useSession((s) => s.status?.user.id);
+  const instantPos = useAppearance((a) => a.prefs.instantPos);
+  const updateAppearance = useAppearance((a) => a.update);
   const storeKey = userKey(uid, STORE);
   useEffect(() => loadPresets(uid), [loadPresets, uid]);
 
@@ -96,30 +99,40 @@ export function InstantTrade() {
 
   const clamp = useCallback((x: number, y: number, min = false) => {
     const el = ref.current;
-    const w = el?.offsetWidth ?? 330;
+    const w = el?.offsetWidth ?? (min ? 236 : 330);
     // aún sin montar: el alto del panel minimizado o desplegado
-    const h = el?.offsetHeight ?? (min ? 42 : 480);
+    const h = el?.offsetHeight ?? (min ? 38 : 480);
     const z = uiZoom();
-    return { x: Math.max(8, Math.min(window.innerWidth / z - w - 8, x)), y: Math.max(8, Math.min(window.innerHeight / z - h - 8, y)) };
+    return { x: Math.max(8, Math.min(window.innerWidth / z - w - 8, x)), y: Math.max(8, Math.min(window.innerHeight / z - h - 32, y)) };
   }, []);
 
-  // Posición inicial y re-encaje al cambiar el tamaño de ventana
+  const anchorFor = useCallback((pos: InstantPos, min: boolean) => {
+    const z = uiZoom();
+    const vw = window.innerWidth / z;
+    const vh = window.innerHeight / z;
+    const w = min ? 236 : 330;
+    const h = min ? 38 : 480;
+    const statusH = 30;
+    const sidebarW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || 68;
+    // Minimizado nunca tapa el gráfico: anclado abajo a la derecha (sobre Operar/Actividad) o según Apariencia
+    if (pos === "bottom-left") return { x: sidebarW + 12, y: vh - statusH - h - 8 };
+    if (pos === "top-right") return { x: vw - w - 12, y: 118 };
+    return { x: vw - w - 12, y: vh - statusH - h - 8 };
+  }, []);
+
+  // Posición inicial y re-encaje al cambiar tamaño, minimizar/expandir o cambiar la posición en Apariencia
   useEffect(() => {
     const fit = () => {
       setPrefs((p) => {
-        // Por defecto: esquina inferior derecha de la zona del gráfico, sin tapar el ticket.
-        const z = uiZoom();
-        const rightCol = document.querySelector<HTMLElement>('aside[aria-label="Operar"]')?.offsetWidth ?? 320;
-        const sepTop = document.querySelector('[role="separator"][aria-orientation="horizontal"][aria-label^="Redimensionar"]')?.getBoundingClientRect().top;
-        const floor = sepTop !== undefined ? sepTop / z : window.innerHeight / z - 28;
-        const base = p.x < 0 ? { x: window.innerWidth / z - rightCol - 330 - 72, y: floor - (p.min ? 42 : 480) - 24 } : { x: p.x, y: p.y };
+        const useAnchor = instantPos !== "custom" || p.x < 0;
+        const base = useAnchor ? anchorFor(instantPos, p.min) : { x: p.x, y: p.y };
         return { ...p, ...clamp(base.x, base.y, p.min) };
       });
     };
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [clamp, prefs.min]);
+  }, [clamp, anchorFor, prefs.min, instantPos]);
 
   // Arrastrar desde la barra
   const onDragStart = (e: React.PointerEvent) => {
@@ -129,12 +142,13 @@ export function InstantTrade() {
     const sy = e.clientY / z - prefs.y;
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
-    const move = (ev: PointerEvent) => setPrefs((p) => ({ ...p, ...clamp(ev.clientX / z - sx, ev.clientY / z - sy) }));
+    const move = (ev: PointerEvent) => setPrefs((p) => ({ ...p, ...clamp(ev.clientX / z - sx, ev.clientY / z - sy, p.min) }));
     const up = (ev: PointerEvent) => {
       target.releasePointerCapture(ev.pointerId);
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
-      save(clamp(ev.clientX / z - sx, ev.clientY / z - sy));
+      updateAppearance({ instantPos: "custom" });
+      save(clamp(ev.clientX / z - sx, ev.clientY / z - sy, prefs.min));
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
@@ -187,7 +201,7 @@ export function InstantTrade() {
       ref={ref}
       role="region"
       aria-label="Instant Trade"
-      className="glass fixed z-[60] w-[330px] rounded-[var(--radius-lg)] shadow-[var(--shadow-float)] transition-[box-shadow,border-color] duration-200"
+      className={`glass fixed z-[60] rounded-[var(--radius-lg)] shadow-[var(--shadow-float)] transition-[box-shadow,border-color] duration-200 ${prefs.min ? "w-[236px]" : "w-[330px]"}`}
       style={{ left: prefs.x, top: prefs.y, backdropFilter: `blur(${prefs.blur}px) saturate(140%)`, WebkitBackdropFilter: `blur(${prefs.blur}px) saturate(140%)`, background: `color-mix(in oklab, var(--surface-1) ${Math.round(prefs.opacity * 100)}%, transparent)` }}
     >
       <div onPointerDown={onDragStart} className="flex cursor-grab touch-none items-center gap-2 px-3 py-2 select-none active:cursor-grabbing">

@@ -9,12 +9,13 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, CheckCircle2, ChevronDown, TriangleAlert } from "lucide-react";
 import { Address } from "@/components/address";
 import { api } from "@/lib/api";
-import { buysAfterCreate, useDraft } from "@/lib/draft";
+import { buysAfterCreate, fundingNeeds, useDraft } from "@/lib/draft";
 import { REVIEW_LABEL } from "@/lib/presets";
-import { fmtLamports } from "@/lib/chain";
+import { fmtLamports, useBundleTip, useJitoTip } from "@/lib/chain";
 import { useLaunchRun } from "@/lib/launch-run";
 import { TokenMark } from "@/components/token-avatar";
 import { SaveChip, useLaunchBlockers, useLaunchCosts } from "./summary";
+import { useLaunchData } from "./use-launch-data";
 
 export type StepMeta = { name: string; title: string; lead: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> };
 
@@ -134,6 +135,11 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
   const d = useDraft((s) => s.draft);
   const view = useLaunchRun((s) => s.view);
   const reserved = useLaunchRun((s) => (s.mint?.draftId === d.draftId ? s.mint.mint : null));
+  const { balances, addressOf } = useLaunchData();
+  const jitoTip = useJitoTip();
+  const bundleTip = useBundleTip();
+  const shortNeeds = fundingNeeds(d, { balances, addressOf, tipLamports: jitoTip, bundleTipLamports: bundleTip }).filter((n) => n.short > 0n);
+  const shortTotal = shortNeeds.reduce((a, n) => a + n.short, 0n);
   const [vanity, setVanity] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
@@ -170,6 +176,17 @@ export function LaunchHeader({ step, meta, names, goto }: { step: number; meta: 
           )}
         </div>
         <CostPill />
+        {shortTotal > 0n && (
+          <button
+            type="button"
+            onClick={() => goto(4, "funding")}
+            className="chip chip-warn h-8 gap-1 px-2.5 text-[11.5px] font-semibold transition-colors hover:brightness-110"
+            title={`${shortNeeds.length} wallet${shortNeeds.length === 1 ? "" : "s"} con saldo insuficiente · ir a financiar`}
+          >
+            <TriangleAlert className="size-3.5" aria-hidden />
+            <span className="num">Faltan {fmtLamports(shortTotal, 3)}</span>
+          </button>
+        )}
         <Pendings goto={goto} names={names} />
         <SaveChip />
       </aside>

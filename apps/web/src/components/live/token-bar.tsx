@@ -71,9 +71,9 @@ export function TokenBar({ mint }: { mint: string }) {
   const cells: { k: string; v: React.ReactNode; t: string; cls?: string }[] = [
     { k: "Precio", v: solUsd ? fmtTiny(priceSol * solUsd) : fmtTiny(priceSol, ""), t: solUsd ? `Precio por token en USD (${(info.priceLamports / 1e3).toLocaleString("es-ES", { maximumFractionDigits: 3 })} µSOL)` : "Precio por token en SOL" },
     { k: "Supply", v: fmtSupply(supply), t: "Supply total del token", cls: "hidden min-[94rem]:flex" },
-    { k: "ATH", v: ath > 0 ? fmtMoney(ath, solUsd) : "—", t: "Máximo indexado del market cap" },
-    { k: "Top 10", v: top10 === null ? "—" : `${top10.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %`, t: "Supply en los 10 mayores holders, sin la curva ni el pool" },
-    { k: holders && !holders.complete ? "Holders*" : "Holders", v: holders ? fmtNum(holders.count) : "—", t: holders && !holders.complete ? "El RPC solo da los mayores holders: la cifra es un mínimo" : "Holders con saldo" },
+    { k: "ATH", v: ath > 0 ? fmtMoney(ath, solUsd) : "N/D", t: "Máximo indexado del market cap" },
+    { k: "Top 10", v: top10 === null ? "N/D" : `${top10.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %`, t: "Supply en los 10 mayores holders, sin la curva ni el pool" },
+    { k: holders && !holders.complete ? "Holders*" : "Holders", v: holders ? fmtNum(holders.count) : "N/D", t: holders && !holders.complete ? "El RPC solo da los mayores holders: la cifra es un mínimo" : "Holders con saldo" },
     { k: "Volumen", v: <LiveNumber value={lamToSol(stats?.volumeLamports ?? 0)} format={(x) => (solUsd ? fmtUsd(x * solUsd, true) : fmtSol(x, 1))} />, t: "Volumen de los trades indexados", cls: "hidden min-[82rem]:flex" },
   ];
 
