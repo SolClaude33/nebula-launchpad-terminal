@@ -682,3 +682,42 @@ test("E2E-23 · el Dashboard enseña los mismos trades y P&L que calcula la API"
   await page.getByRole("tab", { name: "Mejor P&L" }).click();
   await expect(page.getByRole("region", { name: "Mejores lanzamientos" })).toContainText("$LIVE");
 });
+
+test("v0.9 · informe persistente de ejecución en Live y Lanzamientos sobrevive recarga", async ({ page }) => {
+  const { liveMint } = shared.get();
+  await loginUi(page, `/t/${liveMint}`);
+  await expect(page.getByRole("region", { name: "Resumen del token" })).toContainText("$LIVE", { timeout: 25_000 });
+
+  // 1) Abrir pestaña «Informe» en el Live Workspace y verificar datos conciliados por firma
+  await page.getByRole("tab", { name: "Informe" }).click();
+  const reportPanel = page.locator("#panel-report");
+  await expect(reportPanel).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
+  await expect(reportPanel).toContainText("Bruto compra:");
+  await expect(reportPanel).toContainText("Fee red:");
+  await expect(reportPanel).toContainText(/neutra|favorable|adversa|Conciliada/);
+
+  // Expandir la primera fila de wallet para ver cotización previa, ejecución y tiempos
+  const firstWalletBtn = reportPanel.locator("table tbody button").first();
+  await firstWalletBtn.click();
+  await expect(firstWalletBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(reportPanel).toContainText("Cotización previa (intento enviado)");
+  await expect(reportPanel).toContainText("Ejecución y costes por firma");
+  await expect(reportPanel).toContainText("Tiempos, reintentos y motivo");
+
+  // Recargar la página y comprobar que el informe sigue consultable
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Resumen del token" })).toContainText("$LIVE", { timeout: 25_000 });
+  await page.getByRole("tab", { name: "Informe" }).click();
+  await expect(page.locator("#panel-report")).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
+
+  // 2) Abrir /launches, desplegar «Informe» del lanzamiento $LIVE y comprobar persistencia
+  await page.goto("/launches");
+  const liveRow = page.locator("li", { hasText: "$LIVE" }).first();
+  await expect(liveRow).toBeVisible({ timeout: 15_000 });
+  const toggleBtn = liveRow.getByRole("button", { name: "Informe" });
+  await toggleBtn.click();
+  await expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(liveRow).toContainText("Informe de ejecución por firma", { timeout: 15_000 });
+  await expect(liveRow).toContainText("Bruto compra:");
+  await expect(liveRow).toContainText(/neutra|favorable|adversa|Conciliada/);
+});

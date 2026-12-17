@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight, ClipboardList, Loader2, RefreshCw } from "lu
 import { Address } from "@/components/address";
 import { api, ApiError } from "@/lib/api";
 import { fmtSol, fmtTokens, timeAgo } from "@/lib/format";
-import { fmtMoney, lamToSol, toTokens, useLive } from "@/lib/live";
+import { fmtMoney, toTokens, useLive } from "@/lib/live";
 
 export type ReconciliationState = "reconciled" | "pending" | "unavailable";
 
@@ -198,11 +198,12 @@ function fmtAvgLamports(v: number | null | undefined): string {
 
 function fmtDeviation(pct: number | null | undefined, dir: StoredFill["priceDirection"]): { text: string; cls: string } | null {
   if (pct === null || pct === undefined || !Number.isFinite(pct)) return null;
-  const sign = pct > 0 ? "+" : "";
+  const clean = Math.abs(pct) < 0.005 ? 0 : pct;
+  const sign = clean > 0 ? "+" : "";
   const dirLabel = dir === "favorable" ? "favorable" : dir === "adverse" ? "adversa" : "neutra";
   const cls = dir === "favorable" ? "text-buy" : dir === "adverse" ? "text-sell" : "text-muted";
   return {
-    text: `${sign}${pct.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} % (${dirLabel})`,
+    text: `${sign}${clean.toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} % (${dirLabel})`,
     cls,
   };
 }
@@ -324,7 +325,7 @@ function EntryRow({
                     {entry.quote.projectedMarketCapLamports && (
                       <div className="flex justify-between gap-2">
                         <dt className="text-muted">MC proyectado al cotizar:</dt>
-                        <dd>{fmtMoney(lamToSol(entry.quote.projectedMarketCapLamports), solUsd)}</dd>
+                        <dd>{fmtMoney(entry.quote.projectedMarketCapLamports, solUsd)}</dd>
                       </div>
                     )}
                   </dl>

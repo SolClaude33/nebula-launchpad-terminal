@@ -532,7 +532,7 @@ describe("v0.8.0 · errores accionables 6002/6003 y pendiente vs fallida", () =>
           limit: p.lamports + p.lamports / 2n,
           slippagePct: p.slippagePct,
           priceImpactPct: 0.1,
-          marketCapLamports: buildCall === 1 ? 31_000_000_000n : 99_000_000_000n,
+          marketCapLamports: buildCall === 1 ? 31_000_000_000n : buildCall === 2 ? 42_000_000_000n : 99_000_000_000n,
           graduationPct: 5,
           complete: false,
         },
@@ -594,10 +594,41 @@ describe("v0.8.0 · errores accionables 6002/6003 y pendiente vs fallida", () =>
     expect(view2.status).toBe("FAILED");
     const diag2 = view2.items[0].diagnostic;
     expect(diag2.code).toBe("SIMULATION_FAILED");
-    // Nunca debe aparecer la cotización nueva (99_000_000_000) ni un quotedAt nuevo en esa tx antigua
-    expect(diag2.marketCapLamports).toBeUndefined();
-    expect(diag2.quotedAt).toBeUndefined();
-    expect(diag2.expectedOut).toBeUndefined();
+    // Al reanudar tras reinicio con persistencia, conserva la cotización original (42 SOL) y NUNCA atribuye la nueva (99 SOL)
+    expect(diag2.marketCapLamports).toBe("42000000000");
+    expect(diag2.marketCapLamports).not.toBe("99000000000");
+
+    // Y si tampoco existe registro persistido (historial anterior sin informe), nunca atribuye la cotización nueva
+    const order3Id = randomUUID();
+    const oldSig3 = "5OldTxSig333333333333333333333333333333333333333333";
+    let sendCount3 = 0;
+    chain.sender.send = async (_tx, opts) => {
+      sendCount3++;
+      if (sendCount3 === 1) {
+        a.ctx.db().prepare("INSERT INTO tx (idempotency_key, user_id, kind, status, signature, payer, created_at, updated_at) VALUES (?, ?, 'buy', 'SENT', ?, ?, ?, ?)").run(opts.idempotencyKey, a.ctx.uid, oldSig3, ws[0].address, Date.now(), Date.now());
+        return { status: "pending", signature: oldSig3, message: "Confirmación pendiente del envío anterior." };
+      }
+      return { status: "failed", code: "SIMULATION_FAILED", signature: oldSig3, message: "La transacción anterior falló en la cadena." };
+    };
+    await a.call("POST", "/api/trade", { id: order3Id, mint: fakeMint, side: "buy", walletIds: [wId], lamportsEach: "50000000", slippagePct: 50 });
+    let view3 = (await a.call("GET", `/api/trade/${order3Id}`)).json;
+    for (let i = 0; i < 40 && view3.status === "RUNNING"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      view3 = (await a.call("GET", `/api/trade/${order3Id}`)).json;
+    }
+    (a.ctx.trading as unknown as { diagnostics: Map<string, unknown> }).diagnostics.clear();
+    a.ctx.db().prepare("DELETE FROM kv WHERE key = ?").run(`exec-report:${a.ctx.uid}:order:${order3Id}`);
+    await a.call("POST", `/api/trade/${order3Id}/resume`);
+    view3 = (await a.call("GET", `/api/trade/${order3Id}`)).json;
+    for (let i = 0; i < 40 && view3.status === "RUNNING"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      view3 = (await a.call("GET", `/api/trade/${order3Id}`)).json;
+    }
+    const diag3 = view3.items[0].diagnostic;
+    expect(diag3.code).toBe("SIMULATION_FAILED");
+    expect(diag3.marketCapLamports).toBeUndefined();
+    expect(diag3.quotedAt).toBeUndefined();
+    expect(diag3.expectedOut).toBeUndefined();
 
     chain.adapter.buildBuyTx = origBuildBuy;
     chain.sender.send = origSend;

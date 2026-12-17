@@ -171,6 +171,7 @@ matrix("Lanzamientos", launchPlans, x => [
 ], [
   ...foreignPlans,
   ["GET", "/launches/:id", "leer", x => ({ param: x.id })],
+  ["GET", "/launches/:id/report", "informe", x => ({ param: x.id })],
   ["POST", "/launches/:id/execute", "ejecutar", x => ({ param: x.id })],
   ["POST", "/launches/:id/schedule", "programar", x => ({ param: x.id, body: { at: later() } })],
   ["POST", "/launches/:id/schedule/cancel", "cancelar", x => ({ param: x.scheduled })],
@@ -222,6 +223,7 @@ matrix("Órdenes, comisiones y rent", async ({ a, b }) => {
   return { ...x, y };
 }, x => ["/trade/" + x.order, "/rewards/" + x.claim, "/reclaim/" + x.rent], [
   ["GET", "/trade/:id", "orden", x => ({ param: x.order })],
+  ["GET", "/trade/:id/report", "informe", x => ({ param: x.order })],
   ["POST", "/trade/:id/resume", "reanudar", x => ({ param: x.order })],
   ["POST", "/trade/quote", "walletIds", x => ({ body: buy(x.mint, x.holder.id) })],
   ["POST", "/trade", "id repetido con wallet propia", x => ({ body: { ...buy(x.mint, x.y.holder.id), id: x.order } })],
@@ -538,6 +540,25 @@ describe("Unicidad y claves", () => {
 
 describe("Live", () => {
   // El mint es público. Los campos de cuenta se verifican con dos sesiones simultáneas.
+  covered.add("GET /api/live/:mint/report");
+  it("GET /live/:mint/report · cada cuenta ve solo sus lanzamientos, órdenes y wallets", async () => {
+    const { a, b } = await accounts();
+    const { mint, launchId, dev, holder, seller } = await history(a);
+    const buyer = await wallet(b, "Comprador B", "holder");
+    await post(b, "/dev/airdrop", { walletIds: [buyer.id], sol: 1 });
+    await trade(b, buy(mint, buyer.id));
+    const [repA, repB] = await Promise.all([get(a, `/live/${mint}/report`), get(b, `/live/${mint}/report`)]);
+    expect(repA.launches.some((l: { id: string }) => l.id === launchId)).toBe(true);
+    expect(repB.launches).toEqual([]);
+    expect(repB.orders.length).toBeGreaterThan(0);
+    const rawB = JSON.stringify(repB);
+    for (const secretVal of [launchId, dev.id, dev.label, holder.id, holder.label, seller.id, seller.label]) {
+      expect(rawB.includes(secretVal)).toBe(false);
+    }
+    const rawA = JSON.stringify(repA);
+    expect(rawA.includes(buyer.id)).toBe(false);
+    expect(rawA.includes(buyer.label)).toBe(false);
+  });
   for (const suffix of ["", "/holders", "/position"]) {
     covered.add("GET /api/live/:mint" + suffix);
     it("GET /live/:mint" + suffix + " · en paralelo y con caché caliente", async () => {
