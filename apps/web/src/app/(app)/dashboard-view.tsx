@@ -31,7 +31,7 @@ export type Dashboard = {
   bucket: "hour" | "day";
   launches: LaunchRow[];
   counts: { wallets: number; funders: number; launches: number; drafts: number };
-  indexing: { pending: number };
+  indexing: { pending: number; partial?: boolean };
   at: number;
 };
 
@@ -152,7 +152,11 @@ export function DashboardView() {
         </div>
       </div>
       {showUsd && <p className="mt-1 text-right text-[11px] text-faint">USD al precio actual (Pyth {fmtUsd(usd!, false)}); no hay precio histórico.</p>}
-      {data.indexing.pending > 0 && <p className="mt-2 text-[12px] text-warn">Indexando {data.indexing.pending} transacciones propias; las cifras se completan en unos segundos.</p>}
+      {data.indexing.pending > 0 ? (
+        <p className="mt-2 text-[12px] text-warn">Indexando {data.indexing.pending} transacciones propias; las cifras se completan en unos segundos.</p>
+      ) : data.indexing.partial ? (
+        <p className="mt-2 text-[12px] text-warn">Cifras parciales: faltan metadatos de red por confirmar para alguna transacción.</p>
+      ) : null}
 
       {/* El P&L del período en grande y su gráfico (acumulado o por intervalo) */}
       <section aria-label="P&L" className="mt-5 grid grid-cols-[minmax(0,1fr)_300px] gap-4">

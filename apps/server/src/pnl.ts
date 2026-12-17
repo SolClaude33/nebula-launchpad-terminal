@@ -30,8 +30,11 @@ export class Pnl {
   private prices = new Map<string, { at: number; v: TokenInfo | null; p: Promise<TokenInfo | null> | null }>();
   /** saldos por usuario (multiusuario: cada cuenta ve solo los de sus wallets) */
   private bal = new Map<string, { at: number; key: string; v: Map<string, bigint> }>();
-  /** Backoff por firma para tx FAILED que no aterrizaron en cadena (evita inanición de CONFIRMED y bucle RPC). */
-  private failedBackoff = new Map<string, { attempts: number; nextAt: number }>();
+  /** Backoff por firma para tx sin metadatos en RPC (evita inanición y bucles RPC sin inventar fee 0). */
+  private sigBackoff = new Map<string, { attempts: number; nextAt: number }>();
+  /** Cursores rotativos de paginación justa para no atascarse en los primeros N pendientes. */
+  private confirmedOffset = 0;
+  private failedOffset = 0;
 
   constructor(
     private db: () => DB,
@@ -61,7 +64,104 @@ export class Pnl {
     return (this.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL").get() as { n: number }).n;
   }
 
-  /** Lee de la cadena los envíos propios confirmados que aún no tienen fee real ni Δ SOL. Devuelve los que quedan. */
+  /** Envíos fallidos con firma cuya fee real en cadena aún no se ha podido verificar. */
+  pendingFailed(userId?: string) {
+    if (userId) return (this.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL AND user_id = ?").get(userId) as { n: number }).n;
+    // owner: recuento global del indexador (no devuelve datos de ninguna cuenta)
+    return (this.db().prepare("SELECT COUNT(*) AS n FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL").get() as { n: number }).n;
+  }
+
+  private bumpBackoff(sig: string, now: number, isFailed: boolean) {
+    const prev = this.sigBackoff.get(sig) ?? { attempts: 0, nextAt: 0 };
+    const attempts = Math.min(10, prev.attempts + 1);
+    const base = isFailed ? 15_000 : 10_000;
+    const cap = isFailed ? 1_800_000 : 300_000;
+    const delay = Math.min(cap, base * 2 ** (attempts - 1));
+    this.sigBackoff.set(sig, { attempts, nextAt: now + delay });
+  }
+
+  /** Selección justa y acotada por páginas con rotación determinista, saltando filas en backoff. */
+  private selectDueTxRows(
+    db: DB,
+    status: "CONFIRMED" | "FAILED",
+    cap: number,
+    now: number,
+  ): { k: string; status: string; signature: string; mint: string | null; user_id: string; updated_at: number }[] {
+    type PendingTxRow = { k: string; status: string; signature: string; mint: string | null; user_id: string; updated_at: number };
+    const pageSize = 200;
+    const maxScan = Math.max(1000, cap * 10);
+    // owner: indexador interno sobre todas las cuentas; cada fila se indexa únicamente con las wallets de su propio user_id
+    const sql =
+      status === "CONFIRMED"
+        ? "SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at ASC, idempotency_key ASC LIMIT ? OFFSET ?"
+        : "SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY updated_at DESC, idempotency_key DESC LIMIT ? OFFSET ?";
+    const stmt = db.prepare(sql);
+    const startOffset = status === "CONFIRMED" ? this.confirmedOffset : this.failedOffset;
+    const picked: PendingTxRow[] = [];
+    const seenKeys = new Set<string>();
+    let offset = startOffset;
+    let scanned = 0;
+    let wrapped = false;
+    let nextOffset = startOffset;
+
+    while (picked.length < cap && scanned < maxScan) {
+      const page = stmt.all(pageSize, offset) as PendingTxRow[];
+      if (page.length === 0) {
+        if (offset === 0 || wrapped) {
+          nextOffset = 0;
+          break;
+        }
+        offset = 0;
+        wrapped = true;
+        nextOffset = 0;
+        continue;
+      }
+      let consumedInPage = 0;
+      for (const r of page) {
+        consumedInPage++;
+        scanned++;
+        if (wrapped && offset + consumedInPage > startOffset) {
+          nextOffset = 0;
+          scanned = maxScan;
+          break;
+        }
+        if (seenKeys.has(r.k)) continue;
+        seenKeys.add(r.k);
+        const b = this.sigBackoff.get(r.signature);
+        if (!b || b.nextAt <= now) {
+          picked.push(r);
+          if (picked.length >= cap) {
+            nextOffset = offset + consumedInPage;
+            break;
+          }
+        }
+        if (scanned >= maxScan) {
+          nextOffset = offset + consumedInPage;
+          break;
+        }
+      }
+      if (picked.length >= cap || scanned >= maxScan) break;
+      if (page.length < pageSize) {
+        if (startOffset > 0 && !wrapped) {
+          offset = 0;
+          wrapped = true;
+          nextOffset = 0;
+        } else {
+          nextOffset = 0;
+          break;
+        }
+      } else {
+        offset += page.length;
+        nextOffset = offset;
+      }
+    }
+
+    if (status === "CONFIRMED") this.confirmedOffset = nextOffset;
+    else this.failedOffset = nextOffset;
+    return picked;
+  }
+
+  /** Lee de la cadena los envíos propios confirmados (y fallidos con firma) que aún no tienen fee real ni Δ SOL. Devuelve los confirmados pendientes. */
   indexOwn(max = 500): Promise<number> {
     this.indexing ??= this.doIndex(max).finally(() => (this.indexing = null));
     return this.indexing;
@@ -70,33 +170,19 @@ export class Pnl {
   private async doIndex(max: number) {
     const db = this.db();
     const now = this.clock();
-    // owner: el indexador recorre primero los envíos CONFIRMED (nunca bloqueados por FAILED no aterrizados)
-    // y en un lote aparte los FAILED recientes con backoff. Cada Δ SOL se mide con las wallets de SU dueño.
-    type PendingTxRow = { k: string; status: string; signature: string; mint: string | null; user_id: string; updated_at: number };
-    const confirmedRows = db
-      .prepare("SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at LIMIT ?")
-      .all(max) as PendingTxRow[];
-    const failedCap = Math.min(100, max);
-    const rawFailed = db
-      .prepare("SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY updated_at DESC LIMIT ?")
-      .all(failedCap * 2) as PendingTxRow[];
-    const failedRows = rawFailed
-      .filter((r) => {
-        const b = this.failedBackoff.get(r.signature);
-        return !b || b.nextAt <= now;
-      })
-      .slice(0, failedCap);
+    // Priorizar CONFIRMED (nunca bloqueados por FAILED sin metadatos) y avanzar con paginación justa en ambos conjuntos
+    const confirmedRows = this.selectDueTxRows(db, "CONFIRMED", max, now);
+    const failedCap = Math.min(50, max);
+    const failedRows = this.selectDueTxRows(db, "FAILED", failedCap, now);
     const rows = [...confirmedRows, ...failedRows];
-    if (rows.length === 0) return 0;
+    if (rows.length === 0) return this.pending();
     const chain = this.chain.get();
     const owners = new Map<string, Set<string>>();
     const ownOf = (uid: string) => owners.get(uid) ?? (owners.set(uid, new Set(ownAddresses(db, uid))), owners.get(uid)!);
-    // owner: actualiza por clave + firma exacta para que respuestas tardías nunca pisen otra firma
-    const updConfirmed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = COALESCE(?, tip_lamports), indexed_at = ? WHERE idempotency_key = ? AND signature = ?");
-    // owner: actualiza por clave + firma exacta la fila fallida en cadena
-    const updFailed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = 0, indexed_at = ? WHERE idempotency_key = ? AND signature = ?");
-    // owner: marca como resuelta sin fee una tx FAILED que nunca aterrizó en cadena tras expirar su ventana
-    const settleUnlanded = db.prepare("UPDATE tx SET chain_fee = 0, own_delta = 0, tip_lamports = 0, indexed_at = ? WHERE idempotency_key = ? AND signature = ? AND status = 'FAILED'");
+    // owner: actualiza por clave + firma exacta solo si aún no estaba indexada (evita duplicación y sobrescritura tardía)
+    const updConfirmed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = COALESCE(?, tip_lamports), indexed_at = ? WHERE idempotency_key = ? AND signature = ? AND indexed_at IS NULL");
+    // owner: actualiza por clave + firma exacta la fila fallida en cadena solo cuando llega evidencia real
+    const updFailed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = 0, indexed_at = ? WHERE idempotency_key = ? AND signature = ? AND indexed_at IS NULL");
     for (let i = 0; i < rows.length; i += 50) {
       const chunk = rows.slice(i, i + 50);
       const txs = await chain.reader.transactions(chunk.map((r) => r.signature));
@@ -104,20 +190,12 @@ export class Pnl {
       for (const r of chunk) {
         const t = bySig.get(r.signature);
         if (!t || t.fee === undefined || !t.deltas) {
-          if (r.status === "FAILED") {
-            const prev = this.failedBackoff.get(r.signature) ?? { attempts: 0, nextAt: 0 };
-            const attempts = prev.attempts + 1;
-            // Pasada la ventana de vida de un blockhash (>2 min) o tras 3 intentos sin evidencia, cerrar sin fee (0)
-            if (now - r.updated_at > 120_000 || attempts >= 3) {
-              settleUnlanded.run(now, r.k, r.signature);
-              this.failedBackoff.delete(r.signature);
-            } else {
-              this.failedBackoff.set(r.signature, { attempts, nextAt: now + attempts * 15_000 });
-            }
-          }
+          // La ausencia temporal de metadatos en el RPC NO prueba que la tx no aterrizó ni que la fee sea 0:
+          // mantener `indexed_at = NULL` y `chain_fee = NULL` (desconocido) con backoff exponencial acotado.
+          this.bumpBackoff(r.signature, now, r.status === "FAILED");
           continue;
         }
-        this.failedBackoff.delete(r.signature);
+        this.sigBackoff.delete(r.signature);
         let delta = 0n;
         const own = ownOf(r.user_id);
         for (const [a, d] of Object.entries(t.deltas)) if (own.has(a)) delta += d;
@@ -348,6 +426,9 @@ export class Pnl {
       .catch(() => null);
     const drafts = new Drafts(this.db).count(userId);
 
+    const pendingConfirmed = this.pending(userId);
+    const pendingUnverified = this.pendingFailed(userId);
+
     return {
       period,
       solUsd,
@@ -359,7 +440,7 @@ export class Pnl {
       bucket: bucketMs === HOUR ? ("hour" as const) : ("day" as const),
       launches,
       counts: { wallets: wallets.filter((w) => w.kind === "wallet").length, funders: wallets.filter((w) => w.kind === "funder").length, launches: launches.length, drafts },
-      indexing: { pending: this.pending(userId) },
+      indexing: { pending: pendingConfirmed, partial: pendingConfirmed > 0 || pendingUnverified > 0 },
       at: now,
     };
   }

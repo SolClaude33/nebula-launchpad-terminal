@@ -16,7 +16,7 @@ import type { RawTx } from "../src/chain/types";
 import { mergeSeconds, candlesOf, mcToValue, type Point } from "../../web/src/lib/live-candles";
 import { formatLiveAxisValue } from "../../web/src/lib/live-chart-math";
 import { createAdminReportGuard } from "../../web/src/lib/admin-report-guard";
-import { makeApp } from "./helpers";
+import { makeApp, buildTestApp, loginCookie, HOST, ORIGIN, tmpDir } from "./helpers";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
@@ -1029,8 +1029,7 @@ describe("v0.9 · Regresiones Ronda 1 Codex (recuperación, evidencia parcial, c
       expect(repLate.totals.networkFeeLamports).toBe("43000");
       expect(repLate.totals.jitoTipLamports).toBe("0");
 
-      // 3c) pnl.doIndex NO sufre inanición con FAILED antiguos que nunca aterrizaron en cadena
-      // Insertar 30 FAILED no aterrizados antiguos (>120s) + 1 CONFIRMED nuevo
+      // 3c) pnl.doIndex NO sufre inanición con FAILED antiguos sin metadatos en RPC y NUNCA inventa chain_fee = 0
       const oldTs = now - 300_000;
       for (let i = 0; i < 30; i++) {
         db.prepare(
@@ -1053,13 +1052,12 @@ describe("v0.9 · Regresiones Ronda 1 Codex (recuperación, evidencia parcial, c
       expect(freshRow.indexed_at).not.toBeNull();
       expect(freshRow.chain_fee).toBe(8_000);
 
-      // Los FAILED antiguos no aterrizados quedan cerrados con chain_fee = 0, tip = 0 para no repetir RPC infinitamente
-      const settledFail = db
-        .prepare("SELECT chain_fee, tip_lamports, indexed_at FROM tx WHERE idempotency_key = 'unlanded_fail_0' AND user_id = ?")
-        .get(userA) as { chain_fee: number | null; tip_lamports: number | null; indexed_at: number | null };
-      expect(settledFail.indexed_at).not.toBeNull();
-      expect(settledFail.chain_fee).toBe(0);
-      expect(settledFail.tip_lamports).toBe(0);
+      // Los FAILED sin respuesta del RPC permanecen desconocidos (NULL), sin inventar 0 ni bloquear nuevos CONFIRMED
+      const unknownFail = db
+        .prepare("SELECT chain_fee, indexed_at FROM tx WHERE idempotency_key = 'unlanded_fail_0' AND user_id = ?")
+        .get(userA) as { chain_fee: number | null; indexed_at: number | null };
+      expect(unknownFail.indexed_at).toBeNull();
+      expect(unknownFail.chain_fee).toBeNull();
     } finally {
       await app.close();
       rmSync(dataDir, { recursive: true, force: true });
@@ -1215,5 +1213,450 @@ describe("v0.9 · Regresiones Ronda 1 Codex (recuperación, evidencia parcial, c
     guard.setContext("1:admin1:mint:MintC");
     expect(tMintB.signal.aborted).toBe(true);
     expect(guard.isCurrent(tMintB, "admin1", "admin1")).toBe(false);
+  });
+});
+
+describe("v0.9 · Regresiones Ronda 2 Codex (Pnl.doIndex sin falsos ceros, convergencia informe/P&L y paginación justa sin inanición)", () => {
+  it("R2-1 · Pnl.doIndex no cierra en 0 un FAILED ausente temporalmente, expone estado parcial básico, recupera tras demora/reinicio y converge con informe", async () => {
+    const dataDir = tmpDir();
+    let fakeNow = 150_000;
+    const { app, ctx } = await buildTestApp({
+      profile: "test",
+      dataDir,
+      logToStdout: false,
+      chainMode: "mock",
+      clock: () => fakeNow,
+    });
+    try {
+      const userA = ctx.uid;
+      const db = ctx.db();
+      const chain = ctx.chain.get();
+      const wRes = await app.inject({
+        method: "POST",
+        url: "/api/wallets",
+        headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, "content-type": "application/json" },
+        payload: JSON.stringify({ count: 1, labelPrefix: "PnlR2", role: "trading" }),
+      });
+      const [w] = (wRes.json() as { wallets: { id: string; address: string }[] }).wallets;
+      const mint = "MintPnlR2Test111111111111111111111111111111";
+
+      // Caso reproducido por Codex: old FAILED (updated_at = 2, fee real 22_000) archivado + new CONFIRMED (fee 10_000, tip 500)
+      const sigOld = "sigOldFailed22k";
+      const sigNew = "sigNewConfirmed10k";
+      const sigOldViaReport = "sigOldViaReport17k";
+      db.prepare(
+        "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'FAILED', 22000, 99999, ?, ?, 2, 2, ?)",
+      ).run("trade:o1:w1:attempt:sigOldFailed22k", sigOld, w.address, mint, userA);
+      db.prepare(
+        "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'CONFIRMED', 10000, 500, ?, ?, 100000, 100000, ?)",
+      ).run("trade:o1:w1", sigNew, w.address, mint, userA);
+
+      let allowOld = false;
+      let allowOldReport = false;
+      const askedSigs: string[][] = [];
+      const origTxs = chain.reader.transactions;
+      chain.reader.transactions = async (sigs: string[]) => {
+        askedSigs.push([...sigs]);
+        const out: RawTx[] = [];
+        for (const s of sigs) {
+          if (s === sigNew) {
+            out.push({
+              signature: sigNew,
+              slot: 100,
+              blockTime: 100,
+              err: null,
+              logs: [],
+              fee: 10_000n,
+              deltas: { [w.address]: -10_500n },
+              jitoTipLamports: 500n,
+            });
+          } else if (s === sigOld && allowOld) {
+            out.push({
+              signature: sigOld,
+              slot: 99,
+              blockTime: 99,
+              err: { InstructionError: [0, { Custom: 6002 }] },
+              logs: [],
+              fee: 22_000n,
+              deltas: { [w.address]: -22_000n },
+              jitoTipLamports: 0n,
+            });
+          } else if (s === sigOldViaReport && allowOldReport) {
+            out.push({
+              signature: sigOldViaReport,
+              slot: 98,
+              blockTime: 98,
+              err: { InstructionError: [0, { Custom: 6002 }] },
+              logs: [],
+              fee: 17_000n,
+              deltas: { [w.address]: -17_000n },
+              jitoTipLamports: 0n,
+            });
+          }
+        }
+        return out;
+      };
+
+      try {
+        // t = 150_000: primer indexOwn recibe solo `sigNew`; `sigOld` queda desconocido (NULL, NO 0 definitivo)
+        await ctx.pnl.indexOwn();
+        const oldRow1 = db
+          .prepare("SELECT chain_fee, own_delta, indexed_at FROM tx WHERE signature = ? AND user_id = ?")
+          .get(sigOld, userA) as { chain_fee: number | null; own_delta: number | null; indexed_at: number | null };
+        expect(oldRow1.chain_fee).toBeNull();
+        expect(oldRow1.indexed_at).toBeNull();
+
+        const newRow1 = db
+          .prepare("SELECT chain_fee, tip_lamports, indexed_at FROM tx WHERE signature = ? AND user_id = ?")
+          .get(sigNew, userA) as { chain_fee: number | null; tip_lamports: number | null; indexed_at: number | null };
+        expect(newRow1.chain_fee).toBe(10_000);
+        expect(newRow1.tip_lamports).toBe(500);
+        expect(newRow1.indexed_at).toBe(150_000);
+
+        // El resumen P&L expone estado parcial básico (sin filtrar detalles de auditoría)
+        const sumPartial = await ctx.pnl.summary(userA, "all");
+        expect(sumPartial.indexing.pending).toBe(0);
+        expect(sumPartial.indexing.partial).toBe(true);
+        expect(sumPartial.totals.networkFeesLamports).toBe(10_000);
+        expect(sumPartial.totals.jitoLamports).toBe(500);
+
+        // t = 155_000 (dentro del backoff de 15 s): NO reintenta `sigOld` en bucle
+        fakeNow = 155_000;
+        const callsBefore = askedSigs.length;
+        await ctx.pnl.indexOwn();
+        expect(askedSigs.length).toBe(callsBefore);
+
+        // t = 450_000: el proveedor ya devuelve ambas -> indexOwn vuelve a preguntar por `sigOld` y suma 22_000 una sola vez
+        fakeNow = 450_000;
+        allowOld = true;
+        await ctx.pnl.indexOwn();
+        const oldRow2 = db
+          .prepare("SELECT chain_fee, tip_lamports, indexed_at FROM tx WHERE signature = ? AND user_id = ?")
+          .get(sigOld, userA) as { chain_fee: number | null; tip_lamports: number | null; indexed_at: number | null };
+        expect(oldRow2.chain_fee).toBe(22_000);
+        expect(oldRow2.tip_lamports).toBe(0);
+        expect(oldRow2.indexed_at).toBe(450_000);
+
+        // Llamada adicional no duplica la fee; P&L queda completo (`partial: false`) con 10_000 + 22_000 = 32_000 y tip 500
+        await ctx.pnl.indexOwn();
+        const sumComplete = await ctx.pnl.summary(userA, "all");
+        expect(sumComplete.indexing.partial).toBe(false);
+        expect(sumComplete.totals.networkFeesLamports).toBe(32_000);
+        expect(sumComplete.totals.jitoLamports).toBe(500);
+
+        // Convergencia informe -> P&L: otro intento previo fallido `sigOldViaReport` en backoff de Pnl se recupera
+        // al consultar el informe y sincroniza `tx` de inmediato para que informe y P&L coincidan
+        const launchId = "launch_conv_r2";
+        db.prepare(
+          "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'FAILED', 17000, 88888, ?, ?, 450000, 450000, ?)",
+        ).run("launch:conv:attempt:sigOldViaReport", sigOldViaReport, w.address, mint, userA);
+        db.prepare(
+          "INSERT INTO launch(id, user_id, mint, status, config, create_sig, created_at, updated_at) VALUES(?, ?, ?, 'DONE', ?, ?, 450000, 450000)",
+        ).run(
+          launchId,
+          userA,
+          mint,
+          JSON.stringify({ name: "Conv", symbol: "CNV", mode: "pro", devWalletId: w.id, devBuyLamports: "0", slippagePct: 20 }),
+          sigNew,
+        );
+        ctx.reports.recordLaunchItem(userA, launchId, mint, "dev", {
+          role: "dev",
+          walletId: w.id,
+          side: "buy",
+          signature: sigNew,
+          retries: 1,
+          priorAttempts: [
+            { signature: sigOldViaReport, code: "SLIPPAGE", programCode: 6002, errorCategory: "slippage_6002", reason: "Slippage", at: 449_000 },
+          ],
+        });
+
+        // Pnl falla al pedirlo primero y lo deja en backoff
+        await ctx.pnl.indexOwn();
+        expect((await ctx.pnl.summary(userA, "all")).indexing.partial).toBe(true);
+
+        // Ahora el RPC sirve `sigOldViaReport` durante la ventana de backoff de Pnl; consultar el informe lo recupera y actualiza `tx`
+        allowOldReport = true;
+        fakeNow = 452_000;
+        const rep = await ctx.reports.getLaunchReport(userA, launchId);
+        expect(rep.entries[0].priorAttempts[0].fill?.networkFeeLamports).toBe("17000");
+        const sumAfterRep = await ctx.pnl.summary(userA, "all");
+        expect(sumAfterRep.indexing.partial).toBe(false);
+        expect(sumAfterRep.totals.networkFeesLamports).toBe(49_000);
+        expect(sumAfterRep.totals.jitoLamports).toBe(500);
+        // Simulación de reinicio: un FAILED que quedó con `indexed_at = NULL` en SQLite sobrevive al reinicio
+        // y al arrancar una nueva instancia de la app con el mismo `dataDir` y RPC disponible se indexa exactamente una vez.
+        const sigRestart = "sigFailedAfterRestart19k";
+        db.prepare(
+          "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'buy', ?, 'FAILED', 19000, 77777, ?, ?, 451000, 451000, ?)",
+        ).run("trade:restart:attempt:sigRestart", sigRestart, w.address, mint, userA);
+        await ctx.pnl.indexOwn(); // RPC aún no devuelve sigRestart -> queda NULL (en backoff)
+        const preRestart = db
+          .prepare("SELECT chain_fee, indexed_at FROM tx WHERE signature = ? AND user_id = ?")
+          .get(sigRestart, userA) as { chain_fee: number | null; indexed_at: number | null };
+        expect(preRestart.chain_fee).toBeNull();
+        expect(preRestart.indexed_at).toBeNull();
+      } finally {
+        chain.reader.transactions = origTxs;
+      }
+      await app.close();
+
+      // Reiniciar la app sobre el mismo dataDir: la memoria de backoff arranca limpia y la tx FAILED pendiente se recupera
+      const reopened = await buildTestApp({
+        profile: "test",
+        dataDir,
+        logToStdout: false,
+        chainMode: "mock",
+        clock: () => fakeNow + 1_000,
+      });
+      try {
+        const db2 = reopened.ctx.db();
+        const chain2 = reopened.ctx.chain.get();
+        const origTxs2 = chain2.reader.transactions;
+        chain2.reader.transactions = async (sigs: string[]) => {
+          if (sigs.includes("sigFailedAfterRestart19k")) {
+            return [
+              {
+                signature: "sigFailedAfterRestart19k",
+                slot: 105,
+                blockTime: 105,
+                err: { InstructionError: [0, { Custom: 6002 }] },
+                logs: [],
+                fee: 19_000n,
+                deltas: { [w.address]: -19_000n },
+                jitoTipLamports: 0n,
+              },
+            ];
+          }
+          return [];
+        };
+        try {
+          await reopened.ctx.pnl.indexOwn();
+          const postRestart = db2
+            .prepare("SELECT chain_fee, tip_lamports, indexed_at FROM tx WHERE signature = ? AND user_id = ?")
+            .get("sigFailedAfterRestart19k", userA) as { chain_fee: number | null; tip_lamports: number | null; indexed_at: number | null };
+          expect(postRestart.chain_fee).toBe(19_000);
+          expect(postRestart.tip_lamports).toBe(0);
+          expect(postRestart.indexed_at).not.toBeNull();
+          const sumReopened = await reopened.ctx.pnl.summary(userA, "all");
+          expect(sumReopened.indexing.partial).toBe(false);
+          expect(sumReopened.totals.networkFeesLamports).toBe(68_000);
+          expect(sumReopened.totals.jitoLamports).toBe(500);
+        } finally {
+          chain2.reader.transactions = origTxs2;
+        }
+      } finally {
+        await reopened.app.close();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("R2-2 · doReconcilePendingDb progresa con paginación justa tras >1 lote bloqueado y filas sin address en órdenes y launch_buy (usuario normal), aplica backoff a fills parciales y rota cortes de 200", async () => {
+    const dataDir = tmpDir();
+    let fakeNow = 1_000_000;
+    const { app, ctx } = await buildTestApp({
+      profile: "test",
+      dataDir,
+      logToStdout: false,
+      chainMode: "mock",
+      clock: () => fakeNow,
+    });
+    try {
+      const db = ctx.db();
+      const chain = ctx.chain.get();
+      const bob = await ctx.auth.createUser({ username: "bob_r2_fair", password: "correct horse battery staple", role: "user", mustChangePassword: false }, ctx.uid);
+      const bobCookie = await loginCookie(app, "bob_r2_fair", "correct horse battery staple");
+      const bobWRes = await app.inject({
+        method: "POST",
+        url: "/api/wallets",
+        headers: { host: HOST, origin: ORIGIN, cookie: bobCookie, "content-type": "application/json" },
+        payload: JSON.stringify({ count: 1, labelPrefix: "BobFair", role: "trading" }),
+      });
+      const [bobW] = (bobWRes.json() as { wallets: { id: string; address: string }[] }).wallets;
+      const mint = "MintFairQueueR21111111111111111111111111111";
+
+      // 1) 65 órdenes recientes sin datos (> 1 lote de 50) + 10 filas con wallet inexistente (address NULL) + 1 orden antigua resoluble de usuario normal `bob`
+      for (let i = 0; i < 65; i++) {
+        const oid = `ord_blk_${i}`;
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(oid, bob.id, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), 900_000 + i, 900_000 + i);
+        db.prepare(
+          "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, ?, '1000000', 'OK', ?, NULL)",
+        ).run(oid, bobW.id, `sigOrdBlk_${i}`);
+      }
+      for (let i = 0; i < 10; i++) {
+        const oid = `ord_noaddr_${i}`;
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(oid, bob.id, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), 950_000 + i, 950_000 + i);
+        db.prepare(
+          "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, 'missing-wallet-id', '1000000', 'OK', ?, NULL)",
+        ).run(oid, `sigNoAddr_${i}`);
+      }
+      const sigBobOldest = "sigBobOldestResolvable";
+      db.prepare(
+        "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES('ord_bob_oldest', ?, ?, 'sell', 'COMPLETED', ?, 500000, 500000)",
+      ).run(bob.id, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }));
+      db.prepare(
+        "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES('ord_bob_oldest', 0, ?, '3000000', 'OK', ?, NULL)",
+      ).run(bobW.id, sigBobOldest);
+
+      // 2) 1 orden cuya tx SÍ existe en RPC pero devuelve fill parcial (solo tokenDeltas, sin deltas de SOL ni evento)
+      const sigPartial = "sigPartialFillBackoff";
+      db.prepare(
+        "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES('ord_partial_bo', ?, ?, 'sell', 'COMPLETED', ?, 990000, 990000)",
+      ).run(bob.id, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }));
+      db.prepare(
+        "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES('ord_partial_bo', 0, ?, '2000000', 'OK', ?, NULL)",
+      ).run(bobW.id, sigPartial);
+
+      // 3) 65 launch_buy recientes sin datos (> 1 lote de 50) + 1 launch_buy antiguo resoluble de `bob`
+      const lid = "launch_fair_bob";
+      db.prepare(
+        "INSERT INTO launch(id, user_id, mint, status, config, create_sig, created_at, updated_at) VALUES(?, ?, ?, 'DONE', ?, 'sigCreateFair', 900000, 900000)",
+      ).run(lid, bob.id, mint, JSON.stringify({ name: "Fair", symbol: "FAIR", mode: "pro", devWalletId: bobW.id, devBuyLamports: "0", slippagePct: 20 }));
+      for (let i = 0; i < 65; i++) {
+        db.prepare(
+          "INSERT INTO launch_buy(launch_id, ord, role, wallet_id, lamports, status, tokens, signature) VALUES(?, ?, 'snipe', ?, 50000000, 'OK', NULL, ?)",
+        ).run(lid, i, bobW.id, `sigLbBlk_${i}`);
+      }
+      const lidOld = "launch_fair_bob_old";
+      const sigLaunchOldest = "sigLaunchOldestResolvable";
+      db.prepare(
+        "INSERT INTO launch(id, user_id, mint, status, config, create_sig, created_at, updated_at) VALUES(?, ?, ?, 'DONE', ?, 'sigCreateOld', 500000, 500000)",
+      ).run(lidOld, bob.id, mint, JSON.stringify({ name: "Old", symbol: "OLD", mode: "pro", devWalletId: bobW.id, devBuyLamports: "0", slippagePct: 20 }));
+      db.prepare(
+        "INSERT INTO launch_buy(launch_id, ord, role, wallet_id, lamports, status, tokens, signature) VALUES(?, 0, 'snipe', ?, 50000000, 'OK', NULL, ?)",
+      ).run(lidOld, bobW.id, sigLaunchOldest);
+
+      const sigQueries = new Map<string, number>();
+      const origTxs = chain.reader.transactions;
+      const origParse = chain.adapter.parseEvents;
+      chain.reader.transactions = async (sigs: string[]) => {
+        for (const s of sigs) sigQueries.set(s, (sigQueries.get(s) ?? 0) + 1);
+        const out: RawTx[] = [];
+        for (const s of sigs) {
+          if (s === sigBobOldest) {
+            out.push({
+              signature: sigBobOldest,
+              slot: 600,
+              blockTime: 600,
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [bobW.address]: 87_000n },
+              tokenDeltas: { [bobW.address]: { [mint]: -3_000_000n } },
+            });
+          } else if (s === sigLaunchOldest) {
+            out.push({
+              signature: sigLaunchOldest,
+              slot: 601,
+              blockTime: 601,
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [bobW.address]: -50_005_000n },
+              tokenDeltas: { [bobW.address]: { [mint]: 4_200_000n } },
+            });
+          } else if (s === sigPartial) {
+            // Tx presente pero evidencia parcial (solo tokenDeltas, sin deltas de SOL ni evento)
+            out.push({
+              signature: sigPartial,
+              slot: 602,
+              blockTime: 602,
+              err: null,
+              logs: [],
+              tokenDeltas: { [bobW.address]: { [mint]: -2_000_000n } },
+            });
+          }
+        }
+        return out;
+      };
+      chain.adapter.parseEvents = (tx: RawTx) => {
+        if (tx.signature === sigBobOldest) {
+          return [{ kind: "trade", index: 0, venue: "curve", mint, side: "sell", lamports: 92_000n, feeLamports: 900n, tokens: 3_000_000n, user: bobW.address, ts: fakeNow, marketCapLamports: 30_000_000_000n }];
+        }
+        if (tx.signature === sigLaunchOldest) {
+          return [{ kind: "trade", index: 0, venue: "curve", mint, side: "buy", lamports: 50_000_000n, feeLamports: 500_000n, tokens: 4_200_000n, user: bobW.address, ts: fakeNow, marketCapLamports: 30_000_000_000n }];
+        }
+        return [];
+      };
+
+      try {
+        // 12 pasadas separadas por 15 s simulados (0..165 s) SIN abrir ningún informe admin
+        for (let step = 0; step < 12; step++) {
+          await ctx.reports.reconcilePendingDb(50);
+          fakeNow += 15_000;
+        }
+
+        // Ambas firmas antiguas (detrás de 65 bloqueadas + 10 sin address) fueron alcanzadas y conciliadas para usuario normal
+        const ordRow = db.prepare("SELECT result FROM trade_order_item WHERE order_id = 'ord_bob_oldest'").get() as { result: string | null };
+        expect(ordRow.result).toBe("87000");
+        const lbRow = db.prepare("SELECT tokens FROM launch_buy WHERE launch_id = ?").get(lidOld) as { tokens: string | null };
+        expect(lbRow.tokens).toBe("4200000");
+
+        // Las filas sin address nunca se enviaron al RPC
+        expect(sigQueries.get("sigNoAddr_0") ?? 0).toBe(0);
+
+        // El fill parcial respetó backoff exponencial (15s, +30s, +60s, +120s): en 12 pasadas cada 15 s (0..165 s)
+        // solo se consultó exactamente 4 veces (t=0, 15, 45, 105) y se saltó en las otras 8
+        const partialCount = sigQueries.get(sigPartial) ?? 0;
+        expect(partialCount).toBe(4);
+
+        // Modo a demanda con >200 firmas: corte de 200 rota hacia las no probadas en la segunda consulta
+        const oid210 = "ord_ondemand_210";
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(oid210, ctx.uid, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), fakeNow, fakeNow);
+        const admWRes = await app.inject({
+          method: "POST",
+          url: "/api/wallets",
+          headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, "content-type": "application/json" },
+          payload: JSON.stringify({ count: 1, labelPrefix: "Adm210", role: "trading" }),
+        });
+        const [adminW] = (admWRes.json() as { wallets: { id: string; address: string }[] }).wallets;
+        for (let i = 0; i < 205; i++) {
+          db.prepare(
+            "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, ?, ?, '1000', 'OK', ?, NULL)",
+          ).run(oid210, i, adminW.id, i === 204 ? "sigTail205" : `sigHead200_${i}`);
+        }
+        const prevTx2 = chain.reader.transactions;
+        chain.reader.transactions = async (sigs: string[]) => {
+          const out = await prevTx2(sigs);
+          if (sigs.includes("sigTail205")) {
+            out.push({
+              signature: "sigTail205",
+              slot: 700,
+              blockTime: 700,
+              err: null,
+              logs: [],
+              fee: 5_000n,
+              deltas: { [adminW.address]: 55_000n },
+              tokenDeltas: { [adminW.address]: { [mint]: -1_000n } },
+            });
+          }
+          return out;
+        };
+        const prevParse2 = chain.adapter.parseEvents;
+        chain.adapter.parseEvents = (tx: RawTx) => {
+          if (tx.signature === "sigTail205") {
+            return [{ kind: "trade", index: 0, venue: "curve", mint, side: "sell", lamports: 60_000n, feeLamports: 600n, tokens: 1_000n, user: adminW.address, ts: fakeNow, marketCapLamports: 30_000_000_000n }];
+          }
+          return prevParse2(tx);
+        };
+        await ctx.reports.getOrderReport(ctx.uid, oid210);
+        const rep2 = await ctx.reports.getOrderReport(ctx.uid, oid210);
+        expect(rep2.entries[204].fill.reconciliation).toBe("reconciled");
+        expect(rep2.entries[204].fill.resultValue).toBe("55000");
+      } finally {
+        chain.reader.transactions = origTxs;
+        chain.adapter.parseEvents = origParse;
+      }
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
