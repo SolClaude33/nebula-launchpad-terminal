@@ -117,7 +117,17 @@ export async function runOrder(req: OrderRequest, source: "ticket" | "instant") 
   const failed = v.items.filter((i) => i.status === "FAILED").length;
   const skipped = v.items.filter((i) => i.status === "SKIPPED").length;
   const pending = v.items.filter((i) => i.status === "PENDING").length;
-  const got = ok.reduce((a, i) => a + Number(i.result ?? 0), 0);
+  const reconciledOk = ok.filter((i) => i.result !== null);
+  const allReconciled = ok.length > 0 && reconciledOk.length === ok.length;
+  const gotBig = reconciledOk.reduce((a, i) => a + BigInt(i.result ?? "0"), 0n);
+  const gotSummary =
+    ok.length === 0
+      ? ""
+      : allReconciled
+        ? ` · ${buy ? `${fmtTokens(toTokens(gotBig.toString(), decimals))} tokens` : fmtSol(lamToSol(gotBig.toString()), 4)}`
+        : reconciledOk.length > 0
+          ? ` · ${buy ? `${fmtTokens(toTokens(gotBig.toString(), decimals))} tokens` : fmtSol(lamToSol(gotBig.toString()), 4)} (${ok.length - reconciledOk.length} por conciliar)`
+          : " · por conciliar";
   const where = source === "instant" ? "Instant Trade" : `Ticket · ${req.mode === "staggered" ? "escalonado" : "en paralelo"}`;
 
   if (failed > 0 || pending > 0) {
@@ -133,11 +143,11 @@ export async function runOrder(req: OrderRequest, source: "ticket" | "instant") 
   toast({
     tone: pending ? "warn" : ok.length === 0 ? "error" : failed || skipped ? "warn" : buy ? "buy" : "sell",
     title: pending ? `${buy ? "Compra" : "Venta"} en pausa · confirmación pendiente` : `${buy ? "Compra" : "Venta"} · ${ok.length}/${v.items.length} wallets entraron`,
-    body: `${where}${ok.length ? ` · ${buy ? `${fmtTokens(toTokens(got, decimals))} tokens` : fmtSol(lamToSol(got), 4)}` : ""}${failed ? ` · ${failed} fallaron` : ""}${skipped ? ` · ${skipped} omitidas` : ""}${pending ? " · reanúdala desde el aviso de pausa" : ""}`,
+    body: `${where}${gotSummary}${failed ? ` · ${failed} fallaron` : ""}${skipped ? ` · ${skipped} omitidas` : ""}${pending ? " · reanúdala desde el aviso de pausa" : ""}`,
     lines: v.items.map((i) => ({
       label: i.label,
       status: i.status === "OK" ? "ok" : i.status === "FAILED" ? "failed" : i.status === "SKIPPED" ? "skipped" : "pending",
-      detail: i.status === "OK" ? (i.result ? (buy ? `${fmtTokens(toTokens(i.result, decimals))} tokens` : fmtSol(lamToSol(i.result), 4)) : "confirmada") : (i.reason ?? (i.status === "PENDING" ? "Pendiente de confirmar" : undefined)),
+      detail: i.status === "OK" ? (i.result !== null ? (buy ? `${fmtTokens(toTokens(i.result, decimals))} tokens` : fmtSol(lamToSol(i.result), 4)) : "confirmada · por conciliar") : (i.reason ?? (i.status === "PENDING" ? "Pendiente de confirmar" : undefined)),
     })),
   });
   void refreshLive();

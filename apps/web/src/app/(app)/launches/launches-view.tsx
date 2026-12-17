@@ -5,12 +5,13 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Archive, ArchiveRestore, ArrowUpRight, FilePen, Loader2, Play, Plus, Rocket, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowUpRight, ChevronDown, ChevronRight, ClipboardList, FilePen, Loader2, Play, Plus, Rocket, Trash2 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fmtSol, shortAddr, timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { QuickLaunch } from "@/components/launch/quick-launch";
 import { TokenAvatar } from "@/components/token-avatar";
+import { LaunchReportPanel } from "@/components/live/execution-report-view";
 
 type LaunchItem = {
   id: string;
@@ -85,6 +86,7 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
   const [items, setItems] = useState<LaunchItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [openReportId, setOpenReportId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -143,37 +145,51 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
           {items?.map((l) => {
             const st = STATUS[l.status] ?? STATUS.PREPARED;
             const live = ["DONE", "BUYING", "CREATED", "PAUSED"].includes(l.status) && l.createSignature;
+            const reportOpen = openReportId === l.id;
             return (
-              <li key={l.id} className="panel hover-glow flex items-center gap-4 p-4">
-                <TokenAvatar mint={l.createSignature ? l.mint : null} symbol={l.symbol} size={40} />
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-2 text-[14px] font-medium">
-                    ${l.symbol} <span className="truncate font-normal text-muted">{l.name}</span>
-                    <span className={`chip h-5 ${st.cls}`}>{st.label}</span>
-                  </p>
-                  <p className="num mt-0.5 text-[11.5px] text-faint">
-                    {shortAddr(l.mint)} · {l.mode !== "manual" ? `${l.mode === "pro" ? "Pro" : "Quick"} · ${l.buys.ok}/${l.holders} compras${l.buys.failed ? ` · ${l.buys.failed} fallidas` : ""}${l.buys.skipped ? ` · ${l.buys.skipped} omitidas` : ""}` : "Manual"} · dev buy {fmtSol(Number(l.devBuyLamports) / 1e9, 3)} ·{" "}
-                    {l.status === "SCHEDULED" && l.scheduledAt ? `programado ${new Date(l.scheduledAt).toLocaleString("es-ES")}` : `hace ${timeAgo(l.createdAt)}`}
-                  </p>
-                  {l.error && <p className="mt-1 truncate text-[12px] text-sell" title={l.error}>{l.error}</p>}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {l.status === "PAUSED" && (
-                    <button onClick={() => act(l.id, "resume")} disabled={busy === l.id} className="btn h-8 px-3 text-[12px]">
-                      {busy === l.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />} Reanudar
+              <li key={l.id} className="panel hover-glow overflow-hidden">
+                <div className="flex items-center gap-4 p-4">
+                  <TokenAvatar mint={l.createSignature ? l.mint : null} symbol={l.symbol} size={40} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 text-[14px] font-medium">
+                      ${l.symbol} <span className="truncate font-normal text-muted">{l.name}</span>
+                      <span className={`chip h-5 ${st.cls}`}>{st.label}</span>
+                    </p>
+                    <p className="num mt-0.5 text-[11.5px] text-faint">
+                      {shortAddr(l.mint)} · {l.mode !== "manual" ? `${l.mode === "pro" ? "Pro" : "Quick"} · ${l.buys.ok}/${l.holders} compras${l.buys.failed ? ` · ${l.buys.failed} fallidas` : ""}${l.buys.skipped ? ` · ${l.buys.skipped} omitidas` : ""}` : "Manual"} · dev buy {fmtSol(Number(l.devBuyLamports) / 1e9, 3)} ·{" "}
+                      {l.status === "SCHEDULED" && l.scheduledAt ? `programado ${new Date(l.scheduledAt).toLocaleString("es-ES")}` : `hace ${timeAgo(l.createdAt)}`}
+                    </p>
+                    {l.error && <p className="mt-1 truncate text-[12px] text-sell" title={l.error}>{l.error}</p>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      aria-expanded={reportOpen}
+                      onClick={() => setOpenReportId(reportOpen ? null : l.id)}
+                      className="btn h-8 px-2.5 text-[12px]"
+                    >
+                      <ClipboardList className="size-3.5" aria-hidden />
+                      Informe
+                      {reportOpen ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
                     </button>
-                  )}
-                  {live && (
-                    <Link href={`/t/${l.mint}`} className="btn h-8 px-3 text-[12px]">
-                      <ArrowUpRight className="size-3.5" aria-hidden /> Abrir en Live
-                    </Link>
-                  )}
-                  {!["CREATING", "CREATED", "BUYING"].includes(l.status) && (
-                    <button onClick={() => act(l.id, archived ? "unarchive" : "archive")} disabled={busy === l.id} className="btn btn-ghost size-8 p-0" aria-label={archived ? `Recuperar $${l.symbol}` : `Archivar $${l.symbol}`} title={archived ? "Recuperar" : "Archivar"}>
-                      {archived ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
-                    </button>
-                  )}
+                    {l.status === "PAUSED" && (
+                      <button onClick={() => act(l.id, "resume")} disabled={busy === l.id} className="btn h-8 px-3 text-[12px]">
+                        {busy === l.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />} Reanudar
+                      </button>
+                    )}
+                    {live && (
+                      <Link href={`/t/${l.mint}`} className="btn h-8 px-3 text-[12px]">
+                        <ArrowUpRight className="size-3.5" aria-hidden /> Abrir en Live
+                      </Link>
+                    )}
+                    {!["CREATING", "CREATED", "BUYING"].includes(l.status) && (
+                      <button onClick={() => act(l.id, archived ? "unarchive" : "archive")} disabled={busy === l.id} className="btn btn-ghost size-8 p-0" aria-label={archived ? `Recuperar $${l.symbol}` : `Archivar $${l.symbol}`} title={archived ? "Recuperar" : "Archivar"}>
+                        {archived ? <ArchiveRestore className="size-3.5" /> : <Archive className="size-3.5" />}
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {reportOpen && <LaunchReportPanel launchId={l.id} />}
               </li>
             );
           })}

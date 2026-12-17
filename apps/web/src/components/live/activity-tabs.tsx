@@ -5,9 +5,10 @@ import { ArrowDownRight, ArrowUpRight, Star, Zap } from "lucide-react";
 import { Address } from "@/components/address";
 import { fmtMoney, lamToSol, toTokens, useLive } from "@/lib/live";
 import { WalletsPanel } from "@/components/live/wallets-panel";
+import { MintExecutionReportPanel } from "@/components/live/execution-report-view";
 import { fmtPct, fmtTokens, timeAgo } from "@/lib/format";
 
-type Tab = "wallets" | "holders" | "trades";
+type Tab = "wallets" | "holders" | "trades" | "report";
 type TradeFilter = "all" | "own" | "dev" | "ext";
 
 const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice(1) : "N/D");
@@ -16,6 +17,7 @@ const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice
 export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInstant: () => void }) {
   const [tab, setTab] = useState<Tab>("wallets");
   const [filter, setFilter] = useState<TradeFilter>("all");
+  const mint = useLive((s) => s.mint);
   const holders = useLive((s) => s.holders);
   const walletsCount = useLive((s) => s.position?.items.length ?? 0);
   const tradesCount = useLive((s) => s.stats?.trades);
@@ -24,6 +26,7 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
     { id: "wallets", label: "Mis wallets", count: walletsCount },
     { id: "holders", label: "Holders", count: holders?.count },
     { id: "trades", label: "Todos los trades", count: tradesCount },
+    { id: "report", label: "Informe" },
   ];
 
   return (
@@ -70,6 +73,7 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
         {tab === "wallets" && <WalletsPanel />}
         {tab === "holders" && <HoldersTable />}
         {tab === "trades" && <TradesTable filter={filter} />}
+        {tab === "report" && mint && <MintExecutionReportPanel mint={mint} />}
       </div>
     </div>
   );
