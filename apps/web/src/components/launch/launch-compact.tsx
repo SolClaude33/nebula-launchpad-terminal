@@ -20,19 +20,23 @@ const MODES = [
   ["manual", "Manual", "Solo la dev", Rocket],
 ] as const;
 
-export function LaunchCompact({ clone, goto }: { clone: ReturnType<typeof useClone>; goto: (step: number, field?: string) => void }) {
+export function LaunchCompact({ clone, onFallbackGuided }: { clone: ReturnType<typeof useClone>; onFallbackGuided: (step: number, field?: string) => void }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
   const buys = buysAfterCreate(d);
   const [planView, setPlanView] = useState<PlanView>("chart");
 
-  // En modo compacto, «Corregir» hace scroll directo al campo en esta misma pantalla
-  const focusHere = (_step: number, field?: string) => {
-    if (!field) return;
-    const el = document.getElementById(field);
-    el?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-    (el?.matches("input,textarea,select,button,[tabindex]") ? el : el?.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
+  // En modo compacto, «Corregir» enfoca el campo si está montado aquí; si no existe (p. ej. #devWallet, #bundle, #funding),
+  // cambia automáticamente a Guiado en el paso correcto para que nunca sea un no-op.
+  const focusHere = (step: number, field?: string) => {
+    const el = field ? document.getElementById(field) : null;
+    if (el) {
+      el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      (el.matches("input,textarea,select,button,[tabindex]") ? el : el.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
+      return;
+    }
+    onFallbackGuided(step, field);
   };
 
   return (
@@ -95,7 +99,7 @@ export function LaunchCompact({ clone, goto }: { clone: ReturnType<typeof useClo
           <LaunchEstimates />
         </div>
         <LaunchCostBreakdown />
-        <button type="button" onClick={() => goto(5)} className="sr-only">
+        <button type="button" onClick={() => onFallbackGuided(5)} className="sr-only">
           Ver en modo guiado
         </button>
       </aside>

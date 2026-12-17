@@ -1,4 +1,5 @@
-// Lógica pura de espaciado limitado, escala Y adaptativa honesta y formateo de eje sin etiquetas repetidas.
+// Lógica pura de espaciado limitado, escala Y adaptativa honesta, precisión de serie para microprecios
+// y formateo de eje sin etiquetas repetidas (representación normalizada para evitar off-by-one y acarreos).
 // Compartida entre el gráfico Live (`price-chart.tsx`) y la simulación del plan (`plan-chart.tsx`).
 
 export const DEFAULT_BAR_SPACING = 10;
@@ -66,6 +67,29 @@ export function computeAdaptivePriceRange(
   return { minValue: lo, maxValue: hi };
 }
 
+/**
+ * `priceFormat` (`precision` y `minMove`) para `CandlestickSeries`: imprescindible en modo `Precio`,
+ * donde los tokens de Pump.fun cotizan en microprecios (~1e-6 USD / ~1e-8 SOL) y el `minMove` por defecto
+ * de lightweight-charts (`0.01`) colapsaría todas las etiquetas del eje Y.
+ */
+export function computeSeriesPriceFormat(
+  metric: "mc" | "price",
+  minValue: number,
+  maxValue: number,
+): { type: "price"; precision: number; minMove: number } {
+  const ref = Math.max(Math.abs(maxValue), Math.abs(minValue), 0);
+  if (metric === "mc") {
+    if (!(ref > 0) || ref >= 100) return { type: "price", precision: 2, minMove: 0.01 };
+    const precision = ref >= 1 ? 3 : 4;
+    return { type: "price", precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+  }
+  if (!(ref > 0)) return { type: "price", precision: 8, minMove: 1e-8 };
+  const span = Math.max(Math.abs(maxValue - minValue), ref * 0.08);
+  const step = Math.max(span / 12, ref * 1e-4);
+  const precision = Math.min(12, Math.max(4, Math.ceil(-Math.log10(step)) + 1));
+  return { type: "price", precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+}
+
 const SUB = "₀₁₂₃₄₅₆₇₈₉";
 const toSub = (n: number) => String(n).split("").map((d) => SUB[Number(d)]).join("");
 
@@ -77,7 +101,9 @@ function decimalsForStep(step: number, minDec: number, maxDec: number) {
 
 /**
  * Formatea una etiqueta del eje Y o tooltip adaptando la precisión al rango visible (`span`)
- * para evitar etiquetas repetidas por redondeo (p. ej. `$5K` varias veces seguidas).
+ * para evitar etiquetas repetidas por redondeo.
+ * En microprecios usa representación científica normalizada (`toExponential`) para evitar
+ * errores de `Math.log10`, ceros espurios (`0,0₄016`) y acarreos entre órdenes de magnitud (`9,999 -> 10`).
  */
 export function formatAxisValue(
   value: number,
@@ -97,11 +123,24 @@ export function formatAxisValue(
       const dec = decimalsForStep(step, 3, 5);
       return `${prefix}${value.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
     }
-    const zeros = Math.max(0, Math.floor(-Math.log10(value)) - 1);
-    const rel = step / value;
-    const sigDigits = rel < 0.005 ? 5 : rel < 0.03 ? 4 : 3;
-    const scaled = Math.round(value * 10 ** (zeros + sigDigits));
-    const digits = String(scaled).padStart(sigDigits, "0").slice(0, sigDigits);
+
+    // Microprecio (< 0,01): elegir cifras significativas suficientes para distinguir ticks a distancia `step`
+    const valExp = Math.floor(Math.log10(value));
+    const stepExp = step > 0 && Number.isFinite(step) ? Math.floor(Math.log10(step)) : valExp - 2;
+    const sigDigits = Math.max(3, Math.min(6, valExp - stepExp + 1));
+
+    // Normalizar tras redondear a `sigDigits` cifras significativas (maneja cambios de orden de magnitud automáticamente)
+    const [mantStr, expPart] = value.toExponential(sigDigits - 1).split("e");
+    const exp = Number(expPart);
+    if (exp >= -2) {
+      // El redondeo cruzó hacia >= 0,01
+      const rounded = Number(`${mantStr}e${exp}`);
+      const dec = decimalsForStep(step, 3, 5);
+      return `${prefix}${rounded.toLocaleString("es-ES", { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
+    }
+    const zeros = -exp - 1; // 1.6e-6 -> exp=-6 -> 5 ceros tras la coma: 0,0000016 -> 0,0₅16
+    const rawDigits = mantStr.replace(".", "");
+    const digits = rawDigits.replace(/0+$/, "") || rawDigits[0];
     if (zeros < 3) return `${prefix}0,${"0".repeat(zeros)}${digits}${suffix}`;
     return `${prefix}0,0${toSub(zeros)}${digits}${suffix}`;
   }

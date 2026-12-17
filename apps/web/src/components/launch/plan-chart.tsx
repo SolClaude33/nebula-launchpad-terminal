@@ -70,6 +70,20 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
   const [playing, setPlaying] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null); // null = completo; número = ms (en time) o índice 1..N (en op)
   const [maximized, setMaximized] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+
+  const openModal = useCallback(() => {
+    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMaximized(true);
+  }, []);
+
+  const closeModal = useCallback(() => {
+    setMaximized(false);
+    const prev = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    if (prev && prev.isConnected) requestAnimationFrame(() => prev.focus());
+  }, []);
 
   const mcText = useCallback((lamports: string | bigint) => (usd ? fmtMc((Number(lamports) / 1e9) * solUsd!) : fmtLamports(BigInt(lamports), 1)), [usd, solUsd]);
   const label = useCallback((a: SimActor | undefined) => (a ? (byId.get(a.walletId)?.label ?? a.badge) : "N/D"), [byId]);
@@ -86,17 +100,48 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
     setCursor(null);
   }, [pointsKey, axisMode]);
 
-  // Cerrar el modal maximizado con Escape sin cerrar el asistente
+  // Modal accesible de verdad (<dialog>.showModal() deja inert todo el fondo, incluido «Lanzar»),
+  // captura y devuelve foco y cierra con Escape sin propagar al asistente.
   useEffect(() => {
-    if (!maximized) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+    const dlg = dialogRef.current;
+    if (!maximized || !dlg) return;
+    if (!dlg.open) dlg.showModal();
+    const restoreBtn = dlg.querySelector<HTMLElement>('button[aria-label="Restaurar gráfico simulado"]');
+    restoreBtn?.focus();
+
+    const onCancel = (e: Event) => {
+      e.preventDefault();
       e.stopPropagation();
-      setMaximized(false);
+      closeModal();
     };
-    window.addEventListener("keydown", onKey, { capture: true });
-    return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [maximized]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const focusables = [...dlg.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')].filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    dlg.addEventListener("cancel", onCancel);
+    dlg.addEventListener("keydown", onKeyDown);
+    return () => {
+      dlg.removeEventListener("cancel", onCancel);
+      dlg.removeEventListener("keydown", onKeyDown);
+      if (dlg.open) dlg.close();
+    };
+  }, [maximized, closeModal]);
 
   const points = useMemo(() => r?.points ?? [], [r]);
   const lastMs = points.length ? points[points.length - 1].at : 0;
@@ -160,7 +205,7 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
   const renderCard = (isModal: boolean) => (
     <section
       aria-labelledby={isModal ? "plan-chart-modal-title" : "plan-chart-title"}
-      className={`isle flex min-h-0 flex-col ${isModal ? "h-[min(86vh,860px)] w-[min(94vw,1480px)] shadow-[var(--shadow-float)]" : fill ? "flex-auto" : ""}`}
+      className={`isle flex min-h-0 flex-col ${isModal ? "h-[min(calc(var(--vh100)-32px),760px)] w-[min(calc(100vw/var(--ui-zoom)-32px),1380px)] shadow-[var(--shadow-float)]" : fill ? "flex-auto" : ""}`}
     >
       <div className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line px-3 ${bare && !isModal ? "py-1.5" : "py-2"}`}>
         <h3 id={isModal ? "plan-chart-modal-title" : "plan-chart-title"} className={bare && !isModal ? "text-[13px] font-semibold" : "text-[14.5px] font-semibold tracking-[-0.015em]"}>
@@ -216,7 +261,7 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
           </span>
           <button
             type="button"
-            onClick={() => setMaximized((m) => !m)}
+            onClick={() => (isModal ? closeModal() : openModal())}
             aria-label={isModal ? "Restaurar gráfico simulado" : "Maximizar gráfico simulado"}
             title={isModal ? "Restaurar (Esc)" : "Maximizar gráfico simulado"}
             className="mtab h-6 px-2 text-[11px]"
@@ -282,9 +327,18 @@ export function PlanChart({ fill = false, switcher, bare = false }: { fill?: boo
     <>
       {renderCard(false)}
       {maximized && (
-        <div role="dialog" aria-modal="true" aria-label="Gráfico simulado maximizado" className="fixed inset-0 z-[90] grid place-items-center bg-black/75 p-4 backdrop-blur-sm">
+        <dialog
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plan-chart-modal-title"
+          onClick={(e) => {
+            if (e.target === dialogRef.current) closeModal();
+          }}
+          className="m-auto max-h-none max-w-none overflow-visible border-0 bg-transparent p-0 text-fg backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+        >
           {renderCard(true)}
-        </div>
+        </dialog>
       )}
     </>
   );

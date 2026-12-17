@@ -32,7 +32,7 @@ import {
   useDraft,
   type SellDraft,
 } from "@/lib/draft";
-import { bulkApplySell, bulkAssignRole, bulkClearSell, bulkSetAmount, bulkSetDelay, safeBulkTargets } from "@/lib/draft-bulk";
+import { bulkApplySell, bulkAssignRole, bulkClearSell, bulkSetAmount, bulkSetDelay, clearLatentSells, safeBulkTargets, type BulkRole } from "@/lib/draft-bulk";
 import { fmtLamports, useBundleTip, useJitoTip } from "@/lib/chain";
 import { DisperseDialog } from "@/components/wallets/funds-dialogs";
 import { FieldCard } from "./ui";
@@ -58,6 +58,7 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
   const [filter, setFilter] = useState("all");
   const [folders, setFolders] = useState<FolderDto[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [bulkAmt, setBulkAmt] = useState("0,1");
   const [bulkDelay, setBulkDelay] = useState("500");
   const [bulkSell, setBulkSell] = useState<{ by: "time" | "mc"; ms: string; mcK: string; pct: string }>({ by: "time", ms: "30000", mcK: "50", pct: "100" });
@@ -127,6 +128,7 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
   };
 
   const assign = (id: string, role: Role) => {
+    setBulkNotice(null);
     let dev = d.devWalletId === id ? "" : d.devWalletId;
     let nb = bundle.filter((x) => x !== id);
     let np = d.plan.filter((x) => x !== id);
@@ -134,12 +136,25 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
       dev = id;
       setSelectedIds((cur) => cur.filter((x) => x !== id));
     } else if (role === "bundle") {
+      if (bundle.includes(id)) return;
       if (nb.length >= MAX_BUNDLE_BUYS) return;
       nb = [...nb, id];
     } else if (role === "snipe") {
+      if (d.plan.includes(id)) return;
       np = [...np, id];
     }
-    set({ devWalletId: dev, bundle: nb, plan: np });
+    const clearedSells = role === "none" ? clearLatentSells(d, [id]) : undefined;
+    set({ devWalletId: dev, bundle: nb, plan: np, ...(clearedSells ? { sells: clearedSells } : {}) });
+  };
+
+  const applyBulkRole = (role: BulkRole) => {
+    const res = bulkAssignRole(useDraft.getState().draft, safeSelected, role);
+    if (!res.ok) {
+      setBulkNotice(res.error ?? "No se pudo aplicar el cambio de papel al lote.");
+      return;
+    }
+    setBulkNotice(null);
+    set(res.patch);
   };
 
   const allToSnipe = () => {
@@ -316,20 +331,25 @@ export function StepWallets({ compact = false }: { compact?: boolean }) {
               <Shield className="size-3 text-accent-a" aria-hidden /> Dev protegida (no entra en cambios en lote)
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1">
-              <button type="button" onClick={() => set(bulkAssignRole(useDraft.getState().draft, safeSelected, "bundle"))} className="btn h-7 px-2.5 text-[11.5px]">
+              <button type="button" onClick={() => applyBulkRole("bundle")} className="btn h-7 px-2.5 text-[11.5px]">
                 A Bundle
               </button>
-              <button type="button" onClick={() => set(bulkAssignRole(useDraft.getState().draft, safeSelected, "snipe"))} className="btn h-7 px-2.5 text-[11.5px]">
+              <button type="button" onClick={() => applyBulkRole("snipe")} className="btn h-7 px-2.5 text-[11.5px]">
                 A Snipe
               </button>
-              <button type="button" onClick={() => set(bulkAssignRole(useDraft.getState().draft, safeSelected, "none"))} className="btn btn-ghost h-7 px-2 text-[11.5px]">
+              <button type="button" onClick={() => applyBulkRole("none")} className="btn btn-ghost h-7 px-2 text-[11.5px]">
                 Quitar papel
               </button>
-              <button type="button" onClick={() => setSelectedIds([])} className="btn btn-ghost h-7 px-2 text-[11.5px]">
+              <button type="button" onClick={() => { setSelectedIds([]); setBulkNotice(null); }} className="btn btn-ghost h-7 px-2 text-[11.5px]">
                 Limpiar
               </button>
             </div>
           </div>
+          {bulkNotice && (
+            <p role="alert" className="rounded-[var(--radius-xs)] border border-warn/30 bg-[var(--warn-soft)] px-2.5 py-1 text-[11.5px] text-warn">
+              {bulkNotice}
+            </p>
+          )}
           {selectedActiveCount > 0 && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line pt-2">
               <span className="flex items-center gap-1">

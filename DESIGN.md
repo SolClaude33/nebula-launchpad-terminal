@@ -34,7 +34,7 @@ Dirección visual del producto real de Nox (`apps/web`). Toma como base las deci
 
 ## Gráficos (Live y Simulación del plan)
 - **Lógica compartida (`apps/web/src/lib/chart-theme.ts`):**
-  - Espaciado uniforme limitado en píxeles (`maxBarSpacing: 16`) incluso con 1 a 5 operaciones: nunca bloques gigantes de `fitContent`.
+  - Espaciado uniforme limitado en píxeles (`maxBarSpacing: 15`) incluso con 1 a 5 operaciones: nunca bloques gigantes de `fitContent`.
   - Escala Y adaptativa honesta: rango mínimo del 8 % del valor para no exagerar microcambios, y solo integra objetivos cercanos (`+35 %` / `-30 %`) para no aplastar las velas.
   - Formateo dinámico de eje Y según el rango visible para evitar etiquetas repetidas por redondeo.
 - **Gráfico Live (`price-chart.tsx`):**

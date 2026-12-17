@@ -118,7 +118,7 @@ export function LaunchWizard() {
   // Esc cierra sin perder nada: el borrador ya está autoguardado (REQ-LAUNCH-004)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector("[role=dialog]")) router.push("/launches/drafts");
+      if (e.key === "Escape" && !document.querySelector("[role=dialog], dialog[open]")) router.push("/launches/drafts");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -199,10 +199,10 @@ export function LaunchWizard() {
           meta={compact ? { name: "Compacto", title: "Lanzamiento rápido", lead: "Configura token, wallets, plan y prevuelo en una sola pantalla.", icon: Rocket } : STEP_META[step - 1]}
           names={STEPS}
           goto={(s, field) => {
-            if (compact && field) {
-              const el = document.getElementById(field);
-              el?.scrollIntoView({ block: "center", behavior: "smooth" });
-              (el?.matches("input,textarea,select,button,[tabindex]") ? el : el?.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
+            const el = compact && field ? document.getElementById(field) : null;
+            if (el) {
+              el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+              (el.matches("input,textarea,select,button,[tabindex]") ? el : el.querySelector<HTMLElement>("input,textarea,select,button"))?.focus({ preventScroll: true });
             } else {
               if (compact) setWizardLayout("guided");
               goto(s, field);
@@ -212,7 +212,13 @@ export function LaunchWizard() {
 
         <main key={compact ? "compact" : step} className="grid flex-auto grid-cols-[minmax(0,1fr)]">
           {compact ? (
-            <LaunchCompact clone={clone} goto={goto} />
+            <LaunchCompact
+              clone={clone}
+              onFallbackGuided={(s, field) => {
+                setWizardLayout("guided");
+                goto(s, field);
+              }}
+            />
           ) : (
             <>
               {step === 1 && <StepToken clone={clone} />}

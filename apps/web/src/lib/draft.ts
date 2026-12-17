@@ -5,6 +5,7 @@
 import { DEFAULT_SLIPPAGE_PCT, isSolanaAddress, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
 import { create } from "zustand";
 import { api } from "@/lib/api";
+import { effectiveAmountTextMap, exactSolText } from "./draft-bulk";
 
 /** `sec` (segundos) es el formato anterior: se convierte a `ms` al cargar. */
 export type SellDraft = { on: boolean; by: "time" | "mc"; ms: string; mcK: string; pct: string; sec?: string };
@@ -235,17 +236,15 @@ export function listAmounts(d: Draft, ids: string[]): bigint[] {
   return ids.map((_, i) => lo + ((hi - lo) * BigInt((i * 37) % 100)) / 100n);
 }
 
-/** SOL en texto, con coma: 0,25. */
-export const solText = (l: bigint) => (Number(l) / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 4, useGrouping: false });
+/** SOL en texto, con coma, conservando todos los decimales efectivos (hasta 9). */
+export const solText = (l: bigint) => exactSolText(l);
 
 /**
- * Fija el monto de UNA wallet. Si el modo era «fijo» o «rango», pasa a «por wallet» conservando lo que cada una
- * iba a comprar (así tocar una fila no cambia las demás).
+ * Fija el monto de UNA wallet. Si el modo era «fijo» o «rango», pasa a «por wallet» conservando los lamports
+ * efectivos exactos de cada wallet de bundle y snipe (así tocar una fila no altera ni redondea las demás).
  */
 export function patchAmount(d: Draft, id: string, text: string): Partial<Draft> {
-  const ids = [...(d.bundle ?? []), ...d.plan];
-  const cur = listAmounts(d, ids);
-  const amounts = d.amountMode === "custom" ? { ...d.amounts } : Object.fromEntries(ids.map((w, i) => [w, solText(cur[i])]));
+  const amounts = effectiveAmountTextMap(d);
   amounts[id] = text;
   return { amountMode: "custom", amounts };
 }

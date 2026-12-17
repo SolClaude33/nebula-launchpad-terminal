@@ -72,11 +72,18 @@ export function candlesOf(seconds: Second[], sec: number, toValue: (mc: number) 
   return out;
 }
 
-/** Convierte un market cap en lamports a la métrica y moneda elegidas (MCap o Precio por token, USD o SOL). */
+/**
+ * Convierte un market cap en lamports a la métrica y moneda elegidas (MCap o Precio por token, USD o SOL).
+ * Si `metric === "price"` y no hay `supplyTokens` válida (> 0), devuelve `NaN` para nunca mostrar capitalización como precio.
+ */
 export function mcToValue(mcLamports: number, opts: { metric: ChartMetric; solUsd: number | null; supplyTokens: number }): number {
   const solMc = mcLamports / 1e9;
-  const base = opts.metric === "price" && opts.supplyTokens > 0 ? solMc / opts.supplyTokens : solMc;
-  return opts.solUsd ? base * opts.solUsd : base;
+  if (opts.metric === "price") {
+    if (!(opts.supplyTokens > 0) || !Number.isFinite(opts.supplyTokens)) return NaN;
+    const priceSol = solMc / opts.supplyTokens;
+    return opts.solUsd ? priceSol * opts.solUsd : priceSol;
+  }
+  return opts.solUsd ? solMc * opts.solUsd : solMc;
 }
 
 /**

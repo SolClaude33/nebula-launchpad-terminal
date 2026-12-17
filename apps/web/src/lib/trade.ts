@@ -64,6 +64,8 @@ export type TradeReport = {
   req: OrderRequest;
   source: "ticket" | "instant";
   at: number;
+  /** Fallo de red al consultar `GET /trade/:id` tras haber creado la orden: estado en cadena incierto. */
+  pollError?: string;
 };
 
 /** Última orden con incidencias (fallidas o pendientes) para mostrar el panel accionable en Operar. */
@@ -84,16 +86,33 @@ export async function runOrder(req: OrderRequest, source: "ticket" | "instant") 
   let v: OrderView;
   try {
     v = await api<OrderView>("/trade", { method: "POST", body: { id, mint, mode: "parallel", ...req, source } });
-    for (let i = 0; i < 600 && v.status === "RUNNING"; i++) {
-      await sleep(400);
-      v = await api<OrderView>(`/trade/${id}`);
-    }
   } catch (e) {
     playFeedbackSound("error");
     toast({ tone: "error", title: req.side === "buy" ? "No se pudo comprar" : "No se pudo vender", body: (e as ApiError).message });
     return null;
   }
+
+  let pollError: string | undefined;
+  try {
+    for (let i = 0; i < 600 && v.status === "RUNNING"; i++) {
+      await sleep(400);
+      v = await api<OrderView>(`/trade/${id}`);
+    }
+  } catch (e) {
+    pollError = (e as ApiError).message || "Se perdió la conexión al consultar el estado de la orden.";
+  }
+
   const buy = req.side === "buy";
+  if (pollError) {
+    useTradeReport.getState().set({ mint, order: v, req, source, at: Date.now(), pollError });
+    toast({
+      tone: "warn",
+      title: `${buy ? "Compra" : "Venta"} enviada · estado incierto`,
+      body: `No se pudo confirmar el resultado (${pollError}). No reenvíes la orden sin comprobar primero tu posición o la actividad.`,
+    });
+    void refreshLive();
+    return v;
+  }
   const ok = v.items.filter((i) => i.status === "OK");
   const failed = v.items.filter((i) => i.status === "FAILED").length;
   const skipped = v.items.filter((i) => i.status === "SKIPPED").length;

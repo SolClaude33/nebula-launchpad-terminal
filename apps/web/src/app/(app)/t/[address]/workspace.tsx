@@ -197,61 +197,55 @@ export function Workspace() {
       )}
       <TokenBar mint={address} />
 
-      {isFocus ? (
-        <section aria-label="Gráfico" className="isle isle-lit min-h-0 flex-1">
-          <PriceChart
-            sells={launchView && launchView.mint === address ? launchView.sells : undefined}
-            maximized
-            onToggleMaximize={toggleMaximize}
-            layoutSlot={layoutSlot}
-          />
-        </section>
-      ) : (
-        <div
-          ref={container}
-          className="flex min-h-0 flex-1 [--side:300px] [--feed:300px] xl:[--side:320px] min-[94rem]:[--side:360px] min-[94rem]:[--feed:340px] min-[112rem]:[--side:400px] min-[112rem]:[--feed:380px]"
-        >
-          {/* Izquierda: gráfico (grande en Clásica; con feed lateral en Pro) + pestañas inferiores */}
-          <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div className="flex min-h-0" style={{ height: `${split * 100}%` }}>
-              <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
-                <PriceChart
-                  sells={launchView && launchView.mint === address ? launchView.sells : undefined}
-                  maximized={false}
-                  onToggleMaximize={toggleMaximize}
-                  layoutSlot={layoutSlot}
-                />
-              </section>
-              {isPro && (
-                <>
-                  {separator("feed")}
-                  <div style={{ width: feedWidth }} className="isle @container hidden min-h-0 w-[var(--feed)] shrink-0 flex-col min-[75rem]:flex">
-                    <TradeFeed />
-                  </div>
-                </>
-              )}
-            </div>
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Redimensionar gráfico y actividad"
-              aria-valuenow={Math.round(split * 100)}
-              aria-valuemin={30}
-              aria-valuemax={75}
-              tabIndex={0}
-              onPointerDown={startResize}
-              onKeyDown={onSplitKey}
-              className="group flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center"
-            >
-              <span className="h-[3px] w-10 rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
-            </div>
-            <section aria-label="Actividad" className="isle min-h-0 flex-1">
-              <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
+      {/* Un único árbol JSX mantiene montado el mismo <PriceChart> al entrar y salir de Focus, conservando métrica, marco y zoom */}
+      <div
+        ref={container}
+        className="flex min-h-0 flex-1 [--side:300px] [--feed:300px] xl:[--side:320px] min-[94rem]:[--side:360px] min-[94rem]:[--feed:340px] min-[112rem]:[--side:400px] min-[112rem]:[--feed:380px]"
+      >
+        <div ref={col} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className={isFocus ? "flex min-h-0 flex-1" : "flex min-h-0"} style={isFocus ? undefined : { height: `${split * 100}%` }}>
+            <section aria-label="Gráfico" className="isle isle-lit min-h-0 min-w-0 flex-1">
+              <PriceChart
+                sells={launchView && launchView.mint === address ? launchView.sells : undefined}
+                maximized={isFocus}
+                onToggleMaximize={toggleMaximize}
+                layoutSlot={layoutSlot}
+              />
             </section>
+            {!isFocus && isPro && (
+              <>
+                {separator("feed")}
+                <div style={{ width: feedWidth }} className="isle @container hidden min-h-0 w-[var(--feed)] shrink-0 flex-col min-[75rem]:flex">
+                  <TradeFeed />
+                </div>
+              </>
+            )}
           </div>
+          {!isFocus && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Redimensionar gráfico y actividad"
+                aria-valuenow={Math.round(split * 100)}
+                aria-valuemin={30}
+                aria-valuemax={75}
+                tabIndex={0}
+                onPointerDown={startResize}
+                onKeyDown={onSplitKey}
+                className="group flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center"
+              >
+                <span className="h-[3px] w-10 rounded-full bg-line-strong transition-colors group-hover:bg-pick group-focus-visible:bg-pick" />
+              </div>
+              <section aria-label="Actividad" className="isle min-h-0 flex-1">
+                <ActivityTabs instant={showInstant} onInstant={() => setShowInstant((s) => !s)} />
+              </section>
+            </>
+          )}
+        </div>
 
-          {separator("side")}
-          {/* Derecha: operar (rápido o ticket) y tu posición en el token */}
+        {!isFocus && separator("side")}
+        {!isFocus && (
           <aside aria-label="Operar" style={{ width: sideWidth }} className="isle @container flex min-w-0 w-[var(--side)] shrink-0 flex-col">
             <div className="shrink-0 border-b border-line px-2.5 py-2">
               <div role="tablist" aria-label="Modo de operar" className="seg grid w-full grid-cols-2">
@@ -281,8 +275,8 @@ export function Workspace() {
               <PositionCard />
             </div>
           </aside>
-        </div>
-      )}
+        )}
+      </div>
 
       {showInstant && !isFocus && <InstantTrade />}
     </div>

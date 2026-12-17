@@ -75,9 +75,44 @@ test("en Wallets se configura delay en ms y venta programada en números para De
   await expect(page.getByLabel(`Market cap, en miles de USD, al que vende ${snipe.label}`)).toHaveValue("75");
   await expect(page.getByLabel(`Porcentaje que vende ${snipe.label}`)).toHaveValue("80");
 
-  // Modo compacto comparte el mismo estado y prevuelo sin perder la configuración
+  // Simulación del plan con datos reales: Por operación, Reproducir/Pausar y Maximizar en <dialog> modal accesible
+  await page.getByRole("radio", { name: "Gráfico", exact: true }).click();
+  await expect(page.getByText("Simulación · sin otros compradores")).toBeVisible();
+  await page.getByRole("radiogroup", { name: "Eje de la simulación" }).getByRole("radio", { name: "Por operación", exact: true }).click();
+  await expect(page.getByRole("radiogroup", { name: "Eje de la simulación" }).getByRole("radio", { name: "Por operación", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("button", { name: "Reproducir simulación" }).click();
+  await page.getByRole("button", { name: "Pausar simulación" }).click().catch(() => {});
+  await page.getByRole("button", { name: "Maximizar gráfico simulado" }).click();
+  const simDialog = page.getByRole("dialog", { name: /Gráfico simulado|Simulación/ });
+  await expect(simDialog).toBeVisible();
+  // Escape cierra solo el modal y NO cierra el asistente
+  await page.keyboard.press("Escape");
+  await expect(simDialog).toBeHidden();
+  await expect(page).toHaveURL(/\/launch\/new/);
+
+  // Modo compacto comparte estado/prevuelo y «Corregir» hace fallback a Guiado si el campo no está montado
   await page.getByRole("radiogroup", { name: "Formato del asistente" }).getByRole("radio", { name: "Compacto", exact: true }).click();
   await expect(page.getByRole("complementary", { name: "Prevuelo y costes" })).toBeVisible();
   await expect(page.locator("#slippage")).toHaveValue("50");
   await page.getByRole("radiogroup", { name: "Formato del asistente" }).getByRole("radio", { name: "Guiado", exact: true }).click();
+
+  // Regresión de edición múltiple: proteger la dev, preservar rango exacto para no seleccionadas y evitar ventas latentes
+  await page.getByRole("navigation", { name: "Pasos del lanzamiento" }).getByRole("button", { name: /Wallets/ }).click();
+  await search.fill(`WizW ${tag}`);
+  await expect(page.getByRole("checkbox", { name: `${dev.label} protegida por ser dev` })).toBeDisabled();
+  await page.getByRole("radiogroup", { name: "Compra por wallet" }).getByRole("radio", { name: "Rango", exact: true }).click();
+  await page.locator("#rangeMin").fill("0,1");
+  await page.getByLabel("Máximo, en SOL").fill("0,9");
+  await page.getByRole("checkbox", { name: `Seleccionar ${snipe.label} para edición múltiple` }).check();
+  const bulk = page.getByRole("region", { name: "Edición múltiple de wallets" });
+  await expect(bulk).toBeVisible();
+  await bulk.getByLabel("Monto SOL para edición múltiple").fill("0,45");
+  await bulk.getByRole("button", { name: "Aplicar monto" }).click();
+  // Bundle (no seleccionada) conserva su valor del rango (0,1), no fixedAmount (0,2)
+  await expect(page.getByLabel(`SOL que compra ${bundle.label}`)).toHaveValue("0,1");
+  await expect(page.getByLabel(`SOL que compra ${snipe.label}`)).toHaveValue("0,45");
+  // Quitar papel a snipe (tenía venta activa) y volver a añadirlo a Snipe no revive su venta
+  await bulk.getByRole("button", { name: "Quitar papel" }).click();
+  await bulk.getByRole("button", { name: "A Snipe" }).click();
+  await expect(page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` })).not.toBeChecked();
 });

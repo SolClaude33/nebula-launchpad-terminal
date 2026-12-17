@@ -13,6 +13,7 @@ export {
   MIN_VISIBLE_SLOTS,
   computeAdaptivePriceRange,
   computeLimitedRange,
+  computeSeriesPriceFormat,
   formatAxisValue,
 } from "./chart-math";
 

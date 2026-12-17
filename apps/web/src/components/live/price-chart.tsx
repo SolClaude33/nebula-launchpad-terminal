@@ -27,6 +27,7 @@ import {
   chartOptions,
   computeAdaptivePriceRange,
   computeLimitedRange,
+  computeSeriesPriceFormat,
   css,
   formatAxisValue,
   markText,
@@ -84,7 +85,14 @@ export function PriceChart({
   const trades = useLive((s) => s.trades);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
 
-  const supplyTokens = useMemo(() => (supplyRaw ? Number(supplyRaw) / 10 ** decimals : 0), [supplyRaw, decimals]);
+  const supplyTokens = useMemo(() => {
+    if (!supplyRaw) return 0;
+    const n = Number(supplyRaw) / 10 ** decimals;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [supplyRaw, decimals]);
+  const canPrice = supplyTokens > 0;
+  const effectiveMetric: ChartMetric = metric === "price" && !canPrice ? "mc" : metric;
+  const missingSupplyForPrice = metric === "price" && !canPrice;
 
   const [frame, setFrame] = useState<LiveFrameId>(() =>
     defaultLiveFrame({ pref: prefFrame, createdAt, firstSecond: seconds[0]?.time ?? null }),
@@ -115,8 +123,8 @@ export function PriceChart({
   const [themeTick, setThemeTick] = useState(0);
 
   const sec = lockedSec ?? (LIVE_FRAMES.find((f) => f.id === frame)!.sec || wholeFrame(seconds[0]?.time ?? 0, seconds.at(-1)?.time ?? 0, seconds.length));
-  const toValue = useCallback((mc: number) => mcToValue(mc, { metric, solUsd, supplyTokens }), [metric, solUsd, supplyTokens]);
-  const data = useMemo(() => candlesOf(seconds, sec, toValue), [seconds, sec, toValue]);
+  const toValue = useCallback((mc: number) => mcToValue(mc, { metric: effectiveMetric, solUsd, supplyTokens }), [effectiveMetric, solUsd, supplyTokens]);
+  const data = useMemo(() => (missingSupplyForPrice ? [] : candlesOf(seconds, sec, toValue)), [missingSupplyForPrice, seconds, sec, toValue]);
 
   const dataSpan = useMemo(() => {
     if (!data.length) return 0;
@@ -136,15 +144,15 @@ export function PriceChart({
   const secRef = useRef<number>(sec);
 
   const fmtValue = useCallback(
-    (v: number) => formatAxisValue(v, { metric, usd: !!solUsd, span: dataSpan }),
-    [metric, solUsd, dataSpan],
+    (v: number) => formatAxisValue(v, { metric: effectiveMetric, usd: !!solUsd, span: dataSpan }),
+    [effectiveMetric, solUsd, dataSpan],
   );
 
   useEffect(() => {
-    metricRef.current = metric;
+    metricRef.current = effectiveMetric;
     usdRef.current = !!solUsd;
     secRef.current = sec;
-  }, [metric, solUsd, sec]);
+  }, [effectiveMetric, solUsd, sec]);
 
   const ownTrades = useMemo(() => trades.filter((t) => t.own), [trades]);
   const holding = useLive((s) => !!s.position?.items.some((w) => w.tokens !== "0"));
@@ -181,6 +189,7 @@ export function PriceChart({
   }, [seconds, toValue]);
 
   const targets = useMemo(() => {
+    if (missingSupplyForPrice) return [];
     const by = new Map<number, { n: number; pct: number }>();
     for (const s of sells ?? []) {
       if (s.status !== "PENDING" || !s.mcUsd) continue;
@@ -189,10 +198,10 @@ export function PriceChart({
       by.set(s.mcUsd, g);
     }
     return [...by.entries()].map(([mcUsd, g]) => ({
-      price: metric === "price" && supplyTokens > 0 ? mcUsd / supplyTokens : mcUsd,
+      price: effectiveMetric === "price" && supplyTokens > 0 ? mcUsd / supplyTokens : mcUsd,
       title: g.n > 1 ? `Venta · ${g.n} wallets` : `Venta ${g.pct} %`,
     }));
-  }, [sells, metric, supplyTokens]);
+  }, [sells, effectiveMetric, supplyTokens, missingSupplyForPrice]);
 
   const lines = useRef<IPriceLine[]>([]);
   const near = useRef<number[]>([]);
@@ -227,6 +236,7 @@ export function PriceChart({
   useEffect(() => {
     follow.current = true;
     savedRange.current = null;
+    chart.current?.timeScale().applyOptions({ lockVisibleTimeRangeOnResize: false });
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reinicio visual al cambiar de mint
     setMoved(false);
     lockSec(null);
@@ -293,34 +303,51 @@ export function PriceChart({
     });
 
     let restoringResize = false;
+    let lastHostW = host.clientWidth;
     c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       if (r && r.to > r.from) {
-        if (!restoringResize) savedRange.current = r;
-        setRoomy(c.timeScale().width() / (r.to - r.from) >= LABEL_SPACING);
+        const w = c.timeScale().width();
+        const hostW = host.clientWidth;
+        if (!restoringResize && !follow.current && Math.abs(hostW - lastHostW) < 1) savedRange.current = r;
+        setRoomy(w / (r.to - r.from) >= LABEL_SPACING);
         host.dataset.range = `${r.from.toFixed(2)},${r.to.toFixed(2)}`;
       }
     });
 
-    // Preservar zoom y desplazamiento manual incluso al redimensionar o maximizar/restaurar
-    let raf = 0;
+    // Preservar zoom y desplazamiento manual al redimensionar o entrar/salir de Focus:
+    // lockVisibleTimeRangeOnResize mantiene la zona al vuelo y savedRange restaura exactamente tras Focus/Escape.
+    let raf1 = 0;
+    let raf2 = 0;
     const ro = new ResizeObserver(() => {
-      if (follow.current || !savedRange.current) return;
+      const nextW = host.clientWidth;
+      if (follow.current || !savedRange.current) {
+        lastHostW = nextW;
+        return;
+      }
       const locked = savedRange.current;
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        restoringResize = true;
-        try {
-          c.timeScale().setVisibleLogicalRange(locked);
-        } finally {
-          restoringResize = false;
-        }
+      restoringResize = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          try {
+            c.timeScale().setVisibleLogicalRange(locked);
+          } finally {
+            lastHostW = host.clientWidth;
+            restoringResize = false;
+          }
+        });
       });
     });
     ro.observe(host);
 
     const take = () => {
+      lastHostW = host.clientWidth;
+      const cur = c.timeScale().getVisibleLogicalRange();
+      if (cur && cur.to > cur.from) savedRange.current = cur;
       if (!follow.current) return;
       follow.current = false;
+      c.timeScale().applyOptions({ lockVisibleTimeRangeOnResize: true });
       lockSec(secRef.current);
       setMoved(true);
     };
@@ -340,7 +367,8 @@ export function PriceChart({
     mo.observe(document.documentElement, { attributes: true, attributeFilter: OBSERVED_APPEARANCE_ATTRS });
 
     return () => {
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
       ro.disconnect();
       mo.disconnect();
       host.removeEventListener("wheel", take, { capture: true });
@@ -366,6 +394,7 @@ export function PriceChart({
     frameChosenByUser.current = true;
     follow.current = true;
     savedRange.current = null;
+    chart.current?.timeScale().applyOptions({ lockVisibleTimeRangeOnResize: false });
     setMoved(false);
     lockSec(null);
     setFrame(id);
@@ -373,6 +402,7 @@ export function PriceChart({
 
   // Al cambiar entre MCap y Precio, re-escalar el eje Y pero sin tocar el zoom temporal manual
   const onMetric = (m: ChartMetric) => {
+    if (m === "price" && !canPrice) return;
     setMetric(m);
     series.current?.priceScale().applyOptions({ autoScale: true });
   };
@@ -380,8 +410,16 @@ export function PriceChart({
   // Pintado de velas y volumen
   useEffect(() => {
     const s = series.current;
-    if (!s || data.length === 0) return;
+    if (!s) return;
     const v = volume.current;
+    if (data.length === 0) {
+      if (missingSupplyForPrice) {
+        s.setData([]);
+        v?.setData([]);
+        painted.current = null;
+      }
+      return;
+    }
     const scale = chart.current?.timeScale();
     const toBar = (c: Candle) => ({ time: c.time as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close });
     const [up, down] = [volumeColor("buy"), volumeColor("sell")];
@@ -389,9 +427,9 @@ export function PriceChart({
     const last = data[data.length - 1];
     const was = painted.current;
     const reframed = !was || was.mint !== mint || was.frame !== frame || was.sec !== sec;
-    const metricChanged = !!was && was.metric !== metric;
+    const metricChanged = !!was && was.metric !== effectiveMetric;
 
-    // Actualizar span inicial para que el formateador del eje Y conozca la precisión desde el primer frame
+    // Actualizar span y `priceFormat` (`minMove`/`precision`) para que microprecios generen ticks reales del eje Y
     let dMin = Infinity;
     let dMax = -Infinity;
     for (const c of data) {
@@ -401,6 +439,9 @@ export function PriceChart({
     if (dMin < Infinity) {
       const r = computeAdaptivePriceRange(dMin, dMax, near.current);
       spanRef.current = Math.max(0, r.maxValue - r.minValue);
+      const pf = computeSeriesPriceFormat(effectiveMetric, r.minValue, r.maxValue);
+      s.applyOptions({ priceFormat: pf });
+      if (el.current) el.current.dataset.precision = String(pf.precision);
     }
 
     if (!reframed && !metricChanged && was.data === data) {
@@ -437,7 +478,7 @@ export function PriceChart({
       s.update(toBar(last));
       v?.update(toVol(last));
       const newTotal = last.time > was!.lastTime ? was!.total + 1 : was!.total;
-      painted.current = { mint, data, frame, metric, fresh, now: nowSlot, sec, total: newTotal, lastTime: Math.max(was!.lastTime, last.time) };
+      painted.current = { mint, data, frame, metric: effectiveMetric, fresh, now: nowSlot, sec, total: newTotal, lastTime: Math.max(was!.lastTime, last.time) };
       return;
     }
 
@@ -468,12 +509,13 @@ export function PriceChart({
         );
       }
     }
-    painted.current = { mint, data, frame, metric, fresh, now: nowSlot, sec, total, lastTime };
-  }, [mint, data, frame, metric, solUsd, fresh, freshBars, nowSlot, sec, place, themeTick]);
+    painted.current = { mint, data, frame, metric: effectiveMetric, fresh, now: nowSlot, sec, total, lastTime };
+  }, [mint, data, frame, effectiveMetric, missingSupplyForPrice, solUsd, fresh, freshBars, nowSlot, sec, place, themeTick]);
 
   const recenter = () => {
     follow.current = true;
     savedRange.current = null;
+    chart.current?.timeScale().applyOptions({ lockVisibleTimeRangeOnResize: false });
     setMoved(false);
     lockSec(null);
     const gaps = fresh ? Math.min(freshBars, Math.max(0, Math.round((nowSlot - data[data.length - 1].time) / sec))) : 0;
@@ -568,7 +610,16 @@ export function PriceChart({
               ["price", "Precio"],
             ] as [ChartMetric, string][]
           ).map(([id, label]) => (
-            <button key={id} type="button" role="radio" aria-checked={metric === id} onClick={() => onMetric(id)} className="h-5 px-2 text-[11px] font-medium">
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={metric === id}
+              disabled={id === "price" && !canPrice}
+              title={id === "price" && !canPrice ? "Sin supply válida para calcular el precio por token" : undefined}
+              onClick={() => onMetric(id)}
+              className="h-5 px-2 text-[11px] font-medium disabled:opacity-40"
+            >
               {label}
             </button>
           ))}
@@ -621,7 +672,11 @@ export function PriceChart({
         />
         {data.length === 0 && (
           <p className="absolute inset-0 grid place-items-center text-[13px] text-muted">
-            {history === "loading" ? "Cargando historial…" : "Aún no hay trades indexados de este token."}
+            {missingSupplyForPrice
+              ? "Sin supply válida para calcular el precio por token."
+              : history === "loading"
+                ? "Cargando historial…"
+                : "Aún no hay trades indexados de este token."}
           </p>
         )}
         {shown && (

@@ -1,16 +1,37 @@
-// Tests de Nox v0.8.0: gráficos (espaciado limitado, escala Y honesta, sin etiquetas repetidas, 1 s / 15 s, MCap / Precio),
-// simulación escasa y eventos múltiples en el mismo segundo, edición múltiple segura (protección dev y sin ventas imprevistas),
-// errores 6002/6003 (sin inventar datos, pendiente vs fallida) y aislamiento por usuario en Apariencia.
-import { describe, expect, it } from "vitest";
+// Tests de Nox v0.8.0 (incl. regresiones ronda 1 de Codex):
+// - draft-bulk: preservación exacta de lamports/decimales desde rango, rechazo atómico si bundle está lleno,
+//   preservación de orden/idempotencia, limpieza de ventas latentes al quitar papel y protección de dev.
+// - trading/sender/trade-errors: 6002/6003, quotedAt al construir, sin atribuir cotización nueva al reanudar, PENDING vs FAILED.
+// - chart-math/live-candles: microprecios normalizados ($0,0₅16), cambios de orden de magnitud, sin ticks repetidos,
+//   minMove/precision para microprecios, sin supply nunca mostrar MCap como Precio.
+// - simulación escasa y eventos múltiples, y aislamiento de Apariencia por usuario.
+import { afterEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { makeApp } from "./helpers";
 import { classify, extractProgramCode } from "../src/chain/sender";
-import { computeAdaptivePriceRange, computeLimitedRange, formatAxisValue, MIN_VISIBLE_SLOTS } from "../../web/src/lib/chart-math";
+import {
+  computeAdaptivePriceRange,
+  computeLimitedRange,
+  computeSeriesPriceFormat,
+  formatAxisValue,
+  MIN_VISIBLE_SLOTS,
+} from "../../web/src/lib/chart-math";
 import { defaultLiveFrame, mcToValue } from "../../web/src/lib/live-candles";
 import { opsOf, secondsOf, type SimActorLike, type SimPointLike } from "../../web/src/lib/plan-sim-bars";
 import { parseTradeIssue } from "../../web/src/lib/trade-errors";
-import { bulkApplySell, bulkAssignRole, bulkClearSell, bulkSetAmount, bulkSetDelay, type DraftBulkLike } from "../../web/src/lib/draft-bulk";
+import {
+  bulkApplySell,
+  bulkAssignRole,
+  bulkClearSell,
+  bulkSetAmount,
+  bulkSetDelay,
+  clearLatentSells,
+  exactSolText,
+  type DraftBulkLike,
+} from "../../web/src/lib/draft-bulk";
 import { appearanceStorageKey, DEFAULT_APPEARANCE, sanitizeAppearance } from "../../web/src/lib/appearance-prefs";
 
-describe("v0.8.0 · gráfico Live y escala compartida", () => {
+describe("v0.8.0 · gráfico Live, microprecios normalizados y escala compartida", () => {
   it("marco automático usa 1s en lanzamientos nuevos (< 20 min) y 15s en tokens anteriores", () => {
     const now = 1_700_000_000_000;
     expect(defaultLiveFrame({ pref: "auto", createdAt: now - 5 * 60_000, firstSecond: null, nowMs: now })).toBe("1s");
@@ -35,19 +56,43 @@ describe("v0.8.0 · gráfico Live y escala compartida", () => {
     expect(near.maxValue).toBeGreaterThanOrEqual(5500);
   });
 
-  it("formateo de eje Y evita etiquetas repetidas en rangos estrechos (MCap y Precio)", () => {
+  it("formatAxisValue normaliza microprecios sin ceros espurios, maneja cambios de orden de magnitud y evita etiquetas repetidas", () => {
+    // Regresión exacta de Codex: 0.0000016 tiene 5 ceros tras la coma y 16 -> $0,0₅16 (nunca $0,0₄016)
+    expect(formatAxisValue(0.0000016, { metric: "price", usd: true, span: 3.2e-7 })).toBe("$0,0₅16");
+    // Cambios de orden de magnitud y redondeo (9,996e-6 redondeado a 3 cifras -> 1e-5 = 4 ceros)
+    expect(formatAxisValue(0.000009996, { metric: "price", usd: true, span: 3e-6 })).toBe("$0,0₄1");
+    expect(formatAxisValue(0.00001, { metric: "price", usd: true, span: 2e-6 })).toBe("$0,0₄1");
+    expect(formatAxisValue(0.0016, { metric: "price", usd: true, span: 3e-4 })).toBe("$0,0016");
+    expect(formatAxisValue(0.009999, { metric: "price", usd: true, span: 5e-3 })).toBe("$0,0100");
+    expect(formatAxisValue(0.015, { metric: "price", usd: true, span: 0.005 })).toBe("$0,0150");
+
+    // Ticks próximos sin etiquetas repetidas en MCap y Precio
     const mcLabels = [4920, 4950, 4980, 5010, 5040].map((v) => formatAxisValue(v, { metric: "mc", usd: true, span: 150 }));
     expect(new Set(mcLabels).size).toBe(mcLabels.length);
 
-    const priceLabels = [0.00000491, 0.00000495, 0.00000499, 0.00000503].map((v) => formatAxisValue(v, { metric: "price", usd: true, span: 0.00000015 }));
-    expect(new Set(priceLabels).size).toBe(priceLabels.length);
+    const priceTicks = [1.55e-6, 1.60e-6, 1.65e-6, 1.70e-6, 1.75e-6].map((v) =>
+      formatAxisValue(v, { metric: "price", usd: true, span: 2e-7 }),
+    );
+    expect(new Set(priceTicks).size).toBe(priceTicks.length);
   });
 
-  it("convierte correctamente market cap en lamports a MCap o Precio por token (USD y SOL)", () => {
+  it("computeSeriesPriceFormat configura minMove y precision suficientes para microprecios", () => {
+    const pf = computeSeriesPriceFormat("price", 1.5e-6, 1.8e-6);
+    expect(pf.precision).toBeGreaterThanOrEqual(8);
+    expect(pf.minMove).toBeLessThanOrEqual(1e-8);
+    const pfMc = computeSeriesPriceFormat("mc", 1500, 1800);
+    expect(pfMc.precision).toBe(2);
+    expect(pfMc.minMove).toBe(0.01);
+  });
+
+  it("mcToValue convierte a MCap o Precio y devuelve NaN en Precio si falta supply válida", () => {
     const mcLamports = 30 * 1e9;
     expect(mcToValue(mcLamports, { metric: "mc", solUsd: 200, supplyTokens: 1e9 })).toBeCloseTo(6000, 6);
     expect(mcToValue(mcLamports, { metric: "price", solUsd: 200, supplyTokens: 1e9 })).toBeCloseTo(0.000006, 10);
     expect(mcToValue(mcLamports, { metric: "price", solUsd: null, supplyTokens: 1e9 })).toBeCloseTo(3e-8, 12);
+    // Sin supply válido nunca devuelve capitalización disfrazada de precio
+    expect(Number.isNaN(mcToValue(mcLamports, { metric: "price", solUsd: 200, supplyTokens: 0 }))).toBe(true);
+    expect(Number.isNaN(mcToValue(mcLamports, { metric: "price", solUsd: 200, supplyTokens: -1 }))).toBe(true);
   });
 });
 
@@ -92,48 +137,132 @@ describe("v0.8.0 · simulación del plan (escasa y múltiples eventos en el mism
   });
 });
 
-describe("v0.8.0 · seguridad del asistente (edición múltiple protege la dev y no activa ventas)", () => {
-  it("bulkAssignRole, bulkSetAmount, bulkSetDelay y bulkApplySell nunca modifican la dev ni activan ventas por accidente", () => {
+describe("v0.8.0 · seguridad del asistente y regresiones de edición múltiple", () => {
+  it("regresión rango -> custom: bulkSetAmount conserva lamports efectivos exactos (sin fixedAmount ni amounts obsoletos ni perder decimales)", () => {
+    // Reproducción exacta de Codex: rango 0,1..0,9, fixedAmount 0,2, snipes a,b,c, amounts obsoletos, solo b seleccionada
+    const d: DraftBulkLike = {
+      launchMode: "pro",
+      amountMode: "range",
+      fixedAmount: "0,2",
+      rangeMin: "0,1",
+      rangeMax: "0,9",
+      devWalletId: "w-dev",
+      devBuy: "0,5",
+      bundle: ["w-b0"],
+      plan: ["a", "b", "c"],
+      amounts: { a: "9,99", c: "8,88" }, // obsoletos de una edición custom anterior
+      sells: {},
+    };
+    const patch = bulkSetAmount(d, ["b"], "0,44");
+    expect(patch.amountMode).toBe("custom");
+    // bundle[0]: i=0 -> 0,1 SOL; plan[0] (a): i=0 -> 0,1 SOL; plan[2] (c): i=2 -> 0,1 + (0,8 * 74 / 100) = 0,692 SOL
+    expect(patch.amounts?.["w-b0"]).toBe("0,1");
+    expect(patch.amounts?.["a"]).toBe("0,1");
+    expect(patch.amounts?.["b"]).toBe("0,44");
+    expect(patch.amounts?.["c"]).toBe("0,692");
+
+    // Decimales de precisión fina (> 4 decimales) no se truncan ni redondean
+    expect(exactSolText(123_456_789n)).toBe("0,123456789");
+    const fine: DraftBulkLike = {
+      ...d,
+      rangeMin: "0,123456",
+      rangeMax: "0,223456",
+      bundle: [],
+      plan: ["a", "b"],
+      amounts: {},
+    };
+    const finePatch = bulkSetAmount(fine, ["a"], "0,5");
+    // b es i=1 -> 123_456_000 + (100_000_000 * 37 / 100) = 160_456_000 lamports = 0,160456 SOL exactos
+    expect(finePatch.amounts?.["b"]).toBe("0,160456");
+  });
+
+  it("regresión bundle lleno: bulkAssignRole rechaza lote completo con aviso sin quitar de plan, y preserva orden e idempotencia", () => {
+    const full: DraftBulkLike = {
+      launchMode: "quick",
+      amountMode: "fixed",
+      fixedAmount: "0,2",
+      rangeMin: "0,1",
+      rangeMax: "0,3",
+      devWalletId: "w-dev",
+      devBuy: "0,5",
+      bundle: ["1", "2", "3", "4"],
+      plan: ["a", "b", "c"],
+      sells: {},
+    };
+    // Bundle lleno: intentar mover "a" a bundle rechaza el lote entero y deja plan intacto
+    const rej = bulkAssignRole(full, ["a"], "bundle");
+    expect(rej.ok).toBe(false);
+    expect(rej.error).toMatch(/lleno/i);
+    expect(rej.patch).toEqual({});
+
+    // Bundle con 1 plaza: enviar [1, a] (donde 1 ya está en bundle) es idempotente y preserva el orden [1,2,3,a]
+    const almost: DraftBulkLike = { ...full, bundle: ["1", "2", "3"] };
+    const okPartial = bulkAssignRole(almost, ["1", "a"], "bundle");
+    expect(okPartial.ok).toBe(true);
+    expect(okPartial.patch.bundle).toEqual(["1", "2", "3", "a"]);
+    expect(okPartial.patch.plan).toEqual(["b", "c"]);
+
+    // Bundle con 1 plaza: enviar [a, b] (2 nuevas) rechaza el lote completo
+    const rejTwo = bulkAssignRole(almost, ["a", "b"], "bundle");
+    expect(rejTwo.ok).toBe(false);
+    expect(rejTwo.error).toMatch(/1 plaza/);
+    expect(rejTwo.patch).toEqual({});
+  });
+
+  it("regresión ventas latentes: quitar papel desactiva sells[id].on y reasignar no revive venta; mover bundle<->snipe conserva venta activa; devSell intacta", () => {
+    const devSell = { on: true, by: "time" as const, ms: "10000", mcK: "50", pct: "50" };
     let d: DraftBulkLike = {
       launchMode: "pro",
       amountMode: "fixed",
       fixedAmount: "0,1",
+      rangeMin: "0,1",
+      rangeMax: "0,3",
       devWalletId: "w-dev",
       devBuy: "0,5",
       bundle: ["w-b1"],
       plan: ["w-s1", "w-s2"],
-      sells: {},
+      sells: {
+        "w-b1": { on: true, by: "time", ms: "15000", mcK: "50", pct: "80" },
+        "w-s1": { on: true, by: "time", ms: "20000", mcK: "50", pct: "100" },
+      },
+      devSell,
     };
 
-    d = { ...d, ...bulkAssignRole(d, ["w-dev", "w-s1"], "bundle") };
+    // Mover w-b1 a snipe conserva su venta activa
+    const moveRes = bulkAssignRole(d, ["w-b1"], "snipe");
+    expect(moveRes.ok).toBe(true);
+    d = { ...d, ...moveRes.patch };
+    expect(d.sells?.["w-b1"]?.on).toBe(true);
+
+    // Quitar papel a w-s1 (y pasar w-dev intentando tocarla) desactiva sells['w-s1'].on pero NO toca devSell
+    const rmRes = bulkAssignRole(d, ["w-dev", "w-s1"], "none");
+    expect(rmRes.ok).toBe(true);
+    d = { ...d, ...rmRes.patch };
     expect(d.devWalletId).toBe("w-dev");
-    expect(d.bundle).toEqual(["w-b1", "w-s1"]);
-    expect(d.sells).toEqual({});
-    expect(d.devSell).toBeUndefined();
-
-    d = { ...d, ...bulkSetAmount(d, ["w-dev", "w-s1", "w-s2"], "0,25") };
-    expect(d.devBuy).toBe("0,5");
-    expect(d.amounts?.["w-b1"]).toBe("0,1");
-    expect(d.amounts?.["w-s1"]).toBe("0,25");
-    expect(d.amounts?.["w-s2"]).toBe("0,25");
-    expect(d.sells).toEqual({});
-    expect(d.devSell).toBeUndefined();
-
-    d = { ...d, ...bulkSetDelay(d, ["w-dev", "w-s2"], "750") };
-    expect(d.delaysMs?.["w-s2"]).toBe("750");
-    expect(d.delaysMs?.["w-dev"]).toBeUndefined();
-    expect(d.sells).toEqual({});
-    expect(d.devSell).toBeUndefined();
-
-    d = { ...d, ...bulkApplySell(d, ["w-dev", "w-s1", "w-s2"], { by: "time", ms: "15000", mcK: "50", pct: "80" }) };
-    expect(d.devSell).toBeUndefined();
-    expect(d.sells?.["w-dev"]).toBeUndefined();
-    expect(d.sells?.["w-s1"]?.on).toBe(true);
-    expect(d.sells?.["w-s2"]?.on).toBe(true);
-
-    d = { ...d, ...bulkClearSell(d, ["w-s1"]) };
+    expect(d.devSell).toEqual(devSell);
     expect(d.sells?.["w-s1"]?.on).toBe(false);
+
+    // Reasignar w-s1 a snipe NO revive la venta latente
+    const reAdd = bulkAssignRole(d, ["w-s1"], "snipe");
+    d = { ...d, ...reAdd.patch };
+    expect(d.sells?.["w-s1"]?.on).toBe(false);
+
+    // También clearLatentSells para fila individual nunca toca devSell
+    expect(clearLatentSells(d, ["w-dev"])).toBeUndefined();
+
+    // bulkSetDelay y bulkApplySell protegen dev y no activan ventas no pedidas
+    d = { ...d, ...bulkSetDelay(d, ["w-dev", "w-s2"], "750") };
+    expect(d.delaysMs?.["w-dev"]).toBeUndefined();
+    expect(d.sells?.["w-s2"]).toBeUndefined();
+
+    d = { ...d, ...bulkApplySell(d, ["w-dev", "w-s2"], { by: "mc", ms: "30000", mcK: "80", pct: "60" }) };
+    expect(d.devSell).toEqual(devSell);
+    expect(d.sells?.["w-dev"]).toBeUndefined();
     expect(d.sells?.["w-s2"]?.on).toBe(true);
+
+    d = { ...d, ...bulkClearSell(d, ["w-dev", "w-s2"]) };
+    expect(d.devSell).toEqual(devSell);
+    expect(d.sells?.["w-s2"]?.on).toBe(false);
   });
 });
 
@@ -186,6 +315,131 @@ describe("v0.8.0 · errores accionables 6002/6003 y pendiente vs fallida", () =>
     expect(pending.expectedOut).toBeNull();
     expect(pending.limit).toBeNull();
     expect(pending.signature).toBeNull();
+  });
+
+  const openApps: { app: { close: () => Promise<unknown> } }[] = [];
+  afterEach(async () => {
+    while (openApps.length) await openApps.pop()!.app.close();
+  });
+
+  it("Trading registra quotedAt al construir (antes de esperar el envío) y no atribuye cotización nueva a una tx previa al reanudar", async () => {
+    const a = await makeApp();
+    openApps.push(a);
+    const ws = (await a.call("POST", "/api/wallets", { count: 1 })).json.wallets;
+    const wId = ws[0].id as string;
+    await a.call("POST", "/api/dev/airdrop", { walletIds: [wId], sol: 5 });
+
+    // Crear un token en el mock para tener un mint válido
+    const chain = a.ctx.chain.get();
+    const origBuildBuy = chain.adapter.buildBuyTx.bind(chain.adapter);
+    const origSend = chain.sender.send.bind(chain.sender);
+    const fakeMint = "So11111111111111111111111111111111111111112";
+    chain.adapter.tokenInfo = async () =>
+      ({
+        mint: fakeMint,
+        tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        decimals: 6,
+        venue: "curve",
+        mayhem: false,
+        complete: false,
+        creator: ws[0].address,
+        priceLamports: 30n,
+        solReserves: 30_000_000_000n,
+        tokenReserves: 1_000_000_000_000_000n,
+        supply: 1_000_000_000_000_000n,
+        marketCapLamports: 30_000_000_000n,
+        progressPct: 5,
+      }) as unknown as Awaited<ReturnType<typeof chain.adapter.tokenInfo>>;
+    chain.adapter.tradeAccountsRent = async () => 0n;
+
+    // 1) quotedAt se captura justo tras build(), antes de que sender.send tarde 45 ms y falle con 6002
+    let buildDoneAt = 0;
+    let sendDoneAt = 0;
+    let buildCall = 0;
+    chain.adapter.buildBuyTx = async (p) => {
+      buildCall++;
+      const out = {
+        kind: "buy" as const,
+        payer: p.user,
+        signers: [p.user],
+        payload: {},
+        quote: {
+          side: "buy" as const,
+          venue: "curve" as const,
+          amountIn: p.lamports,
+          amountOut: 1_000_000n,
+          limit: p.lamports + p.lamports / 2n,
+          slippagePct: p.slippagePct,
+          priceImpactPct: 0.1,
+          marketCapLamports: buildCall === 1 ? 31_000_000_000n : 99_000_000_000n,
+          graduationPct: 5,
+          complete: false,
+        },
+      };
+      buildDoneAt = Date.now();
+      return out;
+    };
+    chain.sender.send = async () => {
+      await new Promise((r) => setTimeout(r, 45));
+      sendDoneAt = Date.now();
+      return { status: "failed", code: "SLIPPAGE", message: "Slippage excedido (6002 · TooMuchSolRequired)" };
+    };
+
+    const order1Id = randomUUID();
+    const r1 = await a.call("POST", "/api/trade", { id: order1Id, mint: fakeMint, side: "buy", walletIds: [wId], lamportsEach: "50000000", slippagePct: 50 });
+    expect(r1.status).toBe(200);
+    // Esperar a que termine la orden asíncrona
+    let view1 = (await a.call("GET", `/api/trade/${order1Id}`)).json;
+    for (let i = 0; i < 40 && view1.status === "RUNNING"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      view1 = (await a.call("GET", `/api/trade/${order1Id}`)).json;
+    }
+    expect(view1.status).toBe("FAILED");
+    const diag1 = view1.items[0].diagnostic;
+    expect(diag1).toBeTruthy();
+    expect(diag1.programCode).toBe(6002);
+    expect(diag1.marketCapLamports).toBe("31000000000");
+    expect(diag1.quotedAt).toBeGreaterThanOrEqual(buildDoneAt - 5);
+    expect(diag1.quotedAt).toBeLessThan(sendDoneAt - 20);
+
+    // 2) Al reanudar una orden con tx ya registrada (SENT, misma firma), NO se atribuye la cotización nueva (99 SOL) a la tx antigua
+    const order2Id = randomUUID();
+    const oldSig = "5OldTxSig111111111111111111111111111111111111111111";
+    let sendCount = 0;
+    chain.sender.send = async (_tx, opts) => {
+      sendCount++;
+      if (sendCount === 1) {
+        a.ctx.db().prepare("INSERT INTO tx (idempotency_key, user_id, kind, status, signature, payer, created_at, updated_at) VALUES (?, ?, 'buy', 'SENT', ?, ?, ?, ?)").run(opts.idempotencyKey, a.ctx.uid, oldSig, ws[0].address, Date.now(), Date.now());
+        return { status: "pending", signature: oldSig, message: "Confirmación pendiente del envío anterior." };
+      }
+      return { status: "failed", code: "SIMULATION_FAILED", signature: oldSig, message: "La transacción anterior falló en la cadena." };
+    };
+    await a.call("POST", "/api/trade", { id: order2Id, mint: fakeMint, side: "buy", walletIds: [wId], lamportsEach: "50000000", slippagePct: 50 });
+    let view2 = (await a.call("GET", `/api/trade/${order2Id}`)).json;
+    for (let i = 0; i < 40 && view2.status === "RUNNING"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      view2 = (await a.call("GET", `/api/trade/${order2Id}`)).json;
+    }
+    expect(view2.status).toBe("PAUSED");
+    expect(view2.items[0].signature).toBe(oldSig);
+    // Simular reinicio de servidor limpiando diagnósticos en memoria antes de reanudar
+    (a.ctx.trading as unknown as { diagnostics: Map<string, unknown> }).diagnostics.clear();
+    await a.call("POST", `/api/trade/${order2Id}/resume`);
+    view2 = (await a.call("GET", `/api/trade/${order2Id}`)).json;
+    for (let i = 0; i < 40 && view2.status === "RUNNING"; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      view2 = (await a.call("GET", `/api/trade/${order2Id}`)).json;
+    }
+    expect(view2.status).toBe("FAILED");
+    const diag2 = view2.items[0].diagnostic;
+    expect(diag2.code).toBe("SIMULATION_FAILED");
+    // Nunca debe aparecer la cotización nueva (99_000_000_000) ni un quotedAt nuevo en esa tx antigua
+    expect(diag2.marketCapLamports).toBeUndefined();
+    expect(diag2.quotedAt).toBeUndefined();
+    expect(diag2.expectedOut).toBeUndefined();
+
+    chain.adapter.buildBuyTx = origBuildBuy;
+    chain.sender.send = origSend;
   });
 });
 
