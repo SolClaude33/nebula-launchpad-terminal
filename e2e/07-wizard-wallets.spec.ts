@@ -67,6 +67,7 @@ test("en Wallets se configura delay en ms y venta programada en números para De
 
   // Y pasa intacto al paso Parámetros (en modo Pro, con la espera y ambas ventas)
   await page.getByRole("navigation", { name: "Pasos del lanzamiento" }).getByRole("button", { name: /Parámetros/ }).click();
+  await expect(page.locator("#slippage")).toHaveValue("50");
   await page.getByRole("radio", { name: "Tabla", exact: true }).click();
   await expect(page.getByLabel(`Espera antes de la compra de ${snipe.label}`)).toHaveValue("1500");
   await expect(page.getByLabel(`Milisegundos desde la creación hasta la venta de ${dev.label}`)).toHaveValue("5000");

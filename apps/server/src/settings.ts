@@ -1,7 +1,7 @@
 // REQ-SET-001/002: ajustes en claro (kv `settings`) y secretos cifrados en la bóveda (tabla setting_secret).
 // Las URL del RPC se guardan con el marcador {key}; la clave real solo existe descifrada en memoria
 // mientras la bóveda está abierta, y cualquier texto que salga del proceso (logs, errores) pasa por `scrub`.
-import { RPC_KEY_PLACEHOLDER, type SettingsFields } from "@nebula/shared";
+import { DEFAULT_SLIPPAGE_PCT, RPC_KEY_PLACEHOLDER, type SettingsFields } from "@nebula/shared";
 import type { DB } from "./db";
 import { kvGet } from "./db";
 import type { Vault } from "./signer";
@@ -20,8 +20,8 @@ export const SETTINGS_DEFAULTS: Omit<SettingsFields, "ipfsKeySet" | "rpcKeySet" 
   jitoTipSol: 0.001,
   // 0 = el bundle de lanzamiento usa la misma propina que el resto
   jitoBundleTipSol: 0,
-  slippageBuyPct: 15,
-  slippageSellPct: 5,
+  slippageBuyPct: DEFAULT_SLIPPAGE_PCT,
+  slippageSellPct: DEFAULT_SLIPPAGE_PCT,
   priorityFeeSol: 0.0001,
   // Decisión de Nicol (2026-11-10): el snipe sale sin esperar la confirmación de la creación
   snipeEarly: true,
@@ -40,14 +40,16 @@ export function storedSettings(db: DB): StoredSettings {
   try {
     raw = JSON.parse(kvGet(db, "settings") ?? "{}");
   } catch {}
-  return { ...SETTINGS_DEFAULTS, ...raw };
+  // Al guardar el RPC se persistían también los antiguos 15/5. Solo user_setting
+  // contiene la elección personal de slippage, que se aplica en settingsFor.
+  return { ...SETTINGS_DEFAULTS, ...raw, slippageBuyPct: DEFAULT_SLIPPAGE_PCT, slippageSellPct: DEFAULT_SLIPPAGE_PCT };
 }
 
 /**
  * Multiusuario (bloque 2, tramo 4): estas son preferencias de cada cuenta (tabla `user_setting`). Todo lo demás
  * (RPC, límites, Pinata, pasarela, Jito activado y su endpoint, snipe anticipado permitido) es global y solo lo
  * cambia el admin. Los valores globales de estas claves (kv `settings`, de antes de las cuentas) hacen de valor
- * por defecto para quien aún no ha elegido.
+ * por defecto para quien aún no ha elegido, excepto el slippage.
  */
 export const USER_SETTING_KEYS = ["slippageBuyPct", "slippageSellPct", "priorityFeeSol", "jitoTipSol", "jitoBundleTipSol", "keyboardLayout", "theme"] as const;
 export type UserSettingKey = (typeof USER_SETTING_KEYS)[number];

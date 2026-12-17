@@ -80,6 +80,8 @@ test("Slippage · guarda 100 %, rechaza valores superiores y envía el valor de 
   try {
     await loginUi(page, "/settings");
     const save = page.getByRole("region", { name: /Slippage y|Slippage,/ }).getByRole("button", { name: "Guardar" });
+    await expect(page.locator("#slip-buy")).toHaveValue("50");
+    await expect(page.locator("#slip-sell")).toHaveValue("50");
     await page.locator("#slip-buy").fill("75,5");
     await page.locator("#slip-sell").fill("100,1");
     await expect(save).toBeDisabled();
@@ -95,6 +97,11 @@ test("Slippage · guarda 100 %, rechaza valores superiores y envía el valor de 
       return route.fulfill({ status: 409, json: { message: "Orden interceptada en la prueba" } });
     });
     await page.goto("/t/" + shared.get().liveMint);
+    await page.getByRole("tab", { name: "Ticket", exact: true }).click();
+    await expect(page.locator("#ticket-slip")).toHaveValue("50");
+    await page.getByRole("radio", { name: "Vender", exact: true }).click();
+    await expect(page.locator("#ticket-slip")).toHaveValue("50");
+    await page.getByRole("tab", { name: "Rápido", exact: true }).click();
     await page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first().click();
     await page.getByRole("button", { name: "Vender el 25 % con las wallets marcadas" }).click();
     const panel = page.getByRole("region", { name: "Instant Trade" });

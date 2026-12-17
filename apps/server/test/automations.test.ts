@@ -29,8 +29,8 @@ describe("plan y validación (sin cadena)", () => {
     expect(() => dca({ intervalSec: 86_401 })).toThrow();
     expect(automationIssues(dca({ end: { kind: "first", totalAmount: "100" } }))).toContain("Indica la duración.");
     expect(automationIssues(dca({ amount: { kind: "range", min: "300", max: "100" } }))[0]).toMatch(/mínimo del rango/);
-    // slippage 5 % por defecto también en ventas
-    expect(dca({ side: "sell" }).slippagePct).toBe(5);
+    expect(dca({ side: "buy" }).slippagePct).toBe(50);
+    expect(dca({ side: "sell" }).slippagePct).toBe(50);
   });
   it("REQ-AUTO-002 · compras con objetivos descendentes y ventas ascendentes", () => {
     const lim = (side: "buy" | "sell", mcs: number[]) => automationIssues(LimitConfig.parse({ type: "limit", side, mint: "M".repeat(32), walletIds: ["a"], targets: mcs.map((mcUsd) => ({ mcUsd, ...(side === "buy" ? { lamportsEach: "1000" } : { pct: 50 }) })) }));
@@ -162,9 +162,8 @@ describe.each(backends)("Automatizaciones · %s", (backend) => {
     expect(withDev.config.slippagePct).toBe(15);
     const plain = await task({ ...dcaBody, walletIds: [holders[0].id] }, false);
     expect(plain.includesDev).toBe(false);
-    // por defecto, 5 % de slippage también en ventas
     const sell = (await call("POST", "/api/automations", { id: randomUUID(), config: { type: "limit", side: "sell", mint, walletIds: [holders[0].id], targets: [{ mcUsd: 9e9, pct: 10 }] } })).json;
-    expect(sell.config.slippagePct).toBe(5);
+    expect(sell.config.slippagePct).toBe(50);
     for (const t of [withDev, plain, sell]) expect((await call("DELETE", `/api/automations/${t.id}`)).status).toBe(200);
   });
 

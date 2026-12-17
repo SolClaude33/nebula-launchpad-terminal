@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { kvSet } from "../src/db";
 import { loginCookie, makeApp, PW, tmpDir } from "./helpers";
 import { accounts, buy, config, dca, draft, finished, get, history, launch, market, ok, portfolio, post, secret, task, trade, wallet, type Call, type Method } from "./isolation-helpers";
 
@@ -702,6 +703,18 @@ describe("Ajustes", () => {
     for (const value of [globals.rpcPrimaryHttp, globals.rpcPrimaryWs, globals.rpcBackupHttp, globals.rpcBackupWs]) {
       expect.soft(JSON.stringify(settings)).not.toContain(value);
     }
+  });
+  it("50 % para todos aunque el RPC arrastre los valores antiguos, respetando cada preferencia personal", async () => {
+    const { a, b, ctx } = await accounts();
+    kvSet(ctx.db(), "settings", JSON.stringify({ slippageBuyPct: 15, slippageSellPct: 5 }));
+    for (const account of [a, b]) {
+      expect(await get(account, "/settings")).toMatchObject({ slippageBuyPct: 50, slippageSellPct: 50 });
+      expect((await get(account, "/chain/status")).slippage).toEqual({ buy: 50, sell: 50 });
+    }
+    await ok(b, "PUT", "/settings", { slippageSellPct: 5 });
+    await ok(a, "PUT", "/settings", { rpcMaxRps: 10 });
+    expect((await get(a, "/chain/status")).slippage).toEqual({ buy: 50, sell: 50 });
+    expect((await get(b, "/chain/status")).slippage).toEqual({ buy: 50, sell: 5 });
   });
   it("preferencias de B sin cambiar A ni reiniciar el RPC", async () => {
     const { a, b, ctx } = await accounts();

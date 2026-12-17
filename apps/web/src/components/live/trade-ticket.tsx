@@ -1,6 +1,6 @@
 "use client";
 
-import { SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
+import { DEFAULT_SLIPPAGE_PCT, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
 import { useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Info, Loader2 } from "lucide-react";
 import { lamToSol, useLive } from "@/lib/live";
@@ -19,7 +19,7 @@ export function TradeTicket() {
   const venue = useLive((s) => s.info?.venue ?? "curve");
   const [amount, setAmount] = useState("0,1");
   const [pct, setPct] = useState(25);
-  const [slippage, setSlippage] = useState({ buy: "15", sell: "5" });
+  const [slippage, setSlippage] = useState({ buy: String(DEFAULT_SLIPPAGE_PCT), sell: String(DEFAULT_SLIPPAGE_PCT) });
   const [mode, setMode] = useState<"parallel" | "staggered">("parallel");
   const [busy, setBusy] = useState(false);
 

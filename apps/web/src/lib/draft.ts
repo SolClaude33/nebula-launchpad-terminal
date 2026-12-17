@@ -2,7 +2,7 @@
 
 // Borrador del asistente de lanzamiento. Se autoguarda en la API local (REQ-LAUNCH-004);
 // el lanzamiento real lo prepara y ejecuta la API local con el draftId de este borrador.
-import { isSolanaAddress, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
+import { DEFAULT_SLIPPAGE_PCT, isSolanaAddress, SlippagePct, SLIPPAGE_RANGE } from "@nebula/shared";
 import { create } from "zustand";
 import { api } from "@/lib/api";
 
@@ -99,7 +99,7 @@ export const emptyDraft = (): Draft => ({
   fixedAmount: "0,2",
   rangeMin: "0,15",
   rangeMax: "0,3",
-  slippage: "15",
+  slippage: String(DEFAULT_SLIPPAGE_PCT),
   plan: [],
   bundle: [],
   delaysMs: {},

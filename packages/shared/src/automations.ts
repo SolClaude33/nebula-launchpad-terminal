@@ -5,7 +5,7 @@
 // rampa DETERMINISTA del mínimo al máximo en pasos iguales, el mismo monto para todas las wallets de una
 // ejecución y un intervalo fijo sin variaciones.
 import { z } from "zod";
-import { SlippagePct } from "./slippage";
+import { DEFAULT_SLIPPAGE_PCT, SlippagePct } from "./slippage";
 
 export const AUTO_STATUSES = ["IDLE", "RUNNING", "PAUSED", "COMPLETED", "STOPPED", "FAILED", "TIMEOUT"] as const;
 export type AutoStatus = (typeof AUTO_STATUSES)[number];
@@ -15,7 +15,7 @@ export const AUTO_FINAL: AutoStatus[] = ["COMPLETED", "STOPPED", "FAILED", "TIME
 export const AUTO_MIN_INTERVAL_SEC = 10;
 export const AUTO_MAX_INTERVAL_SEC = 24 * 3600;
 export const AUTO_MAX_DURATION_SEC = 30 * 24 * 3600;
-export const AUTO_DEFAULT_SLIPPAGE = 5;
+export const AUTO_DEFAULT_SLIPPAGE = DEFAULT_SLIPPAGE_PCT;
 export const AUTO_DEFAULT_MAX_ERRORS = 3;
 
 const Units = z.string().regex(/^\d+$/, "Monto no válido");
@@ -30,7 +30,7 @@ const common = {
   mcMinUsd: Usd.nullable().default(null),
   mcMaxUsd: Usd.nullable().default(null),
   startDelaySec: z.number().int().min(0).max(AUTO_MAX_INTERVAL_SEC).default(0),
-  /** Por defecto 5 %. Solo un 100 % explícito elimina el mínimo de venta. */
+  /** Solo un 100 % explícito elimina el mínimo de venta. */
   slippagePct: SlippagePct.default(AUTO_DEFAULT_SLIPPAGE),
   maxErrors: z.number().int().min(1).max(50).default(AUTO_DEFAULT_MAX_ERRORS),
   mode: z.enum(["parallel", "staggered"]).default("parallel"),
