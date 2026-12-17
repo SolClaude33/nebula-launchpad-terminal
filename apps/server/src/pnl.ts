@@ -86,15 +86,15 @@ export class Pnl {
     status: "CONFIRMED" | "FAILED",
     cap: number,
     now: number,
-  ): { k: string; status: string; signature: string; mint: string | null; user_id: string; updated_at: number }[] {
-    type PendingTxRow = { k: string; status: string; signature: string; mint: string | null; user_id: string; updated_at: number };
+  ): { k: string; status: string; kind: string; signature: string; mint: string | null; user_id: string; updated_at: number }[] {
+    type PendingTxRow = { k: string; status: string; kind: string; signature: string; mint: string | null; user_id: string; updated_at: number };
     const pageSize = 200;
     const maxScan = Math.max(1000, cap * 10);
     // owner: indexador interno sobre todas las cuentas; cada fila se indexa únicamente con las wallets de su propio user_id
     const sql =
       status === "CONFIRMED"
-        ? "SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at ASC, idempotency_key ASC LIMIT ? OFFSET ?"
-        : "SELECT idempotency_key AS k, status, signature, mint, user_id, updated_at FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY updated_at DESC, idempotency_key DESC LIMIT ? OFFSET ?";
+        ? "SELECT idempotency_key AS k, status, kind, signature, mint, user_id, updated_at FROM tx WHERE status = 'CONFIRMED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY created_at ASC, idempotency_key ASC LIMIT ? OFFSET ?"
+        : "SELECT idempotency_key AS k, status, kind, signature, mint, user_id, updated_at FROM tx WHERE status = 'FAILED' AND signature IS NOT NULL AND indexed_at IS NULL ORDER BY updated_at DESC, idempotency_key DESC LIMIT ? OFFSET ?";
     const stmt = db.prepare(sql);
     const startOffset = status === "CONFIRMED" ? this.confirmedOffset : this.failedOffset;
     const picked: PendingTxRow[] = [];
@@ -183,6 +183,9 @@ export class Pnl {
     const updConfirmed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = COALESCE(?, tip_lamports), indexed_at = ? WHERE idempotency_key = ? AND signature = ? AND indexed_at IS NULL");
     // owner: actualiza por clave + firma exacta la fila fallida en cadena solo cuando llega evidencia real
     const updFailed = db.prepare("UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = ?, tip_lamports = 0, indexed_at = ? WHERE idempotency_key = ? AND signature = ? AND indexed_at IS NULL");
+    // owner: comprobación sobre tabla pública live_trade / live_sig por mint y firma
+    const hasLiveTrade = db.prepare("SELECT 1 FROM live_trade WHERE mint = ? AND signature = ? LIMIT 1");
+    const clearLiveSig = db.prepare("DELETE FROM live_sig WHERE mint = ? AND signature = ?");
     for (let i = 0; i < rows.length; i += 50) {
       const chunk = rows.slice(i, i + 50);
       const txs = await chain.reader.transactions(chunk.map((r) => r.signature));
@@ -195,16 +198,35 @@ export class Pnl {
           this.bumpBackoff(r.signature, now, r.status === "FAILED");
           continue;
         }
-        this.sigBackoff.delete(r.signature);
         let delta = 0n;
         const own = ownOf(r.user_id);
         for (const [a, d] of Object.entries(t.deltas)) if (own.has(a)) delta += d;
         if (t.err || r.status === "FAILED") {
+          this.sigBackoff.delete(r.signature);
           updFailed.run(Number(t.fee), Number(delta), t.blockTime, now, r.k, r.signature);
         } else {
+          // Logs truncados sin instrucciones internas: evidencia incompleta para decodificar el swap; reintentar con backoff
+          if (r.mint && t.logs.some((l) => l.startsWith("Log truncated")) && !t.inner?.length) {
+            this.bumpBackoff(r.signature, now, false);
+            continue;
+          }
+          // Ingerir eventos en `live_trade` SIEMPRE ANTES de declarar `tx.indexed_at` (ruta única e idempotente)
+          if (r.mint) this.live.ingest(r.mint, [t]);
+          // Si hubo movimiento comprobado de tokens del mint en una compra/venta pero no se decodificó el evento en live_trade,
+          // no marcar como indexada completa ni permitir que su bruto se clasifique como rent: liberar live_sig y aplicar backoff
+          if (r.mint && (r.kind === "buy" || r.kind === "sell") && !hasLiveTrade.get(r.mint, r.signature)) {
+            const movedMintTokens = Boolean(
+              t.tokenDeltas && Object.values(t.tokenDeltas).some((byMint) => (byMint[r.mint!] ?? 0n) !== 0n),
+            );
+            if (movedMintTokens) {
+              clearLiveSig.run(r.mint, r.signature);
+              this.bumpBackoff(r.signature, now, false);
+              continue;
+            }
+          }
+          this.sigBackoff.delete(r.signature);
           const verifiedTip = t.jitoTipLamports !== undefined ? Number(t.jitoTipLamports) : null;
           updConfirmed.run(Number(t.fee), Number(delta), t.blockTime, verifiedTip, now, r.k, r.signature);
-          if (r.mint) this.live.ingest(r.mint, [t]);
         }
       }
     }
@@ -331,8 +353,8 @@ export class Pnl {
       } else if (x.kind === "close-accounts" && deltaBig !== null) {
         // REQ-WAL-010: rent recuperado al cerrar cuentas vacías: vuelve del rent «en cuentas», no es beneficio
         rent -= deltaBig + feeBig + tipBig;
-      } else if (x.mint && deltaBig !== null && ["create", "buy", "sell"].includes(x.kind)) {
-        // la propina sale de la wallet (está en own_delta): no es rent
+      } else if (x.mint && deltaBig !== null && (x.kind === "create" || (["buy", "sell"].includes(x.kind) && tradeNet.has(x.signature)))) {
+        // la propina sale de la wallet (está en own_delta): no es rent; en buy/sell exige evento de trade para no imputar bruto como rent
         rent += (tradeNet.get(x.signature) ?? 0n) - feeBig - tipBig - deltaBig;
       }
     }
@@ -491,7 +513,7 @@ export class Pnl {
       const tipBig = x.status === "CONFIRMED" ? BigInt(Math.round(x.tip)) : 0n;
       networkFees += feeBig;
       jito += tipBig;
-      if (x.status === "CONFIRMED" && x.own_delta !== null && ["create", "buy", "sell"].includes(x.kind)) {
+      if (x.status === "CONFIRMED" && x.own_delta !== null && (x.kind === "create" || (["buy", "sell"].includes(x.kind) && net.has(x.signature)))) {
         rent += BigInt(Math.round(net.get(x.signature) ?? 0)) - feeBig - tipBig - BigInt(Math.round(x.own_delta));
       }
     }

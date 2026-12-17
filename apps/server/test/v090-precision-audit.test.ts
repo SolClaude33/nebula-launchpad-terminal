@@ -1659,4 +1659,178 @@ describe("v0.9 · Regresiones Ronda 2 Codex (Pnl.doIndex sin falsos ceros, conve
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("R3-1 · Integración informe y Dashboard sin watcher Live: confirmadas siempre ingieren en live_trade antes de indexed_at en ambos órdenes, sin duplicar ni imputar bruto como rent", async () => {
+    const dataDir = tmpDir();
+    let fakeNow = 2_000_000;
+    const { app, ctx } = await buildTestApp({
+      profile: "test",
+      dataDir,
+      logToStdout: false,
+      chainMode: "mock",
+      clock: () => fakeNow,
+    });
+    try {
+      const userA = ctx.uid;
+      const db = ctx.db();
+      const chain = ctx.chain.get();
+      const wRes = await app.inject({
+        method: "POST",
+        url: "/api/wallets",
+        headers: { host: HOST, origin: ORIGIN, cookie: ctx.cookie, "content-type": "application/json" },
+        payload: JSON.stringify({ count: 1, labelPrefix: "IntW", role: "trading" }),
+      });
+      const [w] = (wRes.json() as { wallets: { id: string; address: string }[] }).wallets;
+      const mint = "MintIntReportPnl111111111111111111111111111";
+
+      const seedSell = (oid: string, sig: string, ts: number) => {
+        db.prepare(
+          "INSERT INTO trade_order(id, user_id, mint, side, status, config, created_at, updated_at) VALUES(?, ?, ?, 'sell', 'COMPLETED', ?, ?, ?)",
+        ).run(oid, userA, mint, JSON.stringify({ mode: "parallel", source: "ticket", slippagePct: 20 }), ts, ts);
+        db.prepare(
+          "INSERT INTO trade_order_item(order_id, ord, wallet_id, amount, status, signature, result) VALUES(?, 0, ?, '15', 'OK', ?, NULL)",
+        ).run(oid, w.id, sig);
+        db.prepare(
+          "INSERT INTO tx(idempotency_key, kind, signature, status, fee_lamports, tip_lamports, payer, mint, created_at, updated_at, user_id) VALUES(?, 'sell', ?, 'CONFIRMED', 5000, 0, ?, ?, ?, ?, ?)",
+        ).run(`trade:${oid}:${w.id}`, sig, w.address, mint, ts, ts, userA);
+      };
+
+      const sigT1 = "sigSellConfirmT1";
+      const sigT2 = "sigSellConfirmT2";
+      const sigT3 = "sigSellConfirmT3";
+      const sigT4 = "sigSellConfirmT4Incomplete";
+      const knownSigs = new Set([sigT1, sigT2, sigT3, sigT4]);
+      let emitEventForT4 = false;
+
+      const origTxs = chain.reader.transactions;
+      const origParse = chain.adapter.parseEvents;
+      chain.reader.transactions = async (sigs: string[]) =>
+        sigs
+          .filter((s) => knownSigs.has(s))
+          .map((s) => ({
+            signature: s,
+            slot: 800,
+            blockTime: Math.floor(fakeNow / 1000),
+            err: null,
+            logs: [],
+            fee: 5_000n,
+            deltas: { [w.address]: 95_000n },
+            tokenDeltas: { [w.address]: { [mint]: -15n } },
+          }));
+      chain.adapter.parseEvents = (tx: RawTx) => {
+        if (tx.signature === sigT4 && !emitEventForT4) return [];
+        if (knownSigs.has(tx.signature)) {
+          return [
+            {
+              kind: "trade",
+              index: 0,
+              venue: "curve",
+              mint,
+              side: "sell",
+              lamports: 100_000n,
+              feeLamports: 1_000n,
+              tokens: 15n,
+              user: w.address,
+              ts: fakeNow,
+              marketCapLamports: 30_000_000_000n,
+            },
+          ];
+        }
+        return [];
+      };
+
+      try {
+        // 1) Sin watcher de Live: primero reports.reconcilePendingDb(), luego pnl.indexOwn()
+        seedSell("ord_t1", sigT1, fakeNow);
+        const rec1 = await ctx.reports.reconcilePendingDb();
+        expect(rec1).toBe(1);
+        const rowT1 = db.prepare("SELECT result FROM trade_order_item WHERE order_id = 'ord_t1'").get() as { result: string | null };
+        expect(rowT1.result).toBe("95000");
+        // Confirmada sigue pendiente de indexado en Pnl (no marcada prematuramente por ExecutionReports)
+        expect(ctx.pnl.pending(userA)).toBe(1);
+
+        await ctx.pnl.indexOwn();
+        const sum1 = await ctx.pnl.summary(userA, "all");
+        expect(sum1.totals.sellsLamports).toBe(100_000);
+        expect(sum1.totals.rentLamports).toBe(0);
+        expect(sum1.totals.networkFeesLamports).toBe(5_000);
+        expect(sum1.totals.trades).toBe(1);
+        expect(sum1.indexing.pending).toBe(0);
+        expect(sum1.indexing.partial).toBe(false);
+
+        // Segunda pasada idempotente: sin duplicar trades, ventas ni fees
+        await ctx.reports.reconcilePendingDb();
+        await ctx.pnl.indexOwn();
+        const sum1Again = await ctx.pnl.summary(userA, "all");
+        expect(sum1Again.totals.sellsLamports).toBe(100_000);
+        expect(sum1Again.totals.rentLamports).toBe(0);
+        expect(sum1Again.totals.networkFeesLamports).toBe(5_000);
+        expect(sum1Again.totals.trades).toBe(1);
+        expect(sum1Again.indexing.pending).toBe(0);
+
+        // 2) Informe bajo demanda primero (getOrderReport), luego pnl.indexOwn()
+        fakeNow += 5_000;
+        seedSell("ord_t2", sigT2, fakeNow);
+        const rep2 = await ctx.reports.getOrderReport(userA, "ord_t2");
+        expect(rep2.entries[0].fill.reconciliation).toBe("reconciled");
+        expect(rep2.entries[0].fill.resultValue).toBe("95000");
+        expect(ctx.pnl.pending(userA)).toBe(1);
+
+        await ctx.pnl.indexOwn();
+        const sum2 = await ctx.pnl.summary(userA, "all");
+        expect(sum2.totals.sellsLamports).toBe(200_000);
+        expect(sum2.totals.rentLamports).toBe(0);
+        expect(sum2.totals.networkFeesLamports).toBe(10_000);
+        expect(sum2.totals.trades).toBe(2);
+        expect(sum2.indexing.pending).toBe(0);
+
+        // 3) Ruta normal: pnl.indexOwn() PRIMERO, luego reports.reconcilePendingDb()
+        fakeNow += 5_000;
+        seedSell("ord_t3", sigT3, fakeNow);
+        await ctx.pnl.indexOwn();
+        const sum3Before = await ctx.pnl.summary(userA, "all");
+        expect(sum3Before.totals.sellsLamports).toBe(300_000);
+        expect(sum3Before.totals.rentLamports).toBe(0);
+        expect(sum3Before.totals.trades).toBe(3);
+        expect(sum3Before.indexing.pending).toBe(0);
+
+        const rec3 = await ctx.reports.reconcilePendingDb();
+        expect(rec3).toBe(1);
+        const rowT3 = db.prepare("SELECT result FROM trade_order_item WHERE order_id = 'ord_t3'").get() as { result: string | null };
+        expect(rowT3.result).toBe("95000");
+        const sum3After = await ctx.pnl.summary(userA, "all");
+        expect(sum3After.totals.sellsLamports).toBe(300_000);
+        expect(sum3After.totals.rentLamports).toBe(0);
+        expect(sum3After.totals.trades).toBe(3);
+
+        // 4) Evidencia incompleta (swap con tokenDeltas pero sin evento decodificado): no marca indexed_at ni imputa 100_000 bruto como rent
+        fakeNow += 5_000;
+        seedSell("ord_t4", sigT4, fakeNow);
+        await ctx.pnl.indexOwn();
+        expect(ctx.pnl.pending(userA)).toBe(1);
+        const sum4Inc = await ctx.pnl.summary(userA, "all");
+        expect(sum4Inc.totals.rentLamports).toBe(0);
+        expect(sum4Inc.indexing.pending).toBe(1);
+        expect(sum4Inc.indexing.partial).toBe(true);
+
+        // Cuando llega el evento completo tras pasar el backoff, se ingiere y cierra limpiamente
+        emitEventForT4 = true;
+        fakeNow += 30_000;
+        await ctx.pnl.indexOwn();
+        const sum4Done = await ctx.pnl.summary(userA, "all");
+        expect(sum4Done.totals.sellsLamports).toBe(400_000);
+        expect(sum4Done.totals.rentLamports).toBe(0);
+        expect(sum4Done.totals.networkFeesLamports).toBe(20_000);
+        expect(sum4Done.totals.trades).toBe(4);
+        expect(sum4Done.indexing.pending).toBe(0);
+        expect(sum4Done.indexing.partial).toBe(false);
+      } finally {
+        chain.reader.transactions = origTxs;
+        chain.adapter.parseEvents = origParse;
+      }
+    } finally {
+      await app.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

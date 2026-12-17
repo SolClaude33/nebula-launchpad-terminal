@@ -619,26 +619,21 @@ export class ExecutionReports {
   }
 
   /**
-   * Sincroniza metadatos confirmados en `tx` para el dueño y firma exactos si aún estaban sin indexar,
-   * de modo que el P&L y los informes converjan inmediatamente al recuperar una firma (incluso un intento fallido).
+   * Sincroniza únicamente transacciones FALLIDAS en cadena (`rawTx.err`) en `tx` para el dueño y firma exactos
+   * si aún estaban sin indexar, de modo que las fees fallidas converjan al instante entre informe y P&L.
+   * Las confirmadas (`!rawTx.err`) quedan a cargo exclusivo de `Pnl.doIndex()` para garantizar la ingesta previa
+   * en `live_trade` antes de fijar `tx.indexed_at`.
    */
   private syncTxTableFromRawTx(userId: string, rawTx: RawTx) {
-    if (rawTx.fee === undefined || !rawTx.deltas) return;
+    if (!rawTx.err || rawTx.fee === undefined || !rawTx.deltas) return;
     const db = this.db();
     const own = ownAddresses(db, userId);
     let delta = 0n;
     for (const [a, d] of Object.entries(rawTx.deltas)) if (own.has(a)) delta += d;
     const now = this.clock();
-    if (rawTx.err) {
-      db.prepare(
-        "UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = COALESCE(?, block_time), tip_lamports = 0, indexed_at = ? WHERE user_id = ? AND signature = ? AND indexed_at IS NULL",
-      ).run(Number(rawTx.fee), Number(delta), rawTx.blockTime, now, userId, rawTx.signature);
-    } else {
-      const verifiedTip = rawTx.jitoTipLamports !== undefined ? Number(rawTx.jitoTipLamports) : null;
-      db.prepare(
-        "UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = COALESCE(?, block_time), tip_lamports = COALESCE(?, tip_lamports), indexed_at = ? WHERE user_id = ? AND signature = ? AND status = 'CONFIRMED' AND indexed_at IS NULL",
-      ).run(Number(rawTx.fee), Number(delta), rawTx.blockTime, verifiedTip, now, userId, rawTx.signature);
-    }
+    db.prepare(
+      "UPDATE tx SET chain_fee = ?, own_delta = ?, block_time = COALESCE(?, block_time), tip_lamports = 0, indexed_at = ? WHERE user_id = ? AND signature = ? AND status = 'FAILED' AND indexed_at IS NULL",
+    ).run(Number(rawTx.fee), Number(delta), rawTx.blockTime, now, userId, rawTx.signature);
   }
 
   private buildFillFromTx(
