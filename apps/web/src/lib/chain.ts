@@ -20,19 +20,23 @@ export const useBundleTip = () => {
   return BigInt(t);
 };
 
+export type SettingsSyncPhase = "idle" | "writing" | "confirming";
+
 type ChainStore = {
   status: ChainStatus | null;
   balances: Record<string, bigint>;
   balancesAt: number;
   balancesError: string | null;
+  /** Fase de sincronización de ajustes personales: `writing` (PUT en curso), `confirming` (esperando `/chain/status` post-PUT) o `idle`. */
+  settingsSyncPhase: SettingsSyncPhase;
   /** Verdadero desde que arranca un guardado de ajustes personales hasta confirmar un `/chain/status` posterior al PUT. */
   settingsPending: boolean;
-  /** Verdadero si el PUT de ajustes guardó pero falló el refresco de `/chain/status` (bloquea un clic hasta recuperar estado). */
+  /** Verdadero si el PUT guardó (o quedó incierto por pérdida de red) pero falló el refresco de `/chain/status`. */
   settingsRefreshFailed: boolean;
   beginSettingsSave: () => void;
   abortSettingsSave: () => void;
   refreshStatus: () => Promise<void>;
-  /** Refresca `/chain/status` descartando sondeos previos al PUT; devuelve `true` solo si el estado nuevo quedó confirmado. */
+  /** Refresca `/chain/status` tras finalizar la escritura, descartando sondeos previos o iniciados durante el PUT. */
   refreshStatusStrict: () => Promise<boolean>;
   refreshBalances: () => Promise<void>;
 };
@@ -46,7 +50,12 @@ export function resetChainSyncForTests() {
   statusSeq = 0;
   minAcceptedSeq = 0;
   appliedSeq = 0;
-  useChain.setState({ status: null, settingsPending: false, settingsRefreshFailed: false });
+  useChain.setState({
+    status: null,
+    settingsSyncPhase: "idle",
+    settingsPending: false,
+    settingsRefreshFailed: false,
+  });
 }
 
 export const useChain = create<ChainStore>((set, get) => ({
@@ -54,42 +63,50 @@ export const useChain = create<ChainStore>((set, get) => ({
   balances: {},
   balancesAt: 0,
   balancesError: null,
+  settingsSyncPhase: "idle",
   settingsPending: false,
   settingsRefreshFailed: false,
   beginSettingsSave: () => {
     minAcceptedSeq = ++statusSeq;
-    set({ settingsPending: true, settingsRefreshFailed: false });
+    set({ settingsSyncPhase: "writing", settingsPending: true, settingsRefreshFailed: false });
   },
   abortSettingsSave: () => {
-    set({ settingsPending: false, settingsRefreshFailed: false });
+    set({ settingsSyncPhase: "idle", settingsPending: false, settingsRefreshFailed: false });
   },
   refreshStatus: async () => {
+    // Bloquear sondeos que intentan arrancar mientras el PUT está en vuelo: su respuesta reflejaría el estado pre-PUT
+    if (get().settingsSyncPhase === "writing") return;
     const seq = ++statusSeq;
     try {
       const next = await api<ChainStatus>("/chain/status");
-      if (seq < minAcceptedSeq || seq < appliedSeq) return;
+      if (get().settingsSyncPhase === "writing" || seq < minAcceptedSeq || seq < appliedSeq) return;
       appliedSeq = seq;
-      set({ status: next, settingsPending: false, settingsRefreshFailed: false });
+      set({ status: next, settingsSyncPhase: "idle", settingsPending: false, settingsRefreshFailed: false });
     } catch {
-      if (seq < minAcceptedSeq || seq < appliedSeq) return;
+      if (get().settingsSyncPhase === "writing" || seq < minAcceptedSeq || seq < appliedSeq) return;
       set({ status: null, ...(get().settingsPending ? { settingsRefreshFailed: true } : {}) });
     }
   },
   refreshStatusStrict: async () => {
     const seq = ++statusSeq;
     minAcceptedSeq = seq;
+    set((s) => ({ settingsSyncPhase: "confirming", settingsPending: true, settingsRefreshFailed: s.settingsRefreshFailed }));
     try {
       const next = await api<ChainStatus>("/chain/status");
-      if (seq < minAcceptedSeq) return !get().settingsPending;
-      if (seq >= appliedSeq) {
-        appliedSeq = seq;
-        set({ status: next, settingsPending: false, settingsRefreshFailed: false });
+      const cur = get();
+      if (cur.settingsSyncPhase === "writing" || seq < minAcceptedSeq || seq < appliedSeq) {
+        return cur.settingsSyncPhase === "idle" && !cur.settingsPending && cur.status !== null && appliedSeq >= minAcceptedSeq;
       }
+      appliedSeq = seq;
+      set({ status: next, settingsSyncPhase: "idle", settingsPending: false, settingsRefreshFailed: false });
       return true;
     } catch {
-      if (seq >= minAcceptedSeq) {
-        set({ status: null, settingsPending: true, settingsRefreshFailed: true });
+      const cur = get();
+      // Nunca pisar un estado más nuevo ya confirmado ni interferir con una escritura posterior
+      if (cur.settingsSyncPhase === "writing" || seq < minAcceptedSeq || seq < appliedSeq) {
+        return cur.settingsSyncPhase === "idle" && !cur.settingsPending && cur.status !== null && appliedSeq >= minAcceptedSeq;
       }
+      set({ status: null, settingsSyncPhase: "confirming", settingsPending: true, settingsRefreshFailed: true });
       return false;
     }
   },

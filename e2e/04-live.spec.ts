@@ -574,6 +574,10 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
 
     let failPutOnce = true;
     let failStatusAfterPut = true;
+    let releaseSlowPut: (() => void) | null = null;
+    const slowPutGate = new Promise<void>((res) => {
+      releaseSlowPut = res;
+    });
     const capturedPuts: Record<string, unknown>[] = [];
     await page.route("**/api/settings", async (route) => {
       if (route.request().method() !== "PUT") return route.continue();
@@ -581,6 +585,7 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
         failPutOnce = false;
         return route.fulfill({ status: 500, json: { code: "SAVE_FAILED", message: "Fallo simulado al guardar ajustes" } });
       }
+      await slowPutGate;
       capturedPuts.push(route.request().postDataJSON());
       return route.continue();
     });
@@ -597,11 +602,22 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     await expect(preset1Input).toHaveValue("0,07");
     expect(interceptedTrades).toHaveLength(0);
 
-    // PUT exitoso pero falla el refresco de /chain/status: NO afirma éxito, muestra aviso y bloquea un clic en InstantTrade y Rápido
+    // PUT retenido >5 s (cruza un ciclo de sondeo de 5 s): Rápido y Mis wallets DEBEN seguir bloqueados durante todo el PUT
+    const quickBuyBtn = page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first();
+    const walletsTableBuyBtn = page.getByRole("table", { name: "Mis wallets en este token" }).getByRole("button", { name: /Comprar .* SOL/ }).first();
     await saveBtn.click();
+    await expect(quickBuyBtn).toBeDisabled();
+    await expect(walletsTableBuyBtn).toBeDisabled();
+    await page.waitForTimeout(5300);
+    await expect(quickBuyBtn).toBeDisabled();
+    await expect(walletsTableBuyBtn).toBeDisabled();
+
+    // Soltar PUT: escritura exitosa, pero falla el refresco de /chain/status -> NO afirma éxito y mantiene bloqueo en Rápido y Mis wallets
+    releaseSlowPut!();
     await expect(settingsRegion.getByRole("alert")).toContainText(/no se pudo confirmar el estado del Live/);
     await expect(settingsRegion.getByRole("button", { name: "Reintentar sincronización" })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first()).toBeDisabled();
+    await expect(quickBuyBtn).toBeDisabled();
+    await expect(walletsTableBuyBtn).toBeDisabled();
     expect(capturedPuts).toHaveLength(1);
     expect(capturedPuts[0]).toEqual({ slippageBuyPct: 37.5, priorityFeeSol: 0.00025 });
 
@@ -616,7 +632,8 @@ test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mu
     const buyBtn = panel.getByRole("button", { name: "Comprar 0,07 SOL en cada wallet" });
     await expect(buyBtn).toBeVisible();
     await expect(buyBtn).toBeEnabled();
-    await expect(page.getByRole("button", { name: /Comprar .* con cada wallet marcada/ }).first()).toBeEnabled();
+    await expect(quickBuyBtn).toBeEnabled();
+    await expect(walletsTableBuyBtn).toBeEnabled();
     await expect(panel).toContainText("Slippage 37,5 % compra");
     await expect(page.getByRole("table", { name: "Mis wallets en este token" })).toContainText("0,07");
     await buyBtn.click();

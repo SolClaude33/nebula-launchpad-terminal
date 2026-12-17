@@ -465,7 +465,10 @@ export function InstantTrade() {
   );
   const settingsDirty = Object.keys(serverPatch).length > 0 || presetsChanged;
 
+  const putCommittedRef = useRef(false);
+
   const finishSettingsClose = useCallback(() => {
+    putCommittedRef.current = false;
     setSettingsOpen(false);
     setDraft(null);
     setSettingsSaveErr(null);
@@ -474,15 +477,21 @@ export function InstantTrade() {
     if (savedPos && instantPos === "custom") setPrefs((p) => ({ ...p, x: savedPos.x, y: savedPos.y }));
   }, [instantPos]);
 
-  // Si el sondeo periódico de `/chain/status` recupera tras un fallo de refresco, desbloquear y cerrar la alerta sola
+  // Si el sondeo periódico de `/chain/status` recupera tras un fallo de refresco, desbloquear coherentemente:
+  // si el PUT se confirmó, cerrar con éxito; si el PUT perdió conexión, no afirmar éxito y pedir comprobar valores.
   useEffect(() => {
     return useChain.subscribe((state, prev) => {
       if (prev.settingsRefreshFailed && !state.settingsRefreshFailed && !state.settingsPending) {
-        finishSettingsClose();
-        toast({ tone: "buy", title: "Estado sincronizado", body: "Las órdenes de un clic ya usan los nuevos ajustes." });
+        if (putCommittedRef.current) {
+          finishSettingsClose();
+          toast({ tone: "buy", title: "Estado sincronizado", body: "Las órdenes de un clic ya usan los nuevos ajustes." });
+        } else {
+          setSettingsSaveErr("Conexión recuperada, pero el guardado anterior quedó incierto. Comprueba los valores actuales.");
+          void loadTradingSettings();
+        }
       }
     });
-  }, [finishSettingsClose]);
+  }, [finishSettingsClose, loadTradingSettings]);
 
   const retrySync = async () => {
     if (retryingSync) return;
@@ -495,12 +504,14 @@ export function InstantTrade() {
     e.preventDefault();
     if (!draft || !baseline || !validation || !validation.valid || !settingsDirty || savingSettings) return;
     const hasServerChanges = Object.keys(serverPatch).length > 0;
+    putCommittedRef.current = false;
     setSavingSettings(true);
     setSettingsSaveErr(null);
     if (hasServerChanges) useChain.getState().beginSettingsSave();
     try {
       if (hasServerChanges) {
         const updated = await api<SettingsDto>("/settings", { method: "PUT", body: serverPatch });
+        putCommittedRef.current = true;
         setBaseline({
           slippageBuyPct: updated.slippageBuyPct,
           slippageSellPct: updated.slippageSellPct,
@@ -522,8 +533,20 @@ export function InstantTrade() {
       toast({ tone: "buy", title: "Ajustes de trading guardados", body: "Aplicados inmediatamente a tus órdenes de un clic." });
       finishSettingsClose();
     } catch (err) {
-      if (hasServerChanges) useChain.getState().abortSettingsSave();
-      setSettingsSaveErr((err as ApiError).message || "No se pudieron guardar los ajustes.");
+      const apiErr = err as ApiError;
+      const networkLost = hasServerChanges && (apiErr?.code === "OFFLINE" || apiErr?.status === 0 || apiErr?.status === 503);
+      if (networkLost) {
+        // Si se perdió conexión durante el PUT, no sabemos si llegó a aplicarse: comprobar estado real antes de rehabilitar
+        const synced = await useChain.getState().refreshStatusStrict();
+        setSettingsSaveErr(
+          synced
+            ? "Se perdió la conexión durante el guardado. Comprueba los valores actuales antes de operar."
+            : "Se perdió la conexión durante el guardado y no se pudo confirmar el estado del Live. Las órdenes de un clic siguen bloqueadas hasta sincronizar.",
+        );
+      } else {
+        if (hasServerChanges) useChain.getState().abortSettingsSave();
+        setSettingsSaveErr(apiErr?.message || "No se pudieron guardar los ajustes.");
+      }
     } finally {
       setSavingSettings(false);
     }

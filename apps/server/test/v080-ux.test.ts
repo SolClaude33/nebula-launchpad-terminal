@@ -899,4 +899,107 @@ describe("v0.8.0 · gráfico Live (encuadre deliberado tipo Axiom/GMGN) e Instan
       resetChainSyncForTests();
     }
   });
+
+  it("useChain ronda 2: bloquea sondeo que inicia y termina DURANTE PUT lento y protege contra reject tardío de refreshStatusStrict", async () => {
+    resetChainSyncForTests();
+    const makeStatus = (buy: number, sell: number) => ({
+      slippage: { buy, sell },
+      profile: "test" as const,
+      mode: "mock" as const,
+      healthy: true,
+      host: "127.0.0.1",
+      latencyMs: 5,
+      usingBackup: false,
+      error: null,
+    });
+
+    const pending: Array<{ resolve: (r: Response) => void; reject: (e: Error) => void }> = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve, reject) => {
+          pending.push({ resolve, reject });
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      // Estado inicial confirmado 50/50
+      const initPoll = useChain.getState().refreshStatus();
+      pending[0].resolve(new Response(JSON.stringify(makeStatus(50, 50)), { status: 200 }));
+      await initPoll;
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 50, sell: 50 });
+
+      // CARRERA 1: beginSettingsSave() (PUT lento en curso) + refreshStatus() iniciado y resuelto DURANTE el PUT
+      const prePutInFlight = useChain.getState().refreshStatus(); // #1 iniciado justo antes del PUT
+      useChain.getState().beginSettingsSave();
+      expect(useChain.getState().settingsSyncPhase).toBe("writing");
+      expect(useChain.getState().settingsPending).toBe(true);
+
+      // Sondeo que arranca DURANTE el PUT: ni siquiera debe desbloquear ni aplicar 50/50
+      await useChain.getState().refreshStatus();
+      expect(fetchMock).toHaveBeenCalledTimes(2); // solo initPoll + prePutInFlight, no se disparó lectura pre-PUT
+      expect(useChain.getState().settingsSyncPhase).toBe("writing");
+      expect(useChain.getState().settingsPending).toBe(true);
+
+      // Aunque prePutInFlight termine durante el PUT con 50/50, sigue bloqueado
+      pending[1].resolve(new Response(JSON.stringify(makeStatus(50, 50)), { status: 200 }));
+      await prePutInFlight;
+      expect(useChain.getState().settingsSyncPhase).toBe("writing");
+      expect(useChain.getState().settingsPending).toBe(true);
+
+      // CARRERA 2: PUT termina -> refreshStatusStrict (#2) pendiente -> sondeo posterior (#3) confirma 25/40 -> #2 rechaza tarde
+      const strictOld = useChain.getState().refreshStatusStrict();
+      expect(useChain.getState().settingsSyncPhase).toBe("confirming");
+      expect(pending.length).toBe(3); // índice 2 = strictOld
+
+      const newerPoll = useChain.getState().refreshStatus();
+      expect(pending.length).toBe(4); // índice 3 = newerPoll
+      pending[3].resolve(new Response(JSON.stringify(makeStatus(25, 40)), { status: 200 }));
+      await newerPoll;
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 25, sell: 40 });
+      expect(useChain.getState().settingsSyncPhase).toBe("idle");
+      expect(useChain.getState().settingsPending).toBe(false);
+      expect(useChain.getState().settingsRefreshFailed).toBe(false);
+
+      // Ahora strictOld (#2) rechaza tarde -> NO debe borrar status a null, NO debe volver a bloquear y devuelve true
+      pending[2].reject(new Error("timeout tardío de strict"));
+      expect(await strictOld).toBe(true);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 25, sell: 40 });
+      expect(useChain.getState().settingsSyncPhase).toBe("idle");
+      expect(useChain.getState().settingsPending).toBe(false);
+      expect(useChain.getState().settingsRefreshFailed).toBe(false);
+
+      // CARRERA 2b: strictOld resuelve tarde con valor viejo tras otro sondeo más nuevo -> NO pisa el valor más nuevo
+      useChain.getState().beginSettingsSave();
+      const strictLateOk = useChain.getState().refreshStatusStrict(); // índice 4
+      const newerPoll2 = useChain.getState().refreshStatus(); // índice 5
+      pending[5].resolve(new Response(JSON.stringify(makeStatus(33, 44)), { status: 200 }));
+      await newerPoll2;
+      pending[4].resolve(new Response(JSON.stringify(makeStatus(19, 21)), { status: 200 }));
+      expect(await strictLateOk).toBe(true);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 33, sell: 44 });
+      expect(useChain.getState().settingsPending).toBe(false);
+
+      // Reintento manual (`refreshStatusStrict` tras fallo previo): conserva `settingsRefreshFailed: true` mientras intenta
+      // y pasa atómicamente a `false` junto con `settingsPending` al confirmarse (para que los suscriptores detecten la recuperación).
+      useChain.getState().beginSettingsSave();
+      const failFirst = useChain.getState().refreshStatusStrict(); // índice 6
+      pending[6].reject(new Error("offline"));
+      expect(await failFirst).toBe(false);
+      expect(useChain.getState().settingsRefreshFailed).toBe(true);
+      let recoveredTransitions = 0;
+      const unsub = useChain.subscribe((st, prev) => {
+        if (prev.settingsRefreshFailed && !st.settingsRefreshFailed && !st.settingsPending) recoveredTransitions++;
+      });
+      const retryOk = useChain.getState().refreshStatusStrict(); // índice 7
+      expect(useChain.getState().settingsRefreshFailed).toBe(true);
+      pending[7].resolve(new Response(JSON.stringify(makeStatus(41, 42)), { status: 200 }));
+      expect(await retryOk).toBe(true);
+      unsub();
+      expect(recoveredTransitions).toBe(1);
+      expect(useChain.getState().status?.slippage).toEqual({ buy: 41, sell: 42 });
+    } finally {
+      vi.unstubAllGlobals();
+      resetChainSyncForTests();
+    }
+  });
 });
