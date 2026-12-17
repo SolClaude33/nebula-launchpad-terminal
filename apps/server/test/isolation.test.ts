@@ -171,7 +171,6 @@ matrix("Lanzamientos", launchPlans, x => [
 ], [
   ...foreignPlans,
   ["GET", "/launches/:id", "leer", x => ({ param: x.id })],
-  ["GET", "/launches/:id/report", "informe", x => ({ param: x.id })],
   ["POST", "/launches/:id/execute", "ejecutar", x => ({ param: x.id })],
   ["POST", "/launches/:id/schedule", "programar", x => ({ param: x.id, body: { at: later() } })],
   ["POST", "/launches/:id/schedule/cancel", "cancelar", x => ({ param: x.scheduled })],
@@ -223,7 +222,6 @@ matrix("Órdenes, comisiones y rent", async ({ a, b }) => {
   return { ...x, y };
 }, x => ["/trade/" + x.order, "/rewards/" + x.claim, "/reclaim/" + x.rent], [
   ["GET", "/trade/:id", "orden", x => ({ param: x.order })],
-  ["GET", "/trade/:id/report", "informe", x => ({ param: x.order })],
   ["POST", "/trade/:id/resume", "reanudar", x => ({ param: x.order })],
   ["POST", "/trade/quote", "walletIds", x => ({ body: buy(x.mint, x.holder.id) })],
   ["POST", "/trade", "id repetido con wallet propia", x => ({ body: { ...buy(x.mint, x.y.holder.id), id: x.order } })],
@@ -541,23 +539,60 @@ describe("Unicidad y claves", () => {
 describe("Live", () => {
   // El mint es público. Los campos de cuenta se verifican con dos sesiones simultáneas.
   covered.add("GET /api/live/:mint/report");
-  it("GET /live/:mint/report · cada cuenta ve solo sus lanzamientos, órdenes y wallets", async () => {
-    const { a, b } = await accounts();
-    const { mint, launchId, dev, holder, seller } = await history(a);
+  covered.add("GET /api/launches/:id/report");
+  covered.add("GET /api/trade/:id/report");
+  it("Informes de ejecución (/live/:mint/report, /launches/:id/report, /trade/:id/report) · solo admin y propiedad estricta", async () => {
+    const { a, b, ctx, app } = await accounts();
+    const { mint, launchId, order, dev, holder, seller } = await history(a);
+
+    // 1) Sin sesión: 401 en todas las rutas de informes
+    for (const url of [`/api/live/${mint}/report`, `/api/launches/${launchId}/report`, `/api/trade/${order}/report`]) {
+      const unauth = await app.inject({ method: "GET", url, headers: { host: "127.0.0.1:4318" } });
+      expect(unauth.statusCode).toBe(401);
+    }
+
+    // 2) Usuario normal B (incluso con su propia orden): 403 en todas las rutas de informes
     const buyer = await wallet(b, "Comprador B", "holder");
     await post(b, "/dev/airdrop", { walletIds: [buyer.id], sol: 1 });
-    await trade(b, buy(mint, buyer.id));
-    const [repA, repB] = await Promise.all([get(a, `/live/${mint}/report`), get(b, `/live/${mint}/report`)]);
+    const bOrder = await trade(b, buy(mint, buyer.id));
+    expect((await b("GET", `/api/live/${mint}/report`)).status).toBe(403);
+    expect((await b("GET", `/api/launches/${launchId}/report`)).status).toBe(403);
+    expect((await b("GET", `/api/trade/${order}/report`)).status).toBe(403);
+    expect((await b("GET", `/api/trade/${bOrder}/report`)).status).toBe(403);
+
+    // 3) Segundo admin A2: puede ver informes PROPIOS (200), pero nunca los de A (404 / vacío)
+    const { call: a2 } = await (async () => {
+      const created = await ctx.auth.createUser({ username: "admin2-" + randomUUID().slice(0, 6), password: "correct horse battery staple", role: "admin", mustChangePassword: false }, ctx.uid);
+      const loginRes = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { host: "127.0.0.1:4318", origin: "http://127.0.0.1:4317", "content-type": "application/json" },
+        payload: JSON.stringify({ username: created.username, password: "correct horse battery staple" }),
+      });
+      const cookie = String(loginRes.headers["set-cookie"] ?? "").split(";")[0];
+      return {
+        id: created.id,
+        call: async (method: "GET", url: string) => {
+          const r = await app.inject({ method, url, headers: { host: "127.0.0.1:4318", origin: "http://127.0.0.1:4317", cookie } });
+          return { status: r.statusCode, json: r.json() };
+        },
+      };
+    })();
+
+    expect((await a("GET", `/api/launches/${launchId}/report`)).status).toBe(200);
+    expect((await a("GET", `/api/trade/${order}/report`)).status).toBe(200);
+    expect((await a2("GET", `/api/launches/${launchId}/report`)).status).toBe(404);
+    expect((await a2("GET", `/api/trade/${order}/report`)).status).toBe(404);
+    const repA = await get(a, `/live/${mint}/report`);
+    const repA2 = await a2("GET", `/api/live/${mint}/report`);
+    expect(repA2.status).toBe(200);
     expect(repA.launches.some((l: { id: string }) => l.id === launchId)).toBe(true);
-    expect(repB.launches).toEqual([]);
-    expect(repB.orders.length).toBeGreaterThan(0);
-    const rawB = JSON.stringify(repB);
-    for (const secretVal of [launchId, dev.id, dev.label, holder.id, holder.label, seller.id, seller.label]) {
-      expect(rawB.includes(secretVal)).toBe(false);
+    expect(repA2.json.launches).toEqual([]);
+    expect(repA2.json.orders).toEqual([]);
+    const rawA2 = JSON.stringify(repA2.json);
+    for (const secretVal of [launchId, dev.id, dev.label, holder.id, holder.label, seller.id, seller.label, buyer.id, buyer.label]) {
+      expect(rawA2.includes(secretVal)).toBe(false);
     }
-    const rawA = JSON.stringify(repA);
-    expect(rawA.includes(buyer.id)).toBe(false);
-    expect(rawA.includes(buyer.label)).toBe(false);
   });
   for (const suffix of ["", "/holders", "/position"]) {
     covered.add("GET /api/live/:mint" + suffix);

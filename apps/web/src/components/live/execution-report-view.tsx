@@ -10,6 +10,7 @@ import { Address } from "@/components/address";
 import { api, ApiError } from "@/lib/api";
 import { fmtSol, fmtTokens, timeAgo } from "@/lib/format";
 import { fmtMoney, toTokens, useLive } from "@/lib/live";
+import { useSession } from "@/lib/session";
 
 export type ReconciliationState = "reconciled" | "pending" | "unavailable";
 
@@ -532,8 +533,10 @@ function CollapsibleReportSection({
   );
 }
 
-/** Informe consultable dentro de la pestaña «Informe» del Live Workspace. */
+/** Informe consultable dentro de la pestaña «Informe» del Live Workspace (solo admin). */
 export function MintExecutionReportPanel({ mint }: { mint: string }) {
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
+  const userId = useSession((s) => s.status?.user.id ?? null);
   const decimals = useLive((s) => s.info?.decimals ?? 6);
   const solUsd = useLive((s) => s.solUsd?.usd ?? null);
   const [data, setData] = useState<MintExecutionReport | null>(null);
@@ -541,37 +544,56 @@ export function MintExecutionReportPanel({ mint }: { mint: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (showSpinner = true) => {
+    if (!isAdmin || !userId) return;
     if (showSpinner) setLoading(true);
     try {
       const r = await api<MintExecutionReport>(`/live/${encodeURIComponent(mint)}/report`);
       setData(r);
       setError(null);
     } catch (e) {
-      setError((e as ApiError).message || "No se pudo cargar el informe de ejecución.");
+      const err = e as ApiError;
+      if (err.status === 401 || err.status === 403) setData(null);
+      setError(err.message || "No se pudo cargar el informe de ejecución.");
     } finally {
       setLoading(false);
     }
-  }, [mint]);
+  }, [mint, isAdmin, userId]);
 
   useEffect(() => {
+    if (!isAdmin || !userId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- limpiar datos de informe al perder rol o cambiar de cuenta
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const ctrl = new AbortController();
     let alive = true;
-    api<MintExecutionReport>(`/live/${encodeURIComponent(mint)}/report`)
+    setData(null);
+    setError(null);
+    setLoading(true);
+    api<MintExecutionReport>(`/live/${encodeURIComponent(mint)}/report`, { signal: ctrl.signal })
       .then((r) => {
         if (!alive) return;
         setData(r);
         setError(null);
       })
       .catch((e) => {
-        if (!alive) return;
-        setError((e as ApiError).message || "No se pudo cargar el informe de ejecución.");
+        if (!alive || ctrl.signal.aborted) return;
+        const err = e as ApiError;
+        if (err.status === 401 || err.status === 403) setData(null);
+        setError(err.message || "No se pudo cargar el informe de ejecución.");
       })
       .finally(() => {
         if (alive) setLoading(false);
       });
     return () => {
       alive = false;
+      ctrl.abort();
     };
-  }, [mint]);
+  }, [mint, isAdmin, userId]);
+
+  if (!isAdmin || !userId) return null;
 
   if (loading && !data) {
     return (
@@ -646,44 +668,65 @@ export function MintExecutionReportPanel({ mint }: { mint: string }) {
   );
 }
 
-/** Informe compacto desplegable para una fila de `/launches`. */
+/** Informe compacto desplegable para una fila de `/launches` (solo admin). */
 export function LaunchReportPanel({ launchId }: { launchId: string }) {
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
+  const userId = useSession((s) => s.status?.user.id ?? null);
   const [data, setData] = useState<LaunchExecutionReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (showSpinner = true) => {
+    if (!isAdmin || !userId) return;
     if (showSpinner) setLoading(true);
     try {
       const r = await api<LaunchExecutionReport>(`/launches/${encodeURIComponent(launchId)}/report`);
       setData(r);
       setError(null);
     } catch (e) {
-      setError((e as ApiError).message || "No se pudo cargar el informe del lanzamiento.");
+      const err = e as ApiError;
+      if (err.status === 401 || err.status === 403) setData(null);
+      setError(err.message || "No se pudo cargar el informe del lanzamiento.");
     } finally {
       setLoading(false);
     }
-  }, [launchId]);
+  }, [launchId, isAdmin, userId]);
 
   useEffect(() => {
+    if (!isAdmin || !userId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- limpiar datos de informe al perder rol o cambiar de cuenta
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const ctrl = new AbortController();
     let alive = true;
-    api<LaunchExecutionReport>(`/launches/${encodeURIComponent(launchId)}/report`)
+    setData(null);
+    setError(null);
+    setLoading(true);
+    api<LaunchExecutionReport>(`/launches/${encodeURIComponent(launchId)}/report`, { signal: ctrl.signal })
       .then((r) => {
         if (!alive) return;
         setData(r);
         setError(null);
       })
       .catch((e) => {
-        if (!alive) return;
-        setError((e as ApiError).message || "No se pudo cargar el informe del lanzamiento.");
+        if (!alive || ctrl.signal.aborted) return;
+        const err = e as ApiError;
+        if (err.status === 401 || err.status === 403) setData(null);
+        setError(err.message || "No se pudo cargar el informe del lanzamiento.");
       })
       .finally(() => {
         if (alive) setLoading(false);
       });
     return () => {
       alive = false;
+      ctrl.abort();
     };
-  }, [launchId]);
+  }, [launchId, isAdmin, userId]);
+
+  if (!isAdmin || !userId) return null;
 
   if (loading && !data) {
     return (

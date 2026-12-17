@@ -62,7 +62,6 @@ type W = { id: string; label: string; address: string };
 export type ItemDiagnostic = {
   code?: string;
   programCode?: number;
-  errorCategory?: string;
   amountIn?: string;
   expectedOut?: string;
   limit?: string;
@@ -70,9 +69,6 @@ export type ItemDiagnostic = {
   venue?: string;
   marketCapLamports?: string;
   quotedAt?: number;
-  reconciliation?: "reconciled" | "pending" | "unavailable";
-  prepareMs?: number | null;
-  confirmMs?: number | null;
 };
 
 const MAX_DIAGNOSTICS = 400;
@@ -225,6 +221,9 @@ export class Trading {
       .all(o.user_id, id) as { ord: number; walletId: string; label: string; address: string; status: ItemStatus; amount: string | null; result: string | null; signature: string | null; reason: string | null; retries: number }[];
     const cfg = JSON.parse(o.config) as InternalOrder;
     const enriched = items.map((it) => {
+      // En la vista ordinaria de la orden solo se expone el contexto accionable de error/pendiente para el panel básico;
+      // las métricas de auditoría, latencias y comparativas viven exclusivamente en los endpoints /report de admin.
+      if (it.status !== "FAILED" && it.status !== "PENDING") return { ...it, diagnostic: null };
       const mem = this.diagnostics.get(`${id}:${it.ord}`);
       const stored = !mem ? this.reports?.storedOrderItem(o.user_id, id, it.ord) : null;
       const diagnostic: ItemDiagnostic | null =
@@ -233,7 +232,6 @@ export class Trading {
           ? {
               ...(stored.code ? { code: stored.code } : {}),
               ...(stored.programCode ? { programCode: stored.programCode } : {}),
-              ...(stored.errorCategory ? { errorCategory: stored.errorCategory } : {}),
               ...(stored.quote
                 ? {
                     amountIn: stored.quote.amountIn,
@@ -245,8 +243,6 @@ export class Trading {
                     quotedAt: stored.quote.quotedAt,
                   }
                 : { slippagePct: cfg.slippagePct }),
-              ...(stored.fill ? { reconciliation: stored.fill.reconciliation } : {}),
-              ...(stored.timings ? { prepareMs: stored.timings.prepareMs ?? null, confirmMs: stored.timings.confirmMs ?? null } : {}),
             }
           : null);
       return { ...it, diagnostic };
@@ -452,7 +448,7 @@ export class Trading {
         prepareMs = Math.max(0, builtAt - tBuildStart);
       } catch (e) {
         if ((e as { code?: string }).code === "MIGRATING") {
-          this.setDiagnostic(id, it.ord, { code: "MIGRATING", errorCategory: "migrating", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
+          this.setDiagnostic(id, it.ord, { code: "MIGRATING", slippagePct: cfg.slippagePct, amountIn: amount.toString() });
           this.reports?.recordOrderItem(owner, id, mint, it.ord, {
             walletId: it.wallet_id,
             side: cfg.side,
@@ -522,12 +518,7 @@ export class Trading {
         // Conciliación exacta por firma, mint y wallet (sin restar saldos globales entre llamadas).
         // Se marca OK con la firma al instante y la conciliación de metadatos/eventos corre sin frenar otros envíos.
         upd.run("OK", null, null, res.signature, null, id, it.ord);
-        this.setDiagnostic(id, it.ord, {
-          ...snap,
-          reconciliation: "pending",
-          prepareMs: isOldTx ? null : prepareMs,
-          confirmMs: isOldTx ? null : confirmMs,
-        });
+        this.diagnostics.delete(`${id}:${it.ord}`);
         if (this.reports) {
           this.reports.recordOrderItem(
             owner,
@@ -576,7 +567,7 @@ export class Trading {
         return null;
       }
       if (res.status === "pending") {
-        this.setDiagnostic(id, it.ord, { ...snap, code: "PENDING", errorCategory: "pending", prepareMs: isOldTx ? null : prepareMs, confirmMs: isOldTx ? null : confirmMs });
+        this.setDiagnostic(id, it.ord, { ...snap, code: "PENDING" });
         this.reports?.recordOrderItem(
           owner,
           id,
@@ -603,7 +594,7 @@ export class Trading {
       if (res.status === "failed") {
         const programCode = extractProgramCode(res.message);
         const errorCategory = classifyErrorCategory(res.code, programCode, res.message);
-        this.setDiagnostic(id, it.ord, { ...snap, code: res.code, errorCategory, ...(programCode ? { programCode } : {}), prepareMs: isOldTx ? null : prepareMs, confirmMs: isOldTx ? null : confirmMs });
+        this.setDiagnostic(id, it.ord, { ...snap, code: res.code, ...(programCode ? { programCode } : {}) });
         this.reports?.recordOrderItem(
           owner,
           id,

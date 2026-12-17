@@ -363,15 +363,79 @@ describe("v0.9 · Estrés multiwallet (15 wallets lanzamiento + 12 wallets simul
       expect(failedRow.chain_fee).toBe(35_000);
       expect(failedRow.tip_lamports).toBe(0);
 
-      // 6) Aislamiento multiusuario estricto: Usuario B no ve ni lanzamientos ni órdenes ni informes de A
-      const bLaunchRep = await bob.call("GET", `/api/launches/${draftId}/report`);
-      expect(bLaunchRep.status).toBe(404);
-      const bOrderRep = await bob.call("GET", `/api/trade/${buyOrderId}/report`);
-      expect(bOrderRep.status).toBe(404);
-      const bMintRep = await bob.call("GET", `/api/live/${launched.mint}/report`);
-      expect(bMintRep.status).toBe(200);
-      expect(bMintRep.json.launches).toEqual([]);
-      expect(bMintRep.json.orders).toEqual([]);
+      // 6) Control de acceso exclusivo de admin + propiedad estricta + ausencia en rutas ordinarias
+      // 6a) Sin sesión -> 401
+      for (const url of [`/api/launches/${draftId}/report`, `/api/trade/${buyOrderId}/report`, `/api/live/${launched.mint}/report`]) {
+        const unauth = await app.inject({ method: "GET", url, headers: { host: "127.0.0.1:4318" } });
+        expect(unauth.statusCode).toBe(401);
+      }
+
+      // 6b) Usuario normal (bob) recibe 403 incluso para sus PROPIAS órdenes y el mint donde operó,
+      //     mientras su operativa ordinaria y conciliación interna funcionan intactas y sin filtrar métricas de auditoría
+      const bobWalletsRes = await bob.call("POST", "/api/wallets", { count: 1, labelPrefix: "BobW", role: "trading" });
+      expect(bobWalletsRes.status).toBe(200);
+      const bobW = (bobWalletsRes.json as { wallets: { id: string; address: string }[] }).wallets[0];
+      await chain.reader.airdrop!(bobW.address, 2_000_000_000n);
+      const bobOrderId = randomUUID();
+      const bobOrderCreate = await bob.call("POST", "/api/trade", {
+        id: bobOrderId,
+        mint: launched.mint,
+        side: "buy",
+        walletIds: [bobW.id],
+        lamportsEach: "30000000",
+        slippagePct: 20,
+        mode: "parallel",
+        source: "ticket",
+      });
+      expect(bobOrderCreate.status).toBe(200);
+      await ctx.trading.waitIdle(bobOrderId, 30_000);
+      const bobOrdView = await bob.call("GET", `/api/trade/${bobOrderId}`);
+      expect(bobOrdView.status).toBe(200);
+      expect(bobOrdView.json.items[0].status).toBe("OK");
+      expect(BigInt(bobOrdView.json.items[0].result)).toBeGreaterThan(0n); // conciliación interna exacta
+      // Ruta ordinaria no filtra diagnósticos ni métricas de latencia/auditoría
+      expect(bobOrdView.json.items[0].diagnostic).toBeNull();
+      expect(JSON.stringify(bobOrdView.json)).not.toContain("prepareMs");
+      expect(JSON.stringify(bobOrdView.json)).not.toContain("confirmMs");
+      expect(JSON.stringify(bobOrdView.json)).not.toContain("reconciliation");
+
+      // Acceso directo de bob a API de informes (propios y ajenos) -> 403
+      expect((await bob.call("GET", `/api/launches/${draftId}/report`)).status).toBe(403);
+      expect((await bob.call("GET", `/api/trade/${buyOrderId}/report`)).status).toBe(403);
+      expect((await bob.call("GET", `/api/trade/${bobOrderId}/report`)).status).toBe(403);
+      expect((await bob.call("GET", `/api/live/${launched.mint}/report`)).status).toBe(403);
+
+      // 6c) Segundo admin: propiedad estricta (404 para IDs de A, vacío en mint de A) y revalidación tras degradar rol en medio de la petición
+      const admin2User = await ctx.auth.createUser({ username: "admin2", password: "correct horse battery staple", role: "admin", mustChangePassword: false }, userA);
+      const admin2Login = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { host: "127.0.0.1:4318", origin: "http://127.0.0.1:4317", "content-type": "application/json" },
+        payload: JSON.stringify({ username: "admin2", password: "correct horse battery staple" }),
+      });
+      const admin2Cookie = String(admin2Login.headers["set-cookie"] ?? "").split(";")[0];
+      const callAdmin2 = async (url: string) => {
+        const r = await app.inject({ method: "GET", url, headers: { host: "127.0.0.1:4318", origin: "http://127.0.0.1:4317", cookie: admin2Cookie } });
+        return { status: r.statusCode, json: r.json() };
+      };
+      expect((await callAdmin2(`/api/launches/${draftId}/report`)).status).toBe(404);
+      expect((await callAdmin2(`/api/trade/${buyOrderId}/report`)).status).toBe(404);
+      const admin2MintRep = await callAdmin2(`/api/live/${launched.mint}/report`);
+      expect(admin2MintRep.status).toBe(200);
+      expect(admin2MintRep.json.launches).toEqual([]);
+      expect(admin2MintRep.json.orders).toEqual([]);
+
+      // Revocación de rol en mitad de una lectura asíncrona de informe -> 403 sin devolver datos
+      const origGetMint = ctx.reports.getMintReport.bind(ctx.reports);
+      ctx.reports.getMintReport = async (u, m) => {
+        ctx.auth.setRole(admin2User.id, "user", userA);
+        return origGetMint(u, m);
+      };
+      const midRevoked = await callAdmin2(`/api/live/${launched.mint}/report`);
+      expect(midRevoked.status).toBe(403);
+      ctx.reports.getMintReport = origGetMint;
+      // Y una nueva petición tras perder rol también es 403
+      expect((await callAdmin2(`/api/live/${launched.mint}/report`)).status).toBe(403);
 
       // 7) Historial anterior incompleto: sin registro en kv, reporta historyIncomplete: true sin inventar cotización
       ctx.db().prepare("DELETE FROM kv WHERE key = ?").run(`exec-report:${userA}:order:${buyOrderId}`);

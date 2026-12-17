@@ -683,12 +683,12 @@ test("E2E-23 · el Dashboard enseña los mismos trades y P&L que calcula la API"
   await expect(page.getByRole("region", { name: "Mejores lanzamientos" })).toContainText("$LIVE");
 });
 
-test("v0.9 · informe persistente de ejecución en Live y Lanzamientos sobrevive recarga", async ({ page }) => {
+test("v0.9 · informe persistente de ejecución exclusivo de admin en Live y Lanzamientos, oculto y 403 para usuario normal", async ({ page, browser }) => {
   const { liveMint } = shared.get();
   await loginUi(page, `/t/${liveMint}`);
   await expect(page.getByRole("region", { name: "Resumen del token" })).toContainText("$LIVE", { timeout: 25_000 });
 
-  // 1) Abrir pestaña «Informe» en el Live Workspace y verificar datos conciliados por firma
+  // 1) Admin: abrir pestaña «Informe» en Live Workspace y verificar datos conciliados por firma
   await page.getByRole("tab", { name: "Informe" }).click();
   const reportPanel = page.locator("#panel-report");
   await expect(reportPanel).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
@@ -704,13 +704,13 @@ test("v0.9 · informe persistente de ejecución en Live y Lanzamientos sobrevive
   await expect(reportPanel).toContainText("Ejecución y costes por firma");
   await expect(reportPanel).toContainText("Tiempos, reintentos y motivo");
 
-  // Recargar la página y comprobar que el informe sigue consultable
+  // Recargar la página y comprobar que el informe sigue consultable para el admin
   await page.reload();
   await expect(page.getByRole("region", { name: "Resumen del token" })).toContainText("$LIVE", { timeout: 25_000 });
   await page.getByRole("tab", { name: "Informe" }).click();
   await expect(page.locator("#panel-report")).toContainText("Lanzamiento $LIVE", { timeout: 15_000 });
 
-  // 2) Abrir /launches, desplegar «Informe» del lanzamiento $LIVE y comprobar persistencia
+  // 2) Admin: abrir /launches, desplegar «Informe» del lanzamiento $LIVE y comprobar persistencia
   await page.goto("/launches");
   const liveRow = page.locator("li", { hasText: "$LIVE" }).first();
   await expect(liveRow).toBeVisible({ timeout: 15_000 });
@@ -720,4 +720,52 @@ test("v0.9 · informe persistente de ejecución en Live y Lanzamientos sobrevive
   await expect(liveRow).toContainText("Informe de ejecución por firma", { timeout: 15_000 });
   await expect(liveRow).toContainText("Bruto compra:");
   await expect(liveRow).toContainText(/neutra|favorable|adversa|Conciliada/);
+
+  // 3) Usuario normal: crear cuenta `role: user`, verificar ausencia total de UI y llamadas /report y 403 directo en API
+  const a = await loginApi();
+  const launchesList = await json(a, "GET", "/launches?all=1");
+  const liveLaunchId = (launchesList.items as { id: string; symbol: string }[]).find((l) => l.symbol === "LIVE")!.id;
+  const userName = `user-rep-${Date.now().toString(36).slice(-5)}`;
+  const created = await json(a, "POST", "/admin/users", { username: userName, role: "user" });
+  const tempPw = created.password as string;
+  const userPw = "usuario-normal-pass-2026!";
+
+  const userCtx = await browser.newContext({ baseURL: "http://127.0.0.1:4317", viewport: { width: 1280, height: 720 }, locale: "es-ES" });
+  const userPage = await userCtx.newPage();
+  const reportRequests: string[] = [];
+  userPage.on("request", (req) => {
+    if (req.url().includes("/report")) reportRequests.push(req.url());
+  });
+  try {
+    await userPage.goto("/login");
+    await userPage.getByLabel("Usuario").fill(userName);
+    await userPage.locator("#password").fill(tempPw);
+    await userPage.getByRole("button", { name: "Entrar" }).click();
+    await userPage.waitForURL(/\/account\/password/, { timeout: 30_000 });
+    await userPage.locator("#current").fill(tempPw);
+    await userPage.locator("#pw").fill(userPw);
+    await userPage.locator("#pw2").fill(userPw);
+    await userPage.getByRole("button", { name: "Guardar y entrar" }).click();
+    await userPage.waitForURL((u) => u.pathname === "/", { timeout: 30_000 });
+
+    // En Live: operativa visible, pestaña «Informe» inexistente y cero peticiones a /report
+    await userPage.goto(`/t/${liveMint}`);
+    await expect(userPage.getByRole("region", { name: "Resumen del token" })).toContainText("$LIVE", { timeout: 25_000 });
+    await expect(userPage.getByRole("tab", { name: "Mis wallets" })).toBeVisible();
+    await expect(userPage.getByRole("tab", { name: "Informe" })).toHaveCount(0);
+    expect(reportRequests).toEqual([]);
+
+    // En /launches: sin botón «Informe» y cero peticiones a /report
+    await userPage.goto("/launches");
+    await expect(userPage.getByRole("heading", { name: "Lanzamientos" })).toBeVisible({ timeout: 15_000 });
+    await expect(userPage.getByRole("button", { name: "Informe" })).toHaveCount(0);
+    expect(reportRequests).toEqual([]);
+
+    // Acceso directo a API de informes desde sesión normal -> 403
+    expect((await userPage.request.get(`/api/live/${liveMint}/report`)).status()).toBe(403);
+    expect((await userPage.request.get(`/api/launches/${liveLaunchId}/report`)).status()).toBe(403);
+  } finally {
+    await userCtx.close();
+    await a.dispose();
+  }
 });

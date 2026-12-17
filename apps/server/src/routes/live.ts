@@ -7,6 +7,7 @@ import { isValidAddress } from "../chain/transfers";
 import { OrderInput, QuoteInput } from "../trading";
 import { logActivity } from "../db";
 import { generation } from "../active";
+import { requireAdmin } from "../auth";
 
 const Mint = z.object({ mint: z.string().refine((v) => isValidAddress(v) || /^[\w-]{8,64}$/.test(v), "Dirección de token no válida") });
 
@@ -26,7 +27,14 @@ export const liveRoutes =
     });
     app.get("/live/:mint/holders", async (req) => ctx.live.holders(uid(req), Mint.parse(req.params).mint));
     app.get("/live/:mint/position", async (req) => ctx.live.position(uid(req), Mint.parse(req.params).mint));
-    app.get("/live/:mint/report", async (req) => ctx.reports.getMintReport(uid(req), Mint.parse(req.params).mint));
+    // Informes detallados de ejecución: exclusivos de cuentas admin con sesión vigente (revalidado tras espera)
+    app.get("/live/:mint/report", async (req) => {
+      requireAdmin(req.user ?? null);
+      ctx.auth.assertAdminSession(req.sessionId);
+      const report = await ctx.reports.getMintReport(uid(req), Mint.parse(req.params).mint);
+      ctx.auth.assertAdminSession(req.sessionId);
+      return report;
+    });
     // La imagen del token: la descarga la API (acotada, como al clonar) y la sirve desde aquí; la web no carga
     // imágenes de otros orígenes. El tipo sale de la firma del archivo, nunca de la cabecera ajena.
     app.get("/live/:mint/image", async (req, reply) => {
@@ -39,7 +47,13 @@ export const liveRoutes =
     app.post("/trade/quote", async (req) => ctx.trading.quote(uid(req), QuoteInput.parse(req.body)));
     app.post("/trade", async (req) => ctx.trading.create(uid(req), OrderInput.parse(req.body)));
     app.get("/trade/:id", async (req) => ctx.trading.view(uid(req), z.object({ id: z.string() }).parse(req.params).id));
-    app.get("/trade/:id/report", async (req) => ctx.reports.getOrderReport(uid(req), z.object({ id: z.string() }).parse(req.params).id));
+    app.get("/trade/:id/report", async (req) => {
+      requireAdmin(req.user ?? null);
+      ctx.auth.assertAdminSession(req.sessionId);
+      const report = await ctx.reports.getOrderReport(uid(req), z.object({ id: z.string() }).parse(req.params).id);
+      ctx.auth.assertAdminSession(req.sessionId);
+      return report;
+    });
     app.post("/trade/:id/resume", async (req) => ctx.trading.resume(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
     // REQ-REW-001/002: comisiones de creador

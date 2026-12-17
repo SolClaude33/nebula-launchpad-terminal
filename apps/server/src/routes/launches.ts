@@ -146,9 +146,14 @@ export const launchRoutes =
     });
     app.delete("/drafts/:id", async (req) => ctx.drafts.remove(uid(req), z.object({ id: z.string() }).parse(req.params).id));
 
+    // Informe detallado por firma del lanzamiento: exclusivo de cuentas admin con sesión vigente (revalidado tras espera)
     app.get("/launches/:id/report", async (req) => {
+      requireAdmin(req.user ?? null);
+      ctx.auth.assertAdminSession(req.sessionId);
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.reports.getLaunchReport(uid(req), id);
+      const report = await ctx.reports.getLaunchReport(uid(req), id);
+      ctx.auth.assertAdminSession(req.sessionId);
+      return report;
     });
 
     app.get("/launches/:id", async (req) => {

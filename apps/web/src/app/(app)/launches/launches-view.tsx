@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Archive, ArchiveRestore, ArrowUpRight, ChevronDown, ChevronRight, ClipboardList, FilePen, Loader2, Play, Plus, Rocket, Trash2 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { fmtSol, shortAddr, timeAgo } from "@/lib/format";
+import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import { QuickLaunch } from "@/components/launch/quick-launch";
 import { TokenAvatar } from "@/components/token-avatar";
@@ -87,6 +88,7 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [openReportId, setOpenReportId] = useState<string | null>(null);
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
 
   const load = useCallback(async () => {
     try {
@@ -145,7 +147,7 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
           {items?.map((l) => {
             const st = STATUS[l.status] ?? STATUS.PREPARED;
             const live = ["DONE", "BUYING", "CREATED", "PAUSED"].includes(l.status) && l.createSignature;
-            const reportOpen = openReportId === l.id;
+            const reportOpen = isAdmin && openReportId === l.id;
             return (
               <li key={l.id} className="panel hover-glow overflow-hidden">
                 <div className="flex items-center gap-4 p-4">
@@ -162,16 +164,18 @@ function LaunchList({ onCount, onDrafts }: { onCount: (n: number) => void; onDra
                     {l.error && <p className="mt-1 truncate text-[12px] text-sell" title={l.error}>{l.error}</p>}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      aria-expanded={reportOpen}
-                      onClick={() => setOpenReportId(reportOpen ? null : l.id)}
-                      className="btn h-8 px-2.5 text-[12px]"
-                    >
-                      <ClipboardList className="size-3.5" aria-hidden />
-                      Informe
-                      {reportOpen ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        aria-expanded={reportOpen}
+                        onClick={() => setOpenReportId(reportOpen ? null : l.id)}
+                        className="btn h-8 px-2.5 text-[12px]"
+                      >
+                        <ClipboardList className="size-3.5" aria-hidden />
+                        Informe
+                        {reportOpen ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
+                      </button>
+                    )}
                     {l.status === "PAUSED" && (
                       <button onClick={() => act(l.id, "resume")} disabled={busy === l.id} className="btn h-8 px-3 text-[12px]">
                         {busy === l.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Play className="size-3.5" aria-hidden />} Reanudar

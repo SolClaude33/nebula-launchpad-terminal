@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Star, Zap } from "lucide-react";
 import { Address } from "@/components/address";
 import { fmtMoney, lamToSol, toTokens, useLive } from "@/lib/live";
+import { useSession } from "@/lib/session";
 import { WalletsPanel } from "@/components/live/wallets-panel";
 import { MintExecutionReportPanel } from "@/components/live/execution-report-view";
 import { fmtPct, fmtTokens, timeAgo } from "@/lib/format";
@@ -17,16 +18,19 @@ const roleLabel = (r: string | null) => (r ? r.charAt(0).toUpperCase() + r.slice
 export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInstant: () => void }) {
   const [tab, setTab] = useState<Tab>("wallets");
   const [filter, setFilter] = useState<TradeFilter>("all");
+  const isAdmin = useSession((s) => s.status?.user.role === "admin");
   const mint = useLive((s) => s.mint);
   const holders = useLive((s) => s.holders);
   const walletsCount = useLive((s) => s.position?.items.length ?? 0);
   const tradesCount = useLive((s) => s.stats?.trades);
 
+  const activeTab: Tab = tab === "report" && !isAdmin ? "wallets" : tab;
+
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "wallets", label: "Mis wallets", count: walletsCount },
     { id: "holders", label: "Holders", count: holders?.count },
     { id: "trades", label: "Todos los trades", count: tradesCount },
-    { id: "report", label: "Informe" },
+    ...(isAdmin ? [{ id: "report" as const, label: "Informe" }] : []),
   ];
 
   return (
@@ -38,18 +42,18 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
               key={t.id}
               role="tab"
               id={`tab-${t.id}`}
-              aria-selected={tab === t.id}
+              aria-selected={activeTab === t.id}
               aria-controls={`panel-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`relative flex h-full items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-colors ${tab === t.id ? "text-fg" : "text-muted hover:text-fg"}`}
+              className={`relative flex h-full items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-colors ${activeTab === t.id ? "text-fg" : "text-muted hover:text-fg"}`}
             >
               {t.label}
               {t.count !== undefined && <span className="num text-[10.5px] text-faint">{t.count}</span>}
-              {tab === t.id && <span className="absolute inset-x-2.5 -bottom-px h-[2px] bg-pick" />}
+              {activeTab === t.id && <span className="absolute inset-x-2.5 -bottom-px h-[2px] bg-pick" />}
             </button>
           ))}
         </div>
-        {tab === "trades" && (
+        {activeTab === "trades" && (
           <div role="radiogroup" aria-label="Filtro de trades" className="seg ml-2 h-6 shrink-0">
             {(
               [
@@ -69,11 +73,11 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
           <Zap className={`size-3.5 ${instant ? "text-pick" : ""}`} aria-hidden /> Instant<span className="sr-only"> Trade flotante</span>
         </button>
       </div>
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} tabIndex={0} className="scroll-thin relative min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-b">
-        {tab === "wallets" && <WalletsPanel />}
-        {tab === "holders" && <HoldersTable />}
-        {tab === "trades" && <TradesTable filter={filter} />}
-        {tab === "report" && mint && <MintExecutionReportPanel mint={mint} />}
+      <div role="tabpanel" id={`panel-${activeTab}`} aria-labelledby={`tab-${activeTab}`} tabIndex={0} className="scroll-thin relative min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-b">
+        {activeTab === "wallets" && <WalletsPanel />}
+        {activeTab === "holders" && <HoldersTable />}
+        {activeTab === "trades" && <TradesTable filter={filter} />}
+        {activeTab === "report" && isAdmin && mint && <MintExecutionReportPanel mint={mint} />}
       </div>
     </div>
   );
