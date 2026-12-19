@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useRouter } from "next/navigation";
-import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, LogOut, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, UsersRound, Wallet } from "lucide-react";
+import { Activity, Bookmark, Bot, Coins, Copy, LayoutDashboard, Landmark, LogOut, Moon, Radar, Rocket, ScrollText, Search, Settings, Star, UsersRound, Wallet, Zap } from "lucide-react";
 import type { WalletDto } from "@nebula/shared";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
@@ -62,6 +62,7 @@ function PaletteBody() {
       { id: "p-dash", group: "Ir a", label: "Dashboard", icon: LayoutDashboard, run: go("/") },
       { id: "p-new", group: "Ir a", label: "Lanzar token", keywords: "nuevo lanzamiento asistente", icon: Rocket, run: go("/launch/new?new=1") },
       { id: "p-launches", group: "Ir a", label: "Lanzamientos", icon: Rocket, run: go("/launches") },
+      { id: "p-fast", group: "Ir a", label: "FastLaunch", keywords: "extension chrome gmgn axiom relanzar descargar", icon: Zap, run: go("/fastlaunch") },
       { id: "p-drafts", group: "Ir a", label: "Borradores", icon: Bookmark, run: go("/launches/drafts") },
       { id: "p-live", group: "Ir a", label: "Live", keywords: "trading grafico", icon: Activity, run: go("/t") },
       { id: "p-wallets", group: "Ir a", label: "Wallets", icon: Wallet, run: go("/wallets") },

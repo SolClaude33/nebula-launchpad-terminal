@@ -4,6 +4,8 @@ Pone un botón «Nox» en cada token de Solana de GMGN Trenches y Axiom Pulse. A
 
 ## Instalar (Chrome o Edge)
 
+Quien solo la usa la descarga en Nox, en «FastLaunch». Desde el código:
+
 1. Abre `chrome://extensions` (o `edge://extensions`) y activa «Modo de desarrollador».
 2. «Cargar descomprimida» y elige esta carpeta, `extension/`.
 3. Recarga las pestañas de GMGN y Axiom que ya tuvieras abiertas.

@@ -3,8 +3,9 @@
 // de GMGN y Axiom (páginas de prueba con los atributos reales; las webs no se visitan).
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32, inflateRawSync } from "node:zlib";
 import { json, loginApi, loginUi, makeWallets, PNG, shared } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
@@ -221,4 +222,35 @@ test("extensión · Axiom: usa el CA de Pump.fun o de la búsqueda en X, nunca l
   await buttons.nth(0).click();
   await buttons.nth(1).click();
   expect((await sent(page)).map((m) => m.mint)).toEqual([MINT, OTHER]);
+});
+
+test("FastLaunch descarga la extensión completa de este despliegue, solo con sesión, y abre la ventana sin instalarla", async ({ page, context }, info) => {
+  expect((await page.request.get("/fastlaunch/extension.zip", { maxRedirects: 0 })).status()).toBe(307);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await loginUi(page, "/");
+  await page.getByRole("complementary", { name: "Navegación principal" }).getByRole("link", { name: "FastLaunch" }).click();
+  await expect(page.getByRole("heading", { name: "FastLaunch", level: 1 })).toBeVisible();
+  const version = JSON.parse(readFileSync(join(EXT, "manifest.json"), "utf8")).version;
+  await expect(page.getByText(`Versión ${version}`)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("fastlaunch-1280.png") });
+  const wait = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Descargar extensión" }).click();
+  const file = await wait;
+  expect(file.suggestedFilename()).toBe(`nox-extension-${version}.zip`);
+  const zip = readFileSync(await file.path());
+  const got: Record<string, Buffer> = {};
+  for (let at = 0; zip.readUInt32LE(at) === 0x04034b50; ) {
+    const size = zip.readUInt32LE(at + 18);
+    const start = at + 30 + zip.readUInt16LE(at + 26);
+    const name = zip.subarray(at + 30, start).toString("utf8");
+    got[name] = inflateRawSync(zip.subarray(start, start + size));
+    expect(crc32(got[name])).toBe(zip.readUInt32LE(at + 14));
+    at = start + size;
+  }
+  const want = readdirSync(EXT, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && f.name !== "README.md").map((f) => join(f.parentPath, f.name).slice(EXT.length + 1).replaceAll("\\", "/"));
+  expect(Object.keys(got).sort()).toEqual(want.map((f) => `nox-extension/${f}`).sort());
+  for (const f of want) expect(got[`nox-extension/${f}`].equals(readFileSync(join(EXT, f)))).toBe(true);
+  const pop = context.waitForEvent("page");
+  await page.getByRole("button", { name: "Abrir ventana" }).click();
+  await expect((await pop).getByLabel("Dirección del token (CA)")).toBeVisible();
 });

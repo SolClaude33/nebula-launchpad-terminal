@@ -23,6 +23,7 @@ function titleFor(path: string) {
   if (path.startsWith("/activity")) return ["Sistema", "Actividad"];
   if (path.startsWith("/admin")) return ["Sistema", "Administración"];
   if (path.startsWith("/automations")) return ["Operar", "Automatizaciones"];
+  if (path.startsWith("/fastlaunch")) return ["Operar", "FastLaunch"];
   if (path.startsWith("/tracker")) return ["Operar", "Tracker"];
   if (path.startsWith("/launches/drafts")) return ["Operar", "Borradores"];
   if (path.startsWith("/launches")) return ["Operar", "Lanzamientos"];

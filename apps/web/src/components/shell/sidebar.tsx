@@ -17,6 +17,7 @@ import {
   Settings,
   UsersRound,
   Wallet,
+  Zap,
 } from "lucide-react";
 import { BrandMark, BrandWordmark } from "@/components/brand";
 import { BRAND } from "@/lib/brand";
@@ -32,6 +33,7 @@ const NAV: { group: string; items: Item[] }[] = [
       { label: "Dashboard", href: "/", icon: LayoutDashboard, ready: true },
       { label: "Live", href: "/t", icon: Activity, ready: true, match: "/t" },
       { label: "Lanzamientos", href: "/launches", icon: Layers, ready: true, match: "/launches" },
+      { label: "FastLaunch", href: "/fastlaunch", icon: Zap, ready: true },
       { label: "Tracker", href: "/tracker", icon: Radar, ready: true },
       { label: "Automatizaciones", href: "/automations", icon: Bot, ready: true },
     ],

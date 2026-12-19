@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, request } from "@playwright/test";
 
 const BUDGET = 300 * 1024;
-const ROUTES = ["/login", "/account/password", "/", "/wallets", "/launch/new", "/relaunch", "/launches", "/t/So11111111111111111111111111111111111111112", "/automations", "/rewards", "/settings", "/activity"];
+const ROUTES = ["/login", "/account/password", "/", "/wallets", "/launch/new", "/relaunch", "/launches", "/fastlaunch", "/t/So11111111111111111111111111111111111111112", "/automations", "/rewards", "/settings", "/activity"];
 const open = (p) => new Promise((r) => {
   const s = connect({ host: "127.0.0.1", port: p });
   s.once("connect", () => (s.destroy(), r(true)));
