@@ -254,9 +254,10 @@ export class Auth {
 
   /**
    * Sesión válida (no caducada y de una cuenta activa) o null. Renueva la caducidad como mucho una vez por minuto;
-   * `renewed` indica que hay que renovar también la cookie (si no, el navegador la tiraría a los 30 días).
+   * `renewed` indica que hay que renovar también la cookie (si no, el navegador la tiraría a los 30 días). Con `slide`
+   * a falso solo se comprueba: lo usa la web al preparar la página, que no puede devolver la cookie renovada.
    */
-  session(token: string | undefined): { user: SessionUser; idHash: string; renewed: boolean } | null {
+  session(token: string | undefined, slide = true): { user: SessionUser; idHash: string; renewed: boolean } | null {
     if (!token || token.length > 128) return null;
     const idHash = sha256(token);
     const r = this.db
@@ -264,7 +265,7 @@ export class Auth {
       .get(idHash) as (UserRow & { last_used_at: number; expires_at: number }) | undefined;
     const now = this.now();
     if (!r || r.expires_at <= now || r.disabled) return null;
-    const renewed = now - r.last_used_at > SLIDE_EVERY_MS;
+    const renewed = slide && now - r.last_used_at > SLIDE_EVERY_MS;
     if (renewed) this.db.prepare("UPDATE app_session SET last_used_at = ?, expires_at = ? WHERE id_hash = ?").run(now, now + SESSION_TTL_MS, idHash);
     return { user: toUser(r), idHash, renewed };
   }

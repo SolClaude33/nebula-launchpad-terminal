@@ -7,7 +7,7 @@ import Link from "next/link";
 import { ArrowLeft, Ban, CheckCircle2, Loader2, PauseCircle, Play, Rocket, Table2, TriangleAlert, X, XCircle } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import { fmtMs } from "@/lib/draft";
+import { fmtMs } from "@/lib/launch-format";
 import { useLaunchRun, type Check, type LaunchView, type PendingLaunch } from "@/lib/launch-run";
 import { LaunchBuys, LaunchSells, buyState, sellState, sellsLive, useNow } from "@/components/launch/launch-buys";
 
@@ -22,19 +22,24 @@ export function useLaunchWatch(id: string | null) {
     if (!id) return;
     let alive = true;
     let t: ReturnType<typeof setTimeout>;
+    const from = Date.now();
+    let creating = false;
     const loop = async () => {
       try {
-        const v = await api<LaunchView>(`/launches/${encodeURIComponent(id)}`);
+        // Mientras se crea, el servidor retiene la respuesta hasta que el token existe (`wait`): se sabe al momento.
+        const v = await api<LaunchView>(`/launches/${encodeURIComponent(id)}${creating ? "?wait=created" : ""}`);
         if (!alive) return;
         setView(v);
-        // Hasta que la creación se confirma, cada 200 ms (lectura local de ~1 ms): el Live abre en cuanto existe el token.
+        creating = v.status === "CREATING" && !v.createSignature;
         // Con ventas programadas por salir se sigue mirando aunque el lanzamiento ya haya terminado.
-        if (ACTIVE.includes(v.status)) t = setTimeout(loop, v.createSignature ? 700 : 200);
+        if (ACTIVE.includes(v.status)) t = setTimeout(loop, creating ? 0 : v.createSignature ? 700 : 200);
         else if (sellsLive(v) || v.feeShare?.state?.status === "RUNNING") t = setTimeout(loop, 700);
       } catch {
-        // recién pulsado «Lanzar» el lanzamiento aún no existe en el servidor (se está comprobando): se insiste rápido
+        // Recién pulsado «Lanzar» el lanzamiento aún no existe en el servidor (se está comprobando): se insiste rápido.
+        // También al principio sin ficha: si el clic se hizo en otra ventana, la suya puede llegar después.
         const p = useLaunchRun.getState().pending;
-        if (alive) t = setTimeout(loop, p?.id === id && p.phase !== "rejected" && p.phase !== "error" ? 200 : 1500);
+        const soon = p?.id === id ? p.phase !== "rejected" && p.phase !== "error" : Date.now() - from < 20_000;
+        if (alive) t = setTimeout(loop, soon ? 200 : 1500);
       }
     };
     void loop();

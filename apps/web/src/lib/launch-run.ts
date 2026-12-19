@@ -2,7 +2,8 @@
 
 import { create } from "zustand";
 import { api, ApiError } from "@/lib/api";
-import { toConfig, type Draft } from "@/lib/draft";
+// solo el tipo: esta ficha la usa el Live, que no debe cargar el borrador del asistente
+import type { LaunchConfig } from "@/lib/draft";
 
 export type Check = { label: string; kind: "simulated" | "checked" | "setup"; ok: boolean; reason?: string; note?: string; units?: number; action?: "create-alt" };
 export type LaunchView = {
@@ -28,7 +29,7 @@ export type LaunchView = {
 };
 
 /** Huella de lo que se simuló: si cambia el borrador, el dry-run deja de valer. */
-export const fingerprint = (d: Draft) => JSON.stringify({ ...toConfig(d), draftId: undefined });
+const fingerprint = (c: LaunchConfig) => JSON.stringify({ ...c, draftId: undefined });
 
 /**
  * El clic en «Lanzar», visto desde el Live: el asistente abre `/t/<mint>?launch=<id>` en el mismo clic, sin esperar al
@@ -55,8 +56,8 @@ type RunStore = {
    * Lanza sin esperar: deja la ficha `pending` al momento (para que el Live la pinte ya) y devuelve la promesa con la
    * vista aceptada por el servidor (o null si la comprobación o la petición fallaron).
    */
-  launch: (d: Draft, mint: string) => Promise<LaunchView | null>;
-  schedule: (d: Draft, at: number) => Promise<void>;
+  launch: (body: LaunchConfig, mint: string) => Promise<LaunchView | null>;
+  schedule: (body: LaunchConfig, at: number) => Promise<void>;
   cancelSchedule: (id: string) => Promise<void>;
   reset: () => void;
 };
@@ -115,12 +116,11 @@ export const useLaunchRun = create<RunStore>((set, get) => {
     },
     // Un solo botón: el servidor comprueba (saldos, metadatos, simulación) y lanza en la misma llamada.
     // Si algo falla no se envía nada y vuelve la vista con las comprobaciones. REQ-LAUNCH-016: un lanzamiento por borrador.
-    launch: async (d, mint) => {
+    launch: async (body, mint) => {
       const cur = get();
       // un doble clic, o volver atrás y pulsar otra vez mientras la primera petición sigue viva: no hay segunda
-      if (cur.pending?.id === d.draftId && cur.pending.phase === "checking") return null;
-      const body = toConfig(d);
-      const mine: PendingLaunch = { id: d.draftId, mint, name: body.name, symbol: d.symbol, devWalletId: d.devWalletId, at: Date.now(), phase: "checking", checks: [], message: null };
+      if (cur.pending?.id === body.draftId && cur.pending.phase === "checking") return null;
+      const mine: PendingLaunch = { id: body.draftId, mint, name: body.name, symbol: body.symbol, devWalletId: body.devWalletId, at: Date.now(), phase: "checking", checks: [], message: null };
       // síncrono: quien abra el Live en este mismo clic ya encuentra la ficha
       set({ busy: "launch", error: null, pending: mine });
       const settle = (p: Partial<PendingLaunch>) => {
@@ -131,7 +131,7 @@ export const useLaunchRun = create<RunStore>((set, get) => {
         const v = await api<LaunchView>("/launches/launch", { method: "POST", body });
         // Sin sondeo aquí: el Live del mint ya sigue el lanzamiento (useLaunchWatch).
         clearInterval(poll);
-        set({ view: v, fp: fingerprint(d), ready: d.draftId });
+        set({ view: v, fp: fingerprint(body), ready: body.draftId });
         if (v.status === "PREPARED") {
           // la comprobación encontró algo: no se envió nada
           settle({ phase: "rejected", checks: (v.preflight?.checks ?? []).filter((c) => !c.ok), mint: v.mint });
@@ -148,11 +148,11 @@ export const useLaunchRun = create<RunStore>((set, get) => {
       return out;
     },
     // REQ-LAUNCH-015: comprueba y programa; el servidor lo guarda en SQLite y lo vuelve a comprobar a su hora
-    schedule: async (d, at) => {
+    schedule: async (body, at) => {
       set({ busy: "schedule", error: null });
       try {
-        const v = await api<LaunchView>("/launches/schedule-now", { method: "POST", body: { config: toConfig(d), at } });
-        set({ view: v, fp: fingerprint(d) });
+        const v = await api<LaunchView>("/launches/schedule-now", { method: "POST", body: { config: body, at } });
+        set({ view: v, fp: fingerprint(body) });
         if (v.schedule) watch(v.id);
       } catch (e) {
         set({ error: (e as ApiError).message });

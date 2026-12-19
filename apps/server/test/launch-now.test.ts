@@ -82,6 +82,25 @@ describe("Lanzar en un solo paso · mock", () => {
     expect(new Set(s.token.launchWallets)).toEqual(new Set([dev.id, ...holders.map((h) => h.id)]));
   });
 
+  it("`wait=created` retiene la respuesta mientras se crea y contesta en cuanto el token existe", async () => {
+    const c = cfg();
+    await call("POST", "/api/launches/launch", c);
+    const v = await until(c.draftId);
+    // ya creado: contesta al momento
+    expect((await call("GET", `/api/launches/${c.draftId}?wait=created`)).json).toMatchObject({ status: "DONE", createSignature: v.createSignature });
+    const set = (status: string, sig: string | null) => ctx.db().prepare("UPDATE launch SET status = ?, create_sig = ? WHERE id = ?").run(status, sig, c.draftId);
+    set("CREATING", null);
+    let answered = false;
+    const held = call("GET", `/api/launches/${c.draftId}?wait=created`).then((r) => ((answered = true), r));
+    // sin `wait` se sigue contestando ya
+    expect((await call("GET", `/api/launches/${c.draftId}`)).json.status).toBe("CREATING");
+    await new Promise((r) => setTimeout(r, 120));
+    expect(answered).toBe(false);
+    set("CREATED", v.createSignature);
+    expect((await held).json).toMatchObject({ status: "CREATED", createSignature: v.createSignature });
+    set("DONE", v.createSignature);
+  });
+
   it("el mint se reserva antes de lanzar y es el que usa el lanzamiento (el asistente abre su Live en el mismo clic)", async () => {
     const c = cfg();
     const a = await call("POST", `/api/launches/${c.draftId}/reserve`, {});

@@ -158,6 +158,14 @@ export const launchRoutes =
 
     app.get("/launches/:id", async (req) => {
       const { id } = z.object({ id: z.string() }).parse(req.params);
-      return ctx.launches.view(uid(req), id);
+      const { wait } = z.object({ wait: z.literal("created").optional() }).parse(req.query);
+      // `wait=created`: mientras se está creando, la respuesta se retiene (5 s como mucho) y sale en cuanto el token
+      // existe. El Live se entera al momento, sin sumar la espera entre dos sondeos.
+      const until = Date.now() + 5000;
+      for (;;) {
+        const v = ctx.launches.view(uid(req), id);
+        if (!wait || v.status !== "CREATING" || v.createSignature || Date.now() >= until || req.raw.socket.destroyed) return v;
+        await new Promise((ok) => setTimeout(ok, 25));
+      }
     });
   };

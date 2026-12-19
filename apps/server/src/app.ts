@@ -383,7 +383,7 @@ export async function buildApp(opts: BuildOpts) {
     if (mutating && origin === undefined) return reply.code(403).send({ code: "BAD_ORIGIN", message: "Falta Origin" });
     const route = `${req.method} ${req.routeOptions.url ?? ""}`;
     if (PUBLIC_ROUTES.has(route)) return;
-    const s = auth.session(readCookie(req.headers.cookie, SESSION_COOKIE));
+    const s = auth.session(readCookie(req.headers.cookie, SESSION_COOKIE), req.headers["x-nox-prime"] === undefined);
     if (!s) return reply.code(401).send({ code: "BAD_SESSION", message: "Inicia sesión para continuar." });
     req.user = s.user;
     req.sessionId = s.idHash;

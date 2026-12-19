@@ -58,11 +58,29 @@ type LiveState = {
   picked: string[];
   setPicked: (ids: string[]) => void;
   error: { status: number; message: string } | null;
-  tick: () => Promise<void>;
-  loadSide: () => Promise<void>;
-  loadWallets: () => Promise<void>;
+  tick: (primed?: PrimedLive | null) => Promise<void>;
+  loadSide: (primed?: PrimedLive | null) => Promise<void>;
+  loadWallets: (primed?: PrimedLive | null) => Promise<void>;
   reset: (mint: string) => void;
 };
+
+/**
+ * Las primeras lecturas del Live, que el servidor web ya hizo al preparar la página (`lib/prime.ts`): llegan con ella,
+ * en texto. `null` en una: no se pudo, se pide como siempre. Cada juego vale una sola vez (`id`): al volver atrás, el
+ * navegador puede restaurar la página con datos viejos.
+ */
+export type PrimedLive = { id: string; mint: string } & Record<"snapshot" | "position" | "holders" | "wallets" | "folders", Promise<string | null>>;
+const usedPrimed = new Set<string>();
+
+/** La respuesta que ya venía con la página o, si no hay, la petición normal. */
+async function first<T>(primed: Promise<string | null> | undefined, path: string): Promise<T> {
+  let text: string | null = null;
+  try {
+    // `await`, nunca `.catch()`: lo que pasa el servidor es una promesa de React, y su `then` no devuelve otra
+    text = (await primed) ?? null;
+  } catch {}
+  return text ? (JSON.parse(text) as T) : api<T>(path);
+}
 
 const MAX_TRADES = 4000;
 /** Sondeo del Live con la pestaña a la vista. */
@@ -88,11 +106,11 @@ export const useLive = create<LiveState>((set, get) => ({
   setPicked: (ids) => set({ picked: ids }),
   error: null,
   reset: (mint) => set({ mint, info: null, token: null, stats: null, feed: null, trades: [], seconds: [], history: null, cursor: 0, holders: null, position: null, picked: [], error: null }),
-  tick: async () => {
+  tick: async (primed) => {
     const { mint, cursor } = get();
     if (!mint) return;
     try {
-      const s = await api<Snapshot>(`/live/${mint}?after=${cursor}`);
+      const s = await first<Snapshot>(primed?.snapshot, `/live/${mint}?after=${cursor}`);
       if (get().mint !== mint || get().cursor !== cursor) return;
       set((st) => {
         // Si dos sondeos se cruzan solo se acepta la respuesta del cursor vigente. Así no se duplica volumen.
@@ -116,14 +134,14 @@ export const useLive = create<LiveState>((set, get) => ({
     }
   },
   // Holders y posición por separado (uno lento no retrasa al otro) y sin solapar peticiones
-  loadSide: async () => {
+  loadSide: async (primed) => {
     const { mint } = get();
     if (!mint) return;
     const one = async <K extends "holders" | "position">(key: K, path: string) => {
       if (inflight.has(key)) return;
       inflight.add(key);
       try {
-        const v = await api<LiveState[K]>(path);
+        const v = await first<LiveState[K]>(primed?.[key], path);
         if (get().mint === mint) set({ [key]: v } as Pick<LiveState, K>);
       } catch {
       } finally {
@@ -132,9 +150,9 @@ export const useLive = create<LiveState>((set, get) => ({
     };
     await Promise.all([one("holders", `/live/${mint}/holders`), one("position", `/live/${mint}/position`)]);
   },
-  loadWallets: async () => {
+  loadWallets: async (primed) => {
     try {
-      const [w, f] = await Promise.all([api<{ wallets: WalletDto[] }>("/wallets"), api<{ folders: FolderDto[] }>("/folders")]);
+      const [w, f] = await Promise.all([first<{ wallets: WalletDto[] }>(primed?.wallets, "/wallets"), first<{ folders: FolderDto[] }>(primed?.folders, "/folders")]);
       set({ wallets: w.wallets.filter((x) => x.kind === "wallet" && !x.archived), folders: f.folders });
     } catch {}
   },
@@ -143,23 +161,30 @@ export const useLive = create<LiveState>((set, get) => ({
 /**
  * Arranca el sondeo del mint mientras el workspace está montado (`enabled`: falso mientras el token aún no existe).
  * `eager` (lanzamiento propio recién creado): mientras no hay datos se reintenta cada 300 ms.
+ * `primed`: las primeras lecturas, si ya venían con la página.
  */
-export function useLiveFeed(mint: string, enabled = true, eager = false) {
+export function useLiveFeed(mint: string, enabled = true, eager = false, primed: PrimedLive | null = null) {
   useEffect(() => {
     const st = useLive.getState();
     st.reset(mint);
     if (!enabled) return;
-    void st.loadWallets();
+    const fresh = primed && primed.mint === mint && !usedPrimed.has(primed.id) ? primed : null;
+    // gastado en cuanto se lee (no antes: en desarrollo React monta dos veces seguidas)
+    if (fresh) void fresh.snapshot.then(() => usedPrimed.add(fresh.id), () => usedPrimed.add(fresh.id));
+    void st.loadWallets(fresh);
     let alive = true;
     let t: ReturnType<typeof setTimeout>;
-    const loop = async () => {
-      await useLive.getState().tick();
-      // 350 ms con la pestaña a la vista (el snapshot es una lectura local con cursor); oculta, cada 2 s; tras un
-      // error, cada segundo
+    const loop = async (primed?: PrimedLive | null) => {
+      const had = !!useLive.getState().info;
+      await useLive.getState().tick(primed);
       const st = useLive.getState();
-      if (alive) t = setTimeout(loop, document.hidden ? 2000 : st.error ? 1000 : eager && !st.info ? 300 : LIVE_POLL_MS);
+      // el token acaba de aparecer (recién lanzado): sus wallets y holders, ya, sin esperar al ciclo de 4 s
+      if (alive && !had && st.info && st.mint === mint && !st.position) void st.loadSide();
+      // 350 ms con la pestaña a la vista (el snapshot es una lectura local con cursor); oculta, cada 2 s; tras un
+      // error, cada segundo (300 ms si se espera a un token recién lanzado)
+      if (alive) t = setTimeout(loop, document.hidden ? 2000 : eager && !st.info ? 300 : st.error ? 1000 : LIVE_POLL_MS);
     };
-    void loop();
+    void loop(fresh);
     // La lectura local de velas antiguas no bloquea los nuevos trades. Cada página pertenece a la foto inicial.
     let reading = false;
     const controller = new AbortController();
@@ -179,7 +204,7 @@ export function useLiveFeed(mint: string, enabled = true, eager = false) {
       }
     };
     const pages = setInterval(loadHistory, 150);
-    void useLive.getState().loadSide();
+    void useLive.getState().loadSide(fresh);
     const side = setInterval(() => void useLive.getState().loadSide(), 4000);
     return () => {
       alive = false;
@@ -188,7 +213,7 @@ export function useLiveFeed(mint: string, enabled = true, eager = false) {
       controller.abort();
       clearInterval(side);
     };
-  }, [mint, enabled, eager]);
+  }, [mint, enabled, eager, primed]);
 }
 
 /**

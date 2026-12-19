@@ -4,7 +4,7 @@
 // creación. Una compra enviada que aún no se confirma lo dice con su cuenta de segundos (no parece «en pausa»).
 import { useEffect, useState } from "react";
 import { Ban, CheckCircle2, CircleSlash, Clock, Loader2, Send, XCircle } from "lucide-react";
-import { fmtAfter, fmtMc, fmtMs } from "@/lib/draft";
+import { fmtAfter, fmtMc, fmtMs } from "@/lib/launch-format";
 import { fmtLamports } from "@/lib/chain";
 import type { LaunchView } from "@/lib/launch-run";
 

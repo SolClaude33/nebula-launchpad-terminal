@@ -450,6 +450,37 @@ test("Modo degen · «Nuke all» vende al primer clic; se recuerda al recargar y
   await a.dispose();
 });
 
+test("El Live se abre con los datos que ya vienen en la página, y al volver atrás los pide de nuevo", async ({ page }) => {
+  const { liveMint } = shared.get();
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.pathname.startsWith(`/api/live/${liveMint}`)) asked.push(u.pathname.split("/").slice(4).join("/") + u.search);
+  });
+  const ready = async () => {
+    await expect(page.getByRole("region", { name: "Resumen del token" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("table", { name: "Mis wallets en este token" }).getByRole("checkbox", { name: /^Marcar (?!todas)/ })).toHaveCount(3);
+    await expect(page.getByRole("region", { name: "Gráfico" }).locator("canvas").first()).toBeVisible();
+  };
+  await loginUi(page, "/launches");
+  await page.locator(`main a[href="/t/${liveMint}"]`).first().click();
+  await ready();
+  // la primera lectura completa no la hace el navegador: después solo pide novedades
+  expect(asked).not.toContain("?after=0");
+  // sigue en vivo
+  await expect.poll(() => asked.some((x) => /^\?after=[1-9]/.test(x))).toBe(true);
+  // atrás y adelante: el navegador puede restaurar la página de antes, así que sus datos no se reutilizan
+  await page.goBack();
+  await expect(page).toHaveURL(/\/launches$/);
+  await page.goForward();
+  await ready();
+  // entrar por la dirección también
+  asked.length = 0;
+  await page.goto(`/t/${liveMint}`);
+  await ready();
+  expect(asked).not.toContain("?after=0");
+});
+
 test("Wallets del proyecto · el Live solo muestra las del token; se añaden y se quitan desde «Mis wallets»", async ({ page }) => {
   const { liveMint } = shared.get();
   const a = await loginApi();

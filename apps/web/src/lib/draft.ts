@@ -6,6 +6,7 @@ import { DEFAULT_SLIPPAGE_PCT, isSolanaAddress, parsePlainDecimal, SlippagePct, 
 import { create } from "zustand";
 import { api } from "@/lib/api";
 import { effectiveAmountTextMap, exactSolText } from "./draft-bulk";
+import { fmtMs } from "./launch-format";
 
 /** `sec` (segundos) es el formato anterior: se convierte a `ms` al cargar. */
 export type SellDraft = { on: boolean; by: "time" | "mc"; ms: string; mcK: string; pct: string; sec?: string };
@@ -192,25 +193,7 @@ export const sellList = (d: Draft) =>
     return [s.kind === "time" ? { walletId: id, afterMs: s.afterMs, pct: s.pct } : { walletId: id, mcUsd: s.mcUsd, pct: s.pct }];
   });
 
-/** Market cap en USD, compacto: $850 · $12,5K · $1,2M. */
-export const fmtMc = (usd: number) => {
-  const f = (v: number) => v.toLocaleString("es-ES", { maximumFractionDigits: v >= 100 ? 0 : 1 });
-  if (usd >= 1_000_000) return `$${f(usd / 1_000_000)}M`;
-  if (usd >= 1000) return `$${f(usd / 1000)}K`;
-  return `$${f(usd)}`;
-};
-
-/** Tiempo desde la creación, legible: 850 ms · 2,5 s · 1 min 30 s. */
-export const fmtAfter = (ms: number) => {
-  if (ms < 1000) return `${ms} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toLocaleString("es-ES", { maximumFractionDigits: 1 })} s`;
-  const m = Math.floor(ms / 60_000);
-  const s = Math.round((ms % 60_000) / 1000);
-  return s ? `${m} min ${s} s` : `${m} min`;
-};
-
-/** Milisegundos con separador de miles (1.500 ms). */
-export const fmtMs = (ms: number) => `${ms.toLocaleString("es-ES", { useGrouping: "always" } as Intl.NumberFormatOptions)} ms`;
+export { fmtAfter, fmtMc, fmtMs } from "./launch-format";
 
 /** Milisegundos acumulados de espera hasta cada compra del plan (sin contar las confirmaciones). */
 export const delayTimeline = (d: Draft) => {
@@ -409,6 +392,9 @@ export function toConfig(d: Draft) {
     sells: sellList(d),
   };
 }
+
+/** Lo que se envía a la API al comprobar, lanzar o programar. */
+export type LaunchConfig = ReturnType<typeof toConfig>;
 
 // ── Store con autoguardado en la API local (REQ-LAUNCH-004) ───────────
 // El borrador vive en SQLite: sobrevive a reinicios, a otro navegador y se retoma desde /launches/drafts.

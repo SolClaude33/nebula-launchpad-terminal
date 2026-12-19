@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { ArrowDownRight, ArrowUpRight, Star, Zap } from "lucide-react";
 import { Address } from "@/components/address";
 import { fmtMoney, lamToSol, toTokens, useLive } from "@/lib/live";
 import { useSession } from "@/lib/session";
 import { WalletsPanel } from "@/components/live/wallets-panel";
-import { MintExecutionReportPanel } from "@/components/live/execution-report-view";
 import { fmtPct, fmtTokens, timeAgo } from "@/lib/format";
+
+// El informe (solo admin) se descarga al acercarse a su pestaña: el Live abre sin él
+const importReport = () => import("@/components/live/execution-report-view");
+const MintExecutionReportPanel = dynamic(() => importReport().then((m) => m.MintExecutionReportPanel), { ssr: false, loading: () => <div className="skeleton m-3 h-40" /> });
 
 type Tab = "wallets" | "holders" | "trades" | "report";
 type TradeFilter = "all" | "own" | "dev" | "ext";
@@ -45,6 +49,7 @@ export function ActivityTabs({ instant, onInstant }: { instant: boolean; onInsta
               aria-selected={activeTab === t.id}
               aria-controls={`panel-${t.id}`}
               onClick={() => setTab(t.id)}
+              onPointerEnter={t.id === "report" ? () => void importReport().catch(() => {}) : undefined}
               className={`relative flex h-full items-center gap-1.5 px-2.5 text-[12.5px] whitespace-nowrap transition-colors ${activeTab === t.id ? "text-fg" : "text-muted hover:text-fg"}`}
             >
               {t.label}

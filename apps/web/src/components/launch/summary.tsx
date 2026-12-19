@@ -9,7 +9,7 @@ import { useRouter } from "next/navigation";
 import { Activity, AlertCircle, CalendarClock, Check, CheckCircle2, CircleDashed, CloudOff, Info, Loader2, PauseCircle, Rocket, Table2, XCircle } from "lucide-react";
 import { Address } from "@/components/address";
 import { api } from "@/lib/api";
-import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, useDraft, shareCost, HOLDER_BUFFER, DEV_BUFFER, sellList } from "@/lib/draft";
+import { bundleAmounts, buysAfterCreate, issues, planAmounts, toLamports, toConfig, useDraft, shareCost, HOLDER_BUFFER, DEV_BUFFER, sellList } from "@/lib/draft";
 import { useLaunchRun, type LaunchView } from "@/lib/launch-run";
 import { fmtLamports, useChain, useBundleTip, useJitoTip } from "@/lib/chain";
 import { useLaunchData } from "./use-launch-data";
@@ -259,7 +259,7 @@ export function useLaunchAction({ tab = false }: { /** ventana de relanzar: el L
     if (!canLaunch || st.busy !== null) return;
     const go = (mint: string) => {
       let live: Window | null = null;
-      void launch(d, mint).then((v) => {
+      void launch(toConfig(d), mint).then((v) => {
         // el servidor manda: si el mint cambió entre la reserva y el clic (p. ej. un vanity recién ligado), se corrige
         if (!v || v.mint === mint) return;
         if (live) live.location.replace(liveHref(v.mint, v.id));
@@ -461,7 +461,7 @@ function ScheduleForm({ disabled }: { disabled: boolean }) {
         <button onClick={() => setOpen(false)} className="btn h-8 flex-1 text-[12px]">
           Cancelar
         </button>
-        <button onClick={() => schedule(d, at)} disabled={disabled || tooSoon || busy !== null} className="cta flex h-8 flex-1 items-center justify-center gap-1.5 text-[12px] font-semibold">
+        <button onClick={() => schedule(toConfig(d), at)} disabled={disabled || tooSoon || busy !== null} className="cta flex h-8 flex-1 items-center justify-center gap-1.5 text-[12px] font-semibold">
           {busy === "schedule" && <Loader2 className="size-3.5 animate-spin" aria-hidden />} Programar
         </button>
       </div>

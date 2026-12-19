@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2, PauseCircle, Play, ServerCrash } from "lucide-react";
 import { api } from "@/lib/api";
@@ -12,14 +12,20 @@ import type { SessionStatus } from "@nebula/shared";
 /**
  * Protege el shell: sin sesión → /login; con la contraseña temporal → /account/password. Relee la sesión cada 15 s, así
  * una sesión cerrada por el administrador (o caducada) sale de la app sin esperar a la siguiente acción.
+ * `primed`: la sesión que ya venía en la página (`lib/prime.ts`); con ella la app se pinta sin esperar a la primera lectura.
  */
-export function SessionGate({ children }: { children: React.ReactNode }) {
+export function SessionGate({ children, primed }: { children: React.ReactNode; primed: string | null }) {
   const router = useRouter();
   const pathname = usePathname();
   const status = useSession((s) => s.status);
   const error = useSession((s) => s.error);
   const refresh = useSession((s) => s.refresh);
   const loadAppearance = useAppearance((s) => s.load);
+
+  // Solo en el navegador y solo si aún no hay sesión: el almacén es común a todo el proceso en el servidor
+  useLayoutEffect(() => {
+    if (primed && !useSession.getState().status) useSession.getState().set(JSON.parse(primed) as SessionStatus);
+  }, [primed]);
 
   useEffect(() => {
     refresh();

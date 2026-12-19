@@ -9,6 +9,7 @@
 // Con el panel a menos de 840 px (pantallas de ~1024 o la barra lateral abierta) los botones bajan juntos a una
 // segunda línea de la fila en vez de forzar un scroll horizontal.
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { Loader2, Pencil, Plus } from "lucide-react";
 import { Address } from "@/components/address";
 import { lamToSol, toTokens, useLive } from "@/lib/live";
@@ -17,7 +18,10 @@ import { useJitoTip } from "@/lib/chain";
 import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
 import { useLiveSlippage, SELL_PCTS, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { useSession } from "@/lib/session";
-import { ProjectWalletsDialog } from "./project-wallets";
+
+const importDialog = () => import("./project-wallets");
+const loadDialog = () => void importDialog().catch(() => {});
+const ProjectWalletsDialog = dynamic(() => importDialog().then((m) => m.ProjectWalletsDialog), { ssr: false });
 
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
@@ -50,7 +54,7 @@ export function WalletsPanel() {
     return (
       <div className="p-8 text-center text-[13px] text-muted">
         <p>Este token todavía no tiene wallets. Añade las que quieras usar aquí.</p>
-        <button type="button" onClick={() => setAdding(true)} className="btn mt-3 inline-flex h-9 px-4 text-[13px]">
+        <button type="button" onPointerEnter={loadDialog} onFocus={loadDialog} onClick={() => setAdding(true)} className="btn mt-3 inline-flex h-9 px-4 text-[13px]">
           <Plus className="size-4" aria-hidden /> Añadir wallets
         </button>
         {dialog}
@@ -91,7 +95,7 @@ export function WalletsPanel() {
           {editing && presets.map((v, i) => <input key={i} autoFocus={i === 0} aria-label={`Monto de compra ${i + 1}, en SOL`} inputMode="decimal" value={v} onChange={(e) => setPreset(i, e.target.value)} aria-invalid={Number.isNaN(presetLamports(v))} className="field num h-[26px] w-[56px] rounded-[var(--radius-xs)] px-1 text-center text-[12.5px]" />)}
           {editing && <span className="text-faint">SOL</span>}
           {!editing && (
-            <button type="button" onClick={() => setAdding(true)} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-accent hover:bg-surface-2" title="Elegir qué wallets salen en este token">
+            <button type="button" onPointerEnter={loadDialog} onFocus={loadDialog} onClick={() => setAdding(true)} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-accent hover:bg-surface-2" title="Elegir qué wallets salen en este token">
               <Plus className="size-3.5" aria-hidden /> Añadir wallets
             </button>
           )}

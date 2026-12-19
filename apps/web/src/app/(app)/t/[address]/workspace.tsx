@@ -8,7 +8,7 @@ import { ArrowLeft, Loader2, Minimize2, Orbit, TriangleAlert } from "lucide-reac
 import { api } from "@/lib/api";
 import { useAppearance, type LiveLayout } from "@/lib/appearance";
 import { useChain } from "@/lib/chain";
-import { refreshLive, useDefaultPicks, useLive, useLiveFeed } from "@/lib/live";
+import { refreshLive, useDefaultPicks, useLive, useLiveFeed, type PrimedLive } from "@/lib/live";
 import { userKey } from "@/lib/local-prefs";
 import { useSession } from "@/lib/session";
 import { toast } from "@/lib/toast";
@@ -18,7 +18,6 @@ import { TokenBar } from "@/components/live/token-bar";
 import { QuickPanel } from "@/components/live/quick-panel";
 import { TradeFeed } from "@/components/live/trade-feed";
 import { ActivityTabs } from "@/components/live/activity-tabs";
-import { TradeTicket } from "@/components/live/trade-ticket";
 import { TradeErrorPanel } from "@/components/live/trade-error-panel";
 import { PositionCard } from "@/components/live/position-card";
 import { InstantTrade } from "@/components/live/instant-trade";
@@ -27,10 +26,17 @@ import { sellsLive } from "@/components/launch/launch-buys";
 import { useLaunchRun } from "@/lib/launch-run";
 import { followLaunch } from "@/lib/launch-share";
 
-const PriceChart = dynamic(() => import("@/components/live/price-chart").then((m) => m.PriceChart), {
+// El código del gráfico se pide ya, a la vez que los datos: si esperase a pintarse, llegaría un viaje más tarde
+const loadChart = () => import("@/components/live/price-chart");
+if (typeof window !== "undefined") void loadChart().catch(() => {});
+const PriceChart = dynamic(() => loadChart().then((m) => m.PriceChart), {
   ssr: false,
   loading: () => <div className="skeleton m-3 h-[calc(100%-1.5rem)]" />,
 });
+
+// El Ticket se descarga al acercarse a su pestaña (o ya, si es la que quedó elegida)
+const loadTicket = () => import("@/components/live/trade-ticket");
+const TradeTicket = dynamic(() => loadTicket().then((m) => m.TradeTicket), { ssr: false, loading: () => <div className="skeleton m-3 h-64 shrink-0" /> });
 
 type Side = "quick" | "ticket";
 
@@ -40,7 +46,7 @@ const LAYOUTS: [LiveLayout, string][] = [
   ["focus", "Focus"],
 ];
 
-export function Workspace() {
+export function Workspace({ primed }: { primed: PrimedLive | null }) {
   const { address } = useParams<{ address: string }>();
   const launchParam = useSearchParams().get("launch");
   const ownLaunchId = useLive((s) => (s.mint === address ? (s.token?.launchId ?? null) : null));
@@ -52,7 +58,7 @@ export function Workspace() {
   const moved = !!launchView && !["PREPARED", "FAILED"].includes(launchView.status);
   const unsent = !!pending && pending.phase !== "sent" && !moved;
   const awaitingCreate = launchHere && (unsent || (!!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status)));
-  useLiveFeed(address, !awaitingCreate, launchHere);
+  useLiveFeed(address, !awaitingCreate, launchHere, primed);
   useDefaultPicks(address);
   const ready = useLive((s) => !!s.info && s.mint === address);
   const error = useLive((s) => s.error);
@@ -266,6 +272,7 @@ export function Workspace() {
                     aria-selected={side === id}
                     aria-controls="side-panel"
                     onClick={() => setSide(id)}
+                    onPointerEnter={id === "ticket" ? () => void loadTicket().catch(() => {}) : undefined}
                     className={`h-7 text-[12.5px] ${side === id ? "font-semibold" : "font-medium"}`}
                   >
                     {label}

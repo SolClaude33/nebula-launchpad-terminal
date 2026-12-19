@@ -120,6 +120,11 @@ describe("sesión en la web", () => {
     const me = () => app.inject({ method: "GET", url: "/api/auth/me", headers: { host: HOST, cookie } });
     expect((await me()).headers["set-cookie"]).toBeUndefined();
     now += 2 * 60_000;
+    // la web, al preparar la página, solo comprueba la sesión: la renovación queda para el navegador, que recibe la cookie
+    const primed = await app.inject({ method: "GET", url: "/api/auth/me", headers: { host: HOST, cookie, "x-nox-prime": "1" } });
+    expect(primed.statusCode).toBe(200);
+    expect(primed.headers["set-cookie"]).toBeUndefined();
+    expect((await app.inject({ method: "GET", url: "/api/auth/me", headers: { host: HOST, "x-nox-prime": "1" } })).statusCode).toBe(401);
     const r = await me();
     expect(r.statusCode).toBe(200);
     expect(String(r.headers["set-cookie"])).toMatch(/^nox_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000/);

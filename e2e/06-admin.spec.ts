@@ -183,12 +183,15 @@ test("E2E-25 · los montos de los botones del Live son de cada cuenta en el mism
   await first.fill("0,07");
   await page.getByRole("button", { name: /Listo/ }).click();
 
-  // la otra cuenta, en el mismo navegador, necesita una wallet para ver la tabla
+  // la otra cuenta, en el mismo navegador, necesita una wallet en este token para ver la tabla (solo salen las del proyecto)
   await logoutUi(page);
   await login(page, B_USER, B_PW);
   await page.waitForURL((u) => u.pathname === "/", { timeout: 30_000 });
   const r = await page.request.post("/api/wallets", { data: { count: 1, labelPrefix: "B" }, headers: ORIGIN });
   expect(r.ok(), await r.text()).toBe(true);
+  const own = ((await r.json()) as { wallets: { id: string }[] }).wallets;
+  const added = await page.request.post(`/api/live/${mint}/wallets`, { data: { add: [own[0].id], remove: [] }, headers: ORIGIN });
+  expect(added.ok(), await added.text()).toBe(true);
   await edit();
   await expect(first).toHaveValue("0,05");
 
