@@ -112,6 +112,7 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
   const [warnings, setWarnings] = useState<string[]>([]);
   const [fresh, setFresh] = useState(false);
   const [view, setView] = useState<"edit" | "review">("edit");
+  const [handed, setHanded] = useState(false);
   const started = useRef<string | null>(null);
 
   useEffect(() => (uid ? shareLaunch(uid) : undefined), [uid]);
@@ -200,10 +201,20 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
       </Shell>
     );
   if (launched) return <Launched />;
+  if (handed)
+    return (
+      <Shell>
+        <Header />
+        <div role="status" className="isle mx-2 p-5">
+          <p className="text-[15px] font-semibold">Sigue en el asistente</p>
+          <p className="mt-1.5 text-[13px] text-muted">El borrador está abierto en otra pestaña. Ya puedes cerrar esta ventana.</p>
+        </div>
+      </Shell>
+    );
   return (
     <Shell>
       <Header>
-        <WizardLink />
+        <WizardLink onHanded={() => setHanded(true)} />
       </Header>
       {/* «Editar» sigue montado durante la revisión: volver no pierde el filtro ni el desplazamiento de la lista */}
       <div hidden={view !== "edit"}>
@@ -215,7 +226,7 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
 }
 
 /** Lo que no cabe aquí (esperas, ventas, vanity, programar) se sigue en el asistente con el mismo borrador. */
-function WizardLink() {
+function WizardLink({ onHanded }: { onHanded: () => void }) {
   const id = useDraft((s) => s.draft.draftId);
   const flush = useDraft((s) => s.flush);
   const router = useRouter();
@@ -230,7 +241,9 @@ function WizardLink() {
         const url = `/launch/new?draft=${encodeURIComponent(id)}`;
         if (w) {
           w.location.replace(url);
-          // dos ventanas sobre el mismo borrador se pisarían el autoguardado
+          // dos ventanas sobre el mismo borrador se pisarían el autoguardado: esta deja de editar y se cierra (el
+          // navegador puede negarse a cerrarla, p. ej. después de pasar por el login)
+          onHanded();
           window.close();
         } else router.push(url);
       }}

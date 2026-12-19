@@ -87,6 +87,19 @@ test("un perfil rellena las wallets, se recuerda, y Revisar avisa si se llama ig
   await expect(page.locator("#devBuy")).toHaveValue("0,2");
 });
 
+test("«Abrir en el asistente» sigue con el mismo borrador y esta ventana deja de editarlo", async ({ page, context }) => {
+  await open(page);
+  await page.locator("#name").fill("Boreal Tres");
+  // que el navegador se niegue a cerrarla es el caso que importa
+  await page.evaluate(() => void (window.close = () => {}));
+  const tab = context.waitForEvent("page");
+  await page.getByRole("button", { name: "Abrir en el asistente" }).click();
+  const wizard = await tab;
+  await expect(wizard.locator("#name")).toHaveValue("Boreal Tres");
+  await expect(page.getByText("Sigue en el asistente")).toBeVisible();
+  await expect(page.locator("#name")).toHaveCount(0);
+});
+
 test("si la petición falla, lo dicen el Live y la ventana, y no se lanza nada", async ({ page, context }) => {
   await open(page);
   await page.getByLabel("Perfil de lanzamiento", { exact: true }).last().selectOption(shared.get().rel.preset);
