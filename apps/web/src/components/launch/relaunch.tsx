@@ -19,7 +19,7 @@ import { useLaunchRun } from "@/lib/launch-run";
 import { shareLaunch } from "@/lib/launch-share";
 import { userKey } from "@/lib/local-prefs";
 import { applyLaunchPreset, listPresets, type Preset } from "@/lib/presets";
-import { originalLinks, relaunchPatch, sameIdentity, type CloneResult, type Origin } from "@/lib/relaunch";
+import { originalLinks, relaunchPatch, sameIdentity, takeClone, type Origin } from "@/lib/relaunch";
 import { useSession } from "@/lib/session";
 import { IMG_TYPES, pickMedia, retryUpload, VID_TYPES } from "@/lib/token-media";
 import { ShareEditor, ShareList } from "./fee-shares";
@@ -101,12 +101,13 @@ function AskMint({ bad }: { bad: string }) {
   );
 }
 
-type Load = { state: "loading" } | { state: "error"; message: string } | { state: "ready" };
+/** `loading`: leyendo un borrador ya copiado. `copying` y `error`: solo afectan a la sección Token; lo demás ya se usa. */
+type Load = { state: "loading" } | { state: "copying" } | { state: "error"; message: string } | { state: "ready" };
 
 function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string | null }) {
   const uid = useSession((s) => s.status?.user.id);
   const d = useDraft((s) => s.draft);
-  const [load, setLoad] = useState<Load>({ state: "loading" });
+  const [load, setLoad] = useState<Load>({ state: draftParam ? "loading" : "copying" });
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [fresh, setFresh] = useState(false);
@@ -116,12 +117,29 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
 
   useEffect(() => (uid ? shareLaunch(uid) : undefined), [uid]);
 
+  const copy = useCallback(
+    async (mine: () => boolean) => {
+      setLoad({ state: "copying" });
+      try {
+        const c = await takeClone(mint);
+        if (!mine()) return;
+        const draft = useDraft.getState();
+        draft.set(relaunchPatch(c));
+        setOrigin({ mint, name: c.name, symbol: c.symbol, links: c.links });
+        setWarnings(c.warnings);
+        setLoad({ state: "ready" });
+        void useLaunchRun.getState().load(draft.draft.draftId);
+      } catch (e) {
+        if (mine()) setLoad({ state: "error", message: (e as ApiError).message });
+      }
+    },
+    [mint],
+  );
   const start = useCallback(
     async (draftId: string | null) => {
       const turn = `${mint}|${draftId ?? Date.now()}`;
       started.current = turn;
       const mine = () => started.current === turn;
-      setLoad({ state: "loading" });
       const run = useLaunchRun.getState();
       run.reset();
       const draft = useDraft.getState();
@@ -134,30 +152,22 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
         api<Origin>(`/launches/clone/preview?mint=${encodeURIComponent(mint)}`).then((o) => mine() && setOrigin(o), () => {});
         return;
       }
-      try {
-        const c = await api<CloneResult>("/launches/clone", { method: "POST", body: { mint } });
-        if (!mine()) return;
-        draft.set(relaunchPatch(c));
-        await draft.flush();
-        if (!mine()) return;
-        const id = useDraft.getState().draft.draftId;
-        setOrigin({ mint, name: c.name, symbol: c.symbol, links: c.links });
-        setWarnings(c.warnings);
-        setFresh(true);
-        void run.load(id);
-        // la dirección apunta al borrador: recargar sigue donde estaba, sin copiar ni subir la imagen otra vez
-        window.history.replaceState(null, "", `/relaunch?mint=${encodeURIComponent(mint)}&draft=${encodeURIComponent(id)}`);
-        setLoad({ state: "ready" });
-      } catch (e) {
-        if (mine()) setLoad({ state: "error", message: (e as ApiError).message });
-      }
+      setFresh(true);
+      await copy(mine);
     },
-    [mint],
+    [mint, copy],
   );
   useEffect(() => {
     // una sola vez por ventana: copiar sube la imagen al almacén
     if (!started.current) void start(draftParam);
   }, [start, draftParam]);
+
+  // Guardado el borrador (autoguardado, sin hacer esperar a nadie: lleva la foto dentro), la dirección apunta a él:
+  // recargar sigue donde estaba, sin copiar ni subir la imagen otra vez
+  const draftSaved = useDraft((s) => s.save === "saved");
+  useEffect(() => {
+    if (fresh && load.state === "ready" && draftSaved) window.history.replaceState(null, "", `/relaunch?mint=${encodeURIComponent(mint)}&draft=${encodeURIComponent(d.draftId)}`);
+  }, [fresh, load.state, draftSaved, mint, d.draftId]);
 
   const launched = useLaunchRun((s) => !!s.view && !["PREPARED", "FAILED"].includes(s.view.status));
   const sent = useLaunchRun((s) => s.pending?.id === d.draftId && s.pending.phase === "sent");
@@ -174,27 +184,11 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
         <Header />
         <div className="flex flex-col gap-2 px-2" aria-busy="true">
           <p role="status" className="flex items-center gap-2 px-2 pb-1 text-[13px] text-muted">
-            <Loader2 className="size-4 animate-spin" aria-hidden /> Copiando los datos del token…
+            <Loader2 className="size-4 animate-spin" aria-hidden /> Abriendo el borrador…
           </p>
           <div className="skeleton h-[190px] rounded-[var(--radius-lg)]" />
           <div className="skeleton h-[120px] rounded-[var(--radius-lg)]" />
           <div className="skeleton h-[240px] rounded-[var(--radius-lg)]" />
-        </div>
-      </Shell>
-    );
-  if (load.state === "error")
-    return (
-      <Shell>
-        <Header />
-        <div role="alert" className="isle mx-2 p-4">
-          <p className="flex items-center gap-2 text-[14px] font-semibold">
-            <TriangleAlert className="size-4 text-warn" aria-hidden /> No se pudo copiar el token
-          </p>
-          <p className="mt-1.5 text-[13px] text-muted">{load.message}</p>
-          <p className="mt-1.5 truncate font-mono text-[11.5px] text-faint">{mint}</p>
-          <button type="button" onClick={() => void start(null)} className="btn btn-primary mt-4 h-9 px-4 text-[13px] font-semibold">
-            Reintentar
-          </button>
         </div>
       </Shell>
     );
@@ -212,11 +206,11 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
   return (
     <Shell>
       <Header>
-        <WizardLink onHanded={() => setHanded(true)} />
+        {load.state === "ready" && <WizardLink onHanded={() => setHanded(true)} />}
       </Header>
       {/* «Editar» sigue montado durante la revisión: volver no pierde el filtro ni el desplazamiento de la lista */}
       <div hidden={view !== "edit"}>
-        <Edit fresh={fresh} origin={origin} warnings={warnings} onReview={() => setView("review")} />
+        <Edit load={load} onRetry={() => void copy(() => true)} fresh={fresh} origin={origin} warnings={warnings} onReview={() => setView("review")} />
       </div>
       {view === "review" && <Review origin={origin} onBack={() => setView("edit")} />}
     </Shell>
@@ -313,7 +307,7 @@ const focusField = (field: string) => {
   (el.matches("input,textarea,select,button") ? el : (el.querySelector<HTMLElement>("input,select,button") ?? el)).focus({ preventScroll: true });
 };
 
-function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: Origin | null; warnings: string[]; onReview: () => void }) {
+function Edit({ load, onRetry, fresh, origin, warnings, onReview }: { load: Load; onRetry: () => void; fresh: boolean; origin: Origin | null; warnings: string[]; onReview: () => void }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
@@ -322,6 +316,7 @@ function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: O
   // sin la red, las wallets y los saldos leídos, el coste y lo que falta serían falsos
   const { loaded } = useLaunchData();
   const known = useChain((s) => !!s.status && (s.balancesAt > 0 || !!s.balancesError)) && loaded;
+  const ready = known && load.state === "ready";
   const [missing, setMissing] = useState(false);
   const [sharing, setSharing] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -338,59 +333,87 @@ function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: O
           </p>
         ))}
 
-        <Section title="Token">
-          <div className="flex gap-3">
-            <div className="w-[92px] shrink-0">
-              <button id="image" type="button" onClick={() => fileRef.current?.click()} aria-label="Cambiar la imagen del token" className="relative block size-[92px] overflow-hidden rounded-[var(--radius-md)] bg-[var(--field)]">
-                {d.image?.type.startsWith("video") && d.image.url ? <video src={d.image.url} className="size-full object-cover" muted loop autoPlay playsInline /> : <TokenMark src={d.image?.url} symbol={d.symbol} size={92} rounded="rounded-[var(--radius-md)]" />}
-                <span className="absolute inset-x-0 bottom-0 bg-[color-mix(in_oklab,var(--bg)_72%,transparent)] py-1 text-center text-[11.5px] font-medium">{up.status === "uploading" ? `${Math.round(up.progress)} %` : "Cambiar"}</span>
-              </button>
-              <input ref={fileRef} type="file" accept={[...IMG_TYPES, ...VID_TYPES].join(",")} className="sr-only" tabIndex={-1} aria-label="Archivo de imagen o vídeo" onChange={(e) => setFileError(pickMedia(e.target.files?.[0]))} />
-            </div>
-            <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] content-start gap-x-2 gap-y-2">
-              <Labeled id="name" label="Nombre" error={fe.name}>
-                <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} className="field h-9 text-[13.5px] font-medium" />
-              </Labeled>
-              <Labeled id="symbol" label="Símbolo" error={fe.symbol}>
-                <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} className="field num h-9 text-[13.5px] font-medium uppercase" />
-              </Labeled>
-              <Labeled id="description" label="Descripción" error={fe.description} className="col-span-2">
-                <textarea id="description" rows={2} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} className="field resize-y text-[12.5px] leading-snug" />
-              </Labeled>
-            </div>
-          </div>
-          {(fileError || up.status === "error") && (
-            <p className="mt-2 text-[12px] text-sell">
-              {fileError ?? up.error}{" "}
-              {!fileError && (
-                <button type="button" className="underline underline-offset-2" onClick={() => !retryUpload() && fileRef.current?.click()}>
-                  Volver a subir
+        {load.state !== "ready" ? (
+          <Section title="Token">
+            {load.state === "error" ? (
+              <div role="alert">
+                <p className="flex items-center gap-2 text-[13.5px] font-semibold">
+                  <TriangleAlert className="size-4 text-warn" aria-hidden /> No se pudo copiar el token
+                </p>
+                <p className="mt-1.5 text-[13px] text-muted">{load.message}</p>
+                <button type="button" onClick={onRetry} className="btn mt-3 h-9 px-4 text-[13px] font-semibold">
+                  Reintentar
                 </button>
-              )}
-            </p>
-          )}
-          <div role="group" aria-label="Enlaces (opcionales)" className="mt-3 grid grid-cols-3 gap-2">
-            {(
-              [
-                ["x", "X", "https://x.com/…"],
-                ["telegram", "Telegram", "https://t.me/…"],
-                ["web", "Web", "https://…"],
-              ] as const
-            ).map(([key, label, ph]) => (
-              <Labeled key={key} id={key} label={label} error={fe[key]}>
-                <input id={key} value={d.links[key]} placeholder={ph} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} className="field h-8 text-[12px]" />
-              </Labeled>
-            ))}
-          </div>
-          {theirs.length > 0 && (
-            <div className="mt-2 flex items-center justify-between gap-3">
-              <p className="text-[12px] leading-snug text-muted">Copiados del original: {theirs.join(", ")}.</p>
-              <button type="button" onClick={() => set({ links: { x: "", telegram: "", web: "" } })} className="btn btn-ghost h-7 shrink-0 px-2.5 text-[12px]">
-                Quitar enlaces
-              </button>
+              </div>
+            ) : (
+              // mide lo mismo que los campos con enlaces (lo habitual): al llegar los datos nada salta
+              <div aria-busy="true" className="relative h-[249px]">
+                <p role="status" className="sr-only">
+                  Copiando los datos del token…
+                </p>
+                <div className="flex gap-3">
+                  <div className="skeleton size-[92px] rounded-[var(--radius-md)]" />
+                  <div className="skeleton h-[138px] flex-1 rounded-[var(--radius-md)]" />
+                </div>
+                <div className="skeleton mt-3 h-[52px] rounded-[var(--radius-md)]" />
+              </div>
+            )}
+          </Section>
+        ) : (
+          <Section title="Token">
+            <div className="flex gap-3">
+              <div className="w-[92px] shrink-0">
+                <button id="image" type="button" onClick={() => fileRef.current?.click()} aria-label="Cambiar la imagen del token" className="relative block size-[92px] overflow-hidden rounded-[var(--radius-md)] bg-[var(--field)]">
+                  {d.image?.type.startsWith("video") && d.image.url ? <video src={d.image.url} className="size-full object-cover" muted loop autoPlay playsInline /> : <TokenMark src={d.image?.url} symbol={d.symbol} size={92} rounded="rounded-[var(--radius-md)]" />}
+                  <span className="absolute inset-x-0 bottom-0 bg-[color-mix(in_oklab,var(--bg)_72%,transparent)] py-1 text-center text-[11.5px] font-medium">{up.status === "uploading" ? `${Math.round(up.progress)} %` : "Cambiar"}</span>
+                </button>
+                <input ref={fileRef} type="file" accept={[...IMG_TYPES, ...VID_TYPES].join(",")} className="sr-only" tabIndex={-1} aria-label="Archivo de imagen o vídeo" onChange={(e) => setFileError(pickMedia(e.target.files?.[0]))} />
+              </div>
+              <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] content-start gap-x-2 gap-y-2">
+                <Labeled id="name" label="Nombre" error={fe.name}>
+                  <input id="name" value={d.name} onChange={(e) => set({ name: e.target.value })} aria-invalid={!!fe.name} className="field h-9 text-[13.5px] font-medium" />
+                </Labeled>
+                <Labeled id="symbol" label="Símbolo" error={fe.symbol}>
+                  <input id="symbol" value={d.symbol} onChange={(e) => set({ symbol: e.target.value.toUpperCase().replace(/\s/g, "") })} aria-invalid={!!fe.symbol} className="field num h-9 text-[13.5px] font-medium uppercase" />
+                </Labeled>
+                <Labeled id="description" label="Descripción" error={fe.description} className="col-span-2">
+                  <textarea id="description" rows={2} value={d.description} onChange={(e) => set({ description: e.target.value })} aria-invalid={!!fe.description} className="field resize-y text-[12.5px] leading-snug" />
+                </Labeled>
+              </div>
             </div>
-          )}
-        </Section>
+            {(fileError || up.status === "error") && (
+              <p className="mt-2 text-[12px] text-sell">
+                {fileError ?? up.error}{" "}
+                {!fileError && (
+                  <button type="button" className="underline underline-offset-2" onClick={() => !retryUpload() && fileRef.current?.click()}>
+                    Volver a subir
+                  </button>
+                )}
+              </p>
+            )}
+            <div role="group" aria-label="Enlaces (opcionales)" className="mt-3 grid grid-cols-3 gap-2">
+              {(
+                [
+                  ["x", "X", "https://x.com/…"],
+                  ["telegram", "Telegram", "https://t.me/…"],
+                  ["web", "Web", "https://…"],
+                ] as const
+              ).map(([key, label, ph]) => (
+                <Labeled key={key} id={key} label={label} error={fe[key]}>
+                  <input id={key} value={d.links[key]} placeholder={ph} onChange={(e) => set({ links: { ...d.links, [key]: e.target.value.trim() } })} aria-invalid={!!fe[key]} className="field h-8 text-[12px]" />
+                </Labeled>
+              ))}
+            </div>
+            {theirs.length > 0 && (
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <p className="text-[12px] leading-snug text-muted">Copiados del original: {theirs.join(", ")}.</p>
+                <button type="button" onClick={() => set({ links: { x: "", telegram: "", web: "" } })} className="btn btn-ghost h-7 shrink-0 px-2.5 text-[12px]">
+                  Quitar enlaces
+                </button>
+              </div>
+            )}
+          </Section>
+        )}
 
         <ProfileSection fresh={fresh} />
 
@@ -411,7 +434,7 @@ function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: O
       </div>
 
       <footer className="sticky bottom-0 z-20 mt-auto bg-bg px-4 pt-2.5 pb-3">
-        {known && missing && blockers.length > 0 && (
+        {ready && missing && blockers.length > 0 && (
           <div className="mb-2.5 rounded-[var(--radius-md)] bg-fill px-3 py-2.5">
             <p className="text-[12.5px] font-semibold">Falta para lanzar</p>
             <ul className="mt-1 space-y-1">
@@ -435,8 +458,8 @@ function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: O
             <span className="block text-[12px] text-muted">Coste estimado</span>
             <span className="num block text-[19px] leading-tight font-semibold tracking-[-0.02em]">{known ? `≈ ${fmtLamports(costs.total, 3)}` : "N/D"}</span>
           </p>
-          <button type="button" disabled={!known} onClick={() => (blockers.length ? setMissing(true) : onReview())} className="btn btn-primary h-11 min-w-[190px] px-5 text-[14px] font-semibold">
-            {!known ? "Leyendo la red…" : blockers.length ? `${blockers.length === 1 ? "Falta 1 cosa" : `Faltan ${blockers.length} cosas`}` : <>Revisar <ArrowRight className="size-4" aria-hidden /></>}
+          <button type="button" disabled={!ready} onClick={() => (blockers.length ? setMissing(true) : onReview())} className="btn btn-primary h-11 min-w-[190px] px-5 text-[14px] font-semibold">
+            {load.state === "copying" ? "Copiando el token…" : load.state === "error" ? "Falta el token" : !known ? "Leyendo la red…" : blockers.length ? `${blockers.length === 1 ? "Falta 1 cosa" : `Faltan ${blockers.length} cosas`}` : <>Revisar <ArrowRight className="size-4" aria-hidden /></>}
           </button>
         </div>
       </footer>

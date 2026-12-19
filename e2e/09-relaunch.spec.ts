@@ -95,6 +95,33 @@ test("un perfil rellena las wallets, se recuerda, y Revisar avisa si se llama ig
   await expect(page.locator("#devBuy")).toHaveValue("0,2");
 });
 
+test("mientras se copia el token ya se elige perfil; si falla, se reintenta sin perderlo y sin copiar de más", async ({ page }) => {
+  await loginUi(page, "/relaunch");
+  let clones = 0;
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/launches/clone", async (r) => {
+    clones++;
+    if (clones > 1) return r.continue();
+    await held;
+    await r.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ code: "ERROR", message: "Fallo al copiar." }) });
+  });
+  await page.goto(`/relaunch?mint=${shared.get().rel.mint}`);
+  await page.getByLabel("Perfil de lanzamiento", { exact: true }).last().selectOption(shared.get().rel.preset);
+  await page.locator("#devBuy").fill("0,25");
+  await expect(page.getByRole("button", { name: "Copiando el token…" })).toBeDisabled();
+  const before = (await page.getByRole("region", { name: "Token", exact: true }).boundingBox())!.height;
+  release();
+  await expect(page.getByText("Fallo al copiar.")).toBeVisible();
+  await page.getByRole("button", { name: "Reintentar" }).click();
+  await expect(page.locator("#name")).toHaveValue("Boreal");
+  await expect(page.locator("#devBuy")).toHaveValue("0,25");
+  await expect(page).toHaveURL(/&draft=/);
+  expect(clones).toBe(2);
+  // el hueco mide lo mismo que los campos: al llegar los datos, lo de debajo no se mueve
+  await expect.poll(async () => Math.abs((await page.getByRole("region", { name: "Token", exact: true }).boundingBox())!.height - before)).toBeLessThanOrEqual(2);
+});
+
 test("«Abrir en el asistente» sigue con el mismo borrador y esta ventana deja de editarlo", async ({ page, context }) => {
   await open(page);
   await page.locator("#name").fill("Boreal Tres");
@@ -131,6 +158,8 @@ test("Lanzar abre el Live en otra pestaña y el token queda operable", async ({ 
   await page.getByLabel("Perfil de lanzamiento", { exact: true }).last().selectOption(shared.get().rel.preset);
   await page.locator("#name").fill("Austral");
   await page.locator("#symbol").fill("AUST");
+  // la dirección lleva el borrador en cuanto se guarda, sin frenar la ventana
+  await expect(page).toHaveURL(/&draft=/);
   const draft = new URL(page.url()).searchParams.get("draft")!;
   await page.getByRole("button", { name: "Revisar" }).click();
   const tab = context.waitForEvent("page");
