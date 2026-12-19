@@ -32,9 +32,9 @@ function CopyAddress() {
 
 export function FastLaunchView({ version, folder }: { version: string; folder: string }) {
   const steps: { title: string; body: React.ReactNode }[] = [
-    { title: "Descarga y descomprime", body: <>Sale una carpeta llamada {folder}. Guárdala donde no la vayas a borrar: Chrome la usa desde ahí.</> },
+    { title: "Descarga y descomprime", body: <>Clic derecho en {folder}.zip y «Extraer todo». Guarda la carpeta donde no la vayas a borrar: Chrome la usa desde ahí.</> },
     { title: "Abre las extensiones de Chrome", body: <>Pega <CopyAddress /> en la barra de direcciones y activa «Modo de desarrollador», arriba a la derecha.</> },
-    { title: "Cárgala", body: <>Pulsa «Cargar descomprimida» y elige la carpeta {folder}.</> },
+    { title: "Cárgala", body: <>Pulsa «Cargar descomprimida» y elige la carpeta {folder}, la que tiene dentro el archivo manifest.json.</> },
     { title: "Recarga GMGN o Axiom", body: <>Con tu sesión de Nox abierta en el mismo Chrome, pulsa el botón Nox de un token.</> },
   ];
   return (

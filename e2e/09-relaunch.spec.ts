@@ -236,7 +236,7 @@ test("FastLaunch descarga la extensión completa de este despliegue, solo con se
   const wait = page.waitForEvent("download");
   await page.getByRole("link", { name: "Descargar extensión" }).click();
   const file = await wait;
-  expect(file.suggestedFilename()).toBe(`nox-extension-${version}.zip`);
+  expect(file.suggestedFilename()).toBe("nox-extension.zip");
   const zip = readFileSync(await file.path());
   const got: Record<string, Buffer> = {};
   for (let at = 0; zip.readUInt32LE(at) === 0x04034b50; ) {
@@ -248,8 +248,9 @@ test("FastLaunch descarga la extensión completa de este despliegue, solo con se
     at = start + size;
   }
   const want = readdirSync(EXT, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && f.name !== "README.md").map((f) => join(f.parentPath, f.name).slice(EXT.length + 1).replaceAll("\\", "/"));
-  expect(Object.keys(got).sort()).toEqual(want.map((f) => `nox-extension/${f}`).sort());
-  for (const f of want) expect(got[`nox-extension/${f}`].equals(readFileSync(join(EXT, f)))).toBe(true);
+  // sin carpeta dentro: la que crea «Extraer todo» en Windows ya es la que se carga en Chrome
+  expect(Object.keys(got).sort()).toEqual(want.sort());
+  for (const f of want) expect(got[f].equals(readFileSync(join(EXT, f)))).toBe(true);
   const pop = context.waitForEvent("page");
   await page.getByRole("button", { name: "Abrir ventana" }).click();
   await expect((await pop).getByLabel("Dirección del token (CA)")).toBeVisible();

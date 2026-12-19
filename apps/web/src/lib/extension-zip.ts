@@ -9,7 +9,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import manifest from "../../../../extension/manifest.json";
 
 const DIR = join(/* turbopackIgnore: true */ process.cwd(), "..", "..", "extension");
-/** Carpeta que sale al descomprimir y que se elige en «Cargar descomprimida». */
+/** Nombre del ZIP y, por tanto, de la carpeta que crea «Extraer todo». Sin versión: al actualizar, la ruta no cambia. */
 export const EXTENSION_FOLDER = "nox-extension";
 
 export const EXTENSION_VERSION = manifest.version;
@@ -20,7 +20,8 @@ function files() {
     .filter((f) => f.isFile() && f.name !== "README.md")
     .map((f) => join(f.parentPath, f.name))
     .sort()
-    .map((path) => ({ name: `${EXTENSION_FOLDER}/${path.slice(DIR.length + 1).replaceAll("\\", "/")}`, bytes: readFileSync(path) }));
+    // en la raíz del ZIP: con una carpeta dentro, Windows deja dos anidadas y la de fuera no tiene manifiesto
+    .map((path) => ({ name: path.slice(DIR.length + 1).replaceAll("\\", "/"), bytes: readFileSync(path) }));
 }
 
 export function extensionZip() {
