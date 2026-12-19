@@ -131,6 +131,8 @@ export type CloneResult = {
   warnings: string[];
 };
 
+const linksOf = (meta: Record<string, unknown>) => ({ x: link(meta.twitter, ["x.com", "twitter.com"]), telegram: link(meta.telegram, ["t.me", "telegram.me"]), web: link(meta.website) });
+
 export class Cloner {
   constructor(
     private db: () => DB,
@@ -265,7 +267,7 @@ export class Cloner {
    * Vista previa de un token antes de clonarlo: nombre y símbolo de sus metadatos (o de la cadena si el JSON no se
    * puede leer) y si tiene imagen. Misma descarga acotada que clonar, pero no sube nada.
    */
-  async preview(userId: string, mint: string): Promise<{ mint: string; name: string; symbol: string; hasImage: boolean }> {
+  async preview(userId: string, mint: string): Promise<{ mint: string; name: string; symbol: string; hasImage: boolean; links: CloneResult["links"] }> {
     const { base } = await this.base(mint, userId);
     if (!base) throw Object.assign(new CloneError("Ese token no tiene metadatos en cadena."), { statusCode: 404 });
     let meta: Record<string, unknown> = {};
@@ -276,7 +278,7 @@ export class Cloner {
         // sin JSON legible: nombre y símbolo de la cadena
       }
     }
-    return { mint, name: clip(meta.name ?? base.name, 32) || base.name.slice(0, 32), symbol: clip(meta.symbol ?? base.symbol, 32), hasImage: !!clip(meta.image, 400) };
+    return { mint, name: clip(meta.name ?? base.name, 32) || base.name.slice(0, 32), symbol: clip(meta.symbol ?? base.symbol, 32), hasImage: !!clip(meta.image, 400), links: linksOf(meta) };
   }
 
   async clone(userId: string, mint: string): Promise<CloneResult> {
@@ -315,7 +317,7 @@ export class Cloner {
       name: clip(meta.name ?? base.name, 32) || base.name.slice(0, 32),
       symbol,
       description: clip(meta.description, 500),
-      links: { x: link(meta.twitter, ["x.com", "twitter.com"]), telegram: link(meta.telegram, ["t.me", "telegram.me"]), web: link(meta.website) },
+      links: linksOf(meta),
       image,
       warnings,
     };

@@ -52,7 +52,7 @@ describe("REQ-LAUNCH-005 · clonar metadatos", () => {
     const putMedia = vi.spyOn(store, "putMedia");
     const p = await call("GET", `/api/launches/clone/preview?mint=${mint}`);
     expect(p.status, JSON.stringify(p.json)).toBe(200);
-    expect(p.json).toEqual({ mint, name: "Original Coin", symbol: "ORIG", hasImage: true });
+    expect(p.json).toEqual({ mint, name: "Original Coin", symbol: "ORIG", hasImage: true, links: { x: "https://x.com/original", telegram: "https://t.me/original", web: "https://original.example/" } });
     expect(putMedia).not.toHaveBeenCalled();
     expect((await call("GET", "/api/launches/clone/preview?mint=no-es-una-direccion")).status).toBe(400);
     expect((await call("GET", `/api/launches/clone/preview?mint=${new PublicKey(new Uint8Array(32).fill(7)).toBase58()}`)).status).toBe(404);

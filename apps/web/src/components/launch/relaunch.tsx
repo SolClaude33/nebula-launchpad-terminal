@@ -19,7 +19,7 @@ import { useLaunchRun } from "@/lib/launch-run";
 import { shareLaunch } from "@/lib/launch-share";
 import { userKey } from "@/lib/local-prefs";
 import { applyLaunchPreset, listPresets, type Preset } from "@/lib/presets";
-import { relaunchPatch, sameIdentity, type CloneResult, type Origin } from "@/lib/relaunch";
+import { originalLinks, relaunchPatch, sameIdentity, type CloneResult, type Origin } from "@/lib/relaunch";
 import { useSession } from "@/lib/session";
 import { IMG_TYPES, pickMedia, retryUpload, VID_TYPES } from "@/lib/token-media";
 import { ShareEditor, ShareList } from "./fee-shares";
@@ -108,7 +108,6 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
   const d = useDraft((s) => s.draft);
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [origin, setOrigin] = useState<Origin | null>(null);
-  const [links, setLinks] = useState<CloneResult["links"] | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [fresh, setFresh] = useState(false);
   const [view, setView] = useState<"edit" | "review">("edit");
@@ -142,8 +141,7 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
         await draft.flush();
         if (!mine()) return;
         const id = useDraft.getState().draft.draftId;
-        setOrigin({ mint, name: c.name, symbol: c.symbol });
-        setLinks(c.links);
+        setOrigin({ mint, name: c.name, symbol: c.symbol, links: c.links });
         setWarnings(c.warnings);
         setFresh(true);
         void run.load(id);
@@ -218,7 +216,7 @@ function RelaunchWindow({ mint, draftParam }: { mint: string; draftParam: string
       </Header>
       {/* «Editar» sigue montado durante la revisión: volver no pierde el filtro ni el desplazamiento de la lista */}
       <div hidden={view !== "edit"}>
-        <Edit fresh={fresh} originalLinks={links} warnings={warnings} onReview={() => setView("review")} />
+        <Edit fresh={fresh} origin={origin} warnings={warnings} onReview={() => setView("review")} />
       </div>
       {view === "review" && <Review origin={origin} onBack={() => setView("edit")} />}
     </Shell>
@@ -315,7 +313,7 @@ const focusField = (field: string) => {
   (el.matches("input,textarea,select,button") ? el : (el.querySelector<HTMLElement>("input,select,button") ?? el)).focus({ preventScroll: true });
 };
 
-function Edit({ fresh, originalLinks, warnings, onReview }: { fresh: boolean; originalLinks: CloneResult["links"] | null; warnings: string[]; onReview: () => void }) {
+function Edit({ fresh, origin, warnings, onReview }: { fresh: boolean; origin: Origin | null; warnings: string[]; onReview: () => void }) {
   const d = useDraft((s) => s.draft);
   const set = useDraft((s) => s.set);
   const fe = fieldErrors(d);
@@ -329,7 +327,7 @@ function Edit({ fresh, originalLinks, warnings, onReview }: { fresh: boolean; or
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const up = d.upload;
-  const hadLinks = originalLinks ? ([["X", originalLinks.x], ["Telegram", originalLinks.telegram], ["web", originalLinks.web]] as const).filter(([, v]) => v).map(([k]) => k) : [];
+  const theirs = originalLinks(d, origin);
 
   return (
     <>
@@ -371,7 +369,7 @@ function Edit({ fresh, originalLinks, warnings, onReview }: { fresh: boolean; or
               )}
             </p>
           )}
-          <div role="group" aria-label="Enlaces propios (opcionales)" className="mt-3 grid grid-cols-3 gap-2">
+          <div role="group" aria-label="Enlaces (opcionales)" className="mt-3 grid grid-cols-3 gap-2">
             {(
               [
                 ["x", "X", "https://x.com/…"],
@@ -384,7 +382,14 @@ function Edit({ fresh, originalLinks, warnings, onReview }: { fresh: boolean; or
               </Labeled>
             ))}
           </div>
-          {hadLinks.length > 0 && <p className="mt-2 text-[12px] leading-snug text-muted">El original enlaza a {hadLinks.join(", ")}. No se han copiado: pon los tuyos o déjalos vacíos.</p>}
+          {theirs.length > 0 && (
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <p className="text-[12px] leading-snug text-muted">Copiados del original: {theirs.join(", ")}.</p>
+              <button type="button" onClick={() => set({ links: { x: "", telegram: "", web: "" } })} className="btn btn-ghost h-7 shrink-0 px-2.5 text-[12px]">
+                Quitar enlaces
+              </button>
+            </div>
+          )}
         </Section>
 
         <ProfileSection fresh={fresh} />
@@ -653,6 +658,7 @@ function Review({ origin, onBack }: { origin: Origin | null; onBack: () => void 
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => title.current?.focus(), []);
   const same = sameIdentity(d, origin);
+  const theirs = originalLinks(d, origin);
   const extras = extraFacts(d);
   const rows: [string, React.ReactNode][] = [
     ["Modo", `${MODES[d.launchMode]} · ${d.mode === "mayhem" ? "Mayhem" : "Classic"} · par SOL`],
@@ -661,7 +667,20 @@ function Review({ origin, onBack }: { origin: Origin | null; onBack: () => void 
     ...(buys && d.plan.length ? ([["Snipe", `${plural(d.plan.length, "wallet")} compran ${fmtLamports(sum(planAmounts(d)), 3)}`]] as [string, string][]) : []),
     ["Además", extras.join(", ")],
     ["Comisiones", d.feeMode === "creator" ? "Para la wallet dev" : d.feeMode === "holders" ? "Para los holders" : <ShareList key="shares" shares={d.feeShares} />],
-    ["Enlaces", [d.links.x && "X", d.links.telegram && "Telegram", d.links.web && "web"].filter(Boolean).join(", ") || "Ninguno"],
+    [
+      "Enlaces",
+      Object.values(d.links).some(Boolean) ? (
+        <span key="links" className="flex flex-col gap-0.5">
+          {[d.links.x, d.links.telegram, d.links.web].filter(Boolean).map((u) => (
+            <span key={u} className="truncate" title={u}>
+              {u.replace(/^https?:\/\/(www\.)?|\/$/g, "")}
+            </span>
+          ))}
+        </span>
+      ) : (
+        "Ninguno"
+      ),
+    ],
   ];
   return (
     <>
@@ -681,6 +700,12 @@ function Review({ origin, onBack }: { origin: Origin | null; onBack: () => void 
             <p className="mt-3 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] leading-snug text-warn">
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>Se llama igual que el token original. Quien compre puede confundirlos: cambia el nombre, el símbolo o la imagen si no es lo que buscas.</span>
+            </p>
+          )}
+          {theirs.length > 0 && (
+            <p className="mt-2 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--warn-soft)] px-3 py-2 text-[12.5px] leading-snug text-warn">
+              <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>Enlaces del original: {theirs.join(", ")}. Si son de su proyecto y no del tema del token, quien compre creerá que es suyo.</span>
             </p>
           )}
           <dl className="mt-3 space-y-2 text-[13px]">

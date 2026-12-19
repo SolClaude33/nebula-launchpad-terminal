@@ -1,4 +1,4 @@
-// Relanzar: la ventana `/relaunch` copia un token a un borrador nuevo (sin sus enlaces), aplica un perfil, obliga a
+// Relanzar: la ventana `/relaunch` copia un token a un borrador nuevo (enlaces incluidos), aplica un perfil, obliga a
 // revisar y lanza abriendo el Live en otra pestaña; y los scripts de la extensión encuentran el CA correcto en las filas
 // de GMGN y Axiom (páginas de prueba con los atributos reales; las webs no se visitan).
 import AxeBuilder from "@axe-core/playwright";
@@ -38,14 +38,15 @@ async function open(page: Page) {
   await expect(page.getByText("PRUEBAS", { exact: true })).toBeVisible();
 }
 
-test("copia el token a un borrador nuevo sin sus enlaces, y recargar no lo vuelve a copiar", async ({ page }, info) => {
+test("copia el token con sus enlaces a un borrador nuevo, y recargar no lo vuelve a copiar", async ({ page }, info) => {
   let clones = 0;
   page.on("request", (r) => r.url().endsWith("/api/launches/clone") && clones++);
   await open(page);
   await expect(page.locator("#symbol")).toHaveValue("BORE");
   await expect(page.locator("#description")).toHaveValue("El token original.");
-  await expect(page.locator("#web")).toHaveValue("");
-  await expect(page.getByText("El original enlaza a web. No se han copiado")).toBeVisible();
+  await expect(page.locator("#web")).toHaveValue("https://boreal.example/");
+  await expect(page.locator("#x")).toHaveValue("");
+  await expect(page.getByText("Copiados del original: web.")).toBeVisible();
   await expect(page).toHaveURL(/&draft=/);
   const before = clones;
   await page.locator("#name").fill("Boreal Dos");
@@ -54,6 +55,11 @@ test("copia el token a un borrador nuevo sin sus enlaces, y recargar no lo vuelv
   await page.reload();
   await expect(page.locator("#name")).toHaveValue("Boreal Dos");
   expect(clones).toBe(before);
+  // tras recargar se sigue sabiendo cuáles son del original, y se quitan de una vez
+  await expect(page.getByText("Copiados del original: web.")).toBeVisible();
+  await page.getByRole("button", { name: "Quitar enlaces" }).click();
+  await expect(page.locator("#web")).toHaveValue("");
+  await expect(page.getByText("Copiados del original")).toHaveCount(0);
   // sin desbordar a lo ancho en la ventana que abre la extensión
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: info.outputPath("relaunch-vacio.png"), fullPage: true });
@@ -76,6 +82,8 @@ test("un perfil rellena las wallets, se recuerda, y Revisar avisa si se llama ig
   await page.screenshot({ path: info.outputPath("relaunch-editar.png") });
   await page.getByRole("button", { name: "Revisar" }).click();
   await expect(page.getByText("Se llama igual que el token original.")).toBeVisible();
+  await expect(page.getByText("Enlaces del original: web.")).toBeVisible();
+  await expect(page.getByText("boreal.example", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("relaunch-revisar.png") });
   await page.getByRole("button", { name: "Editar" }).click();
   await page.locator("#name").fill("Austral");
