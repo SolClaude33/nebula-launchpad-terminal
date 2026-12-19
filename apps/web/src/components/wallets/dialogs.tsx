@@ -11,7 +11,7 @@ export function Modal({ title, children, onClose, labelId, width = 440 }: { titl
   }, [onClose]);
   return (
     <div role="dialog" aria-modal="true" aria-labelledby={labelId} className="fixed inset-0 z-[95] grid place-items-center bg-black/55 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="glass rise max-h-[86vh] overflow-y-auto rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]" style={{ width }}>
+      <div className="glass rise max-h-[86vh] overflow-y-auto rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]" style={{ width, maxWidth: "calc(100vw - 16px)" }}>
         <h3 id={labelId} className="text-[16px] font-semibold">
           {title}
         </h3>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>Nox</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Nox</h1>
+    <p id="status" role="status">Mirando esta pestaña…</p>
+    <form id="mint-form">
+      <label for="mint">Relanzar por CA</label>
+      <div class="row">
+        <input id="mint" autocomplete="off" spellcheck="false" placeholder="Pega el CA de Solana" />
+        <button class="primary" type="submit">Abrir</button>
+      </div>
+      <p id="mint-msg" class="error" role="alert"></p>
+    </form>
+    <form id="origin-form">
+      <label for="origin">Dirección de tu Nox</label>
+      <div class="row">
+        <input id="origin" autocomplete="off" spellcheck="false" />
+        <button type="submit">Guardar</button>
+      </div>
+      <p id="origin-msg" role="status"></p>
+    </form>
+    <script src="shared.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

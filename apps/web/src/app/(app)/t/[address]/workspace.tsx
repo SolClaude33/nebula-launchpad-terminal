@@ -25,6 +25,7 @@ import { InstantTrade } from "@/components/live/instant-trade";
 import { LaunchPending, LaunchStrip, useLaunchWatch } from "@/components/live/launch-strip";
 import { sellsLive } from "@/components/launch/launch-buys";
 import { useLaunchRun } from "@/lib/launch-run";
+import { followLaunch } from "@/lib/launch-share";
 
 const PriceChart = dynamic(() => import("@/components/live/price-chart").then((m) => m.PriceChart), {
   ssr: false,
@@ -47,7 +48,9 @@ export function Workspace() {
   const { view: launchView, refresh: refreshLaunch } = useLaunchWatch(launchId);
   const launchHere = !!launchParam && (!launchView || launchView.mint === address);
   const pending = useLaunchRun((s) => (s.pending && s.pending.id === launchParam && s.pending.mint === address ? s.pending : null));
-  const unsent = !!pending && pending.phase !== "sent";
+  // si la vista del servidor ya pasó de la comprobación, manda ella: la ficha puede venir de otra ventana ya cerrada
+  const moved = !!launchView && !["PREPARED", "FAILED"].includes(launchView.status);
+  const unsent = !!pending && pending.phase !== "sent" && !moved;
   const awaitingCreate = launchHere && (unsent || (!!launchView && !launchView.createSignature && !["CREATED", "BUYING", "DONE"].includes(launchView.status)));
   useLiveFeed(address, !awaitingCreate, launchHere);
   useDefaultPicks(address);
@@ -57,6 +60,7 @@ export function Workspace() {
   const [launchClosed, setLaunchClosed] = useState(false);
 
   const uid = useSession((s) => s.status?.user.id);
+  useEffect(() => (launchParam && uid ? followLaunch(uid, launchParam) : undefined), [launchParam, uid]);
   const splitKey = userKey(uid, "live.split.v3");
   const sideKey = userKey(uid, "live.side.v2");
 

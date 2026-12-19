@@ -223,7 +223,7 @@ const liveHref = (mint: string, id: string) => `/t/${mint}?launch=${encodeURICom
  * encuentra algo, no se envía nada y esa pantalla lo dice, con un botón que vuelve aquí. La ruta y el gráfico se
  * precargan antes del clic.
  */
-export function useLaunchAction() {
+export function useLaunchAction({ tab = false }: { /** ventana de relanzar: el Live se abre en una pestaña aparte y esta ventana espera el resultado */ tab?: boolean } = {}) {
   const d = useDraft((s) => s.draft);
   const flush = useDraft((s) => s.flush);
   const launch = useLaunchRun((s) => s.launch);
@@ -248,21 +248,26 @@ export function useLaunchAction() {
     if (armed) void reserve(d.draftId);
   }, [armed, reserve, d.draftId]);
   useEffect(() => {
-    if (!armed || !reserved) return;
+    if (tab || !armed || !reserved) return;
     router.prefetch(liveHref(reserved, d.draftId));
     void import("@/components/live/price-chart");
-  }, [armed, reserved, router, d.draftId]);
+  }, [tab, armed, reserved, router, d.draftId]);
 
   const run = () => {
     const st = useLaunchRun.getState();
     // el estado del almacén, no el del último render: dos clics seguidos solo cuentan una vez
     if (!canLaunch || st.busy !== null) return;
     const go = (mint: string) => {
+      let live: Window | null = null;
       void launch(d, mint).then((v) => {
         // el servidor manda: si el mint cambió entre la reserva y el clic (p. ej. un vanity recién ligado), se corrige
-        if (v && v.mint !== mint) router.replace(liveHref(v.mint, v.id));
+        if (!v || v.mint === mint) return;
+        if (live) live.location.replace(liveHref(v.mint, v.id));
+        else router.replace(liveHref(v.mint, v.id));
       });
-      router.push(liveHref(mint, d.draftId));
+      // la ficha `pending` ya existe: la pestaña nueva la pide por `launch-share`. Si el navegador la bloquea, aquí mismo
+      if (tab) live = window.open(liveHref(mint, d.draftId), "_blank");
+      if (!live) router.push(liveHref(mint, d.draftId));
       // el borrador queda guardado tal cual se lanzó (si hay que volver a Revisar, está intacto)
       void flush();
     };
@@ -281,12 +286,45 @@ export function useLaunchAction() {
 /** Los cuatro pasos que se comprueban antes de lanzar (la numeración de `Issue.step`). */
 const PREFLIGHT = ["Token y comisiones", "Modo", "Wallets", "Parámetros"];
 
-export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => void }) {
-  const d = useDraft((s) => s.draft);
+/** Por qué no salió el último intento: comprobaciones que no pasaron (no se envió nada), error de la petición o fallo en cadena. */
+export function LaunchFailure() {
+  const devWalletId = useDraft((s) => s.draft.devWalletId);
   const view = useLaunchRun((s) => s.view);
   const error = useLaunchRun((s) => s.error);
   const busy = useLaunchRun((s) => s.busy);
   const createAlt = useLaunchRun((s) => s.createAlt);
+  const launched = !!view && view.status !== "PREPARED" && view.status !== "FAILED";
+  const failed = view && !launched && view.preflight && !view.preflight.ok ? view.preflight.checks.filter((c) => !c.ok) : [];
+  return (
+    <>
+      {failed.length > 0 && (
+        <div className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3">
+          <p className="text-[12.5px] font-medium text-sell">No se lanzó: la comprobación encontró esto (no se envió nada).</p>
+          <ul className="mt-1.5 space-y-1.5 text-[12px]">
+            {failed.map((c, i) => (
+              <li key={i} className="flex flex-wrap items-center gap-2">
+                <XCircle className="size-3.5 text-sell" aria-hidden />
+                <span className="font-medium">{c.label}</span>
+                {c.reason && <span className="basis-full pl-5 text-muted">{c.reason}</span>}
+                {c.action === "create-alt" && (
+                  <button onClick={() => createAlt(devWalletId)} disabled={busy !== null} className="btn ml-5 h-7 px-2.5 text-[12px]">
+                    {busy === "alt" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Table2 className="size-3.5" aria-hidden />}
+                    Crear la tabla ahora
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {error && <p className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-2.5 text-[12.5px] text-sell">{error}</p>}
+      {view?.status === "FAILED" && view.error && failed.length === 0 && <p className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-2.5 text-[12.5px] text-sell">El último intento falló: {view.error} Corrige si hace falta y vuelve a pulsar Lanzar.</p>}
+    </>
+  );
+}
+
+export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => void }) {
+  const view = useLaunchRun((s) => s.view);
   const { run, canLaunch, busy: launching, launched, chainOff, blockers } = useLaunchAction();
   const costs = useLaunchCosts();
   const resume = async () => {
@@ -294,9 +332,6 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
     await api(`/launches/${view.id}/resume`, { method: "POST", body: {} });
     await useLaunchRun.getState().load(view.id);
   };
-  // Comprobaciones del servidor que no pasaron en el último intento (no se envió nada)
-  const failed = view && !launched && view.preflight && !view.preflight.ok ? view.preflight.checks.filter((c) => !c.ok) : [];
-
   if (launched) return <div className="isle p-4">{<LaunchResult />}</div>;
   return (
     <div className="isle p-4" aria-live="polite">
@@ -324,28 +359,7 @@ export function LaunchPanel({ goto }: { goto: (step: number, field?: string) => 
         })}
       </ul>
 
-      {failed.length > 0 && (
-        <div className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-3">
-          <p className="text-[12.5px] font-medium text-sell">No se lanzó: la comprobación encontró esto (no se envió nada).</p>
-          <ul className="mt-1.5 space-y-1.5 text-[12px]">
-            {failed.map((c, i) => (
-              <li key={i} className="flex flex-wrap items-center gap-2">
-                <XCircle className="size-3.5 text-sell" aria-hidden />
-                <span className="font-medium">{c.label}</span>
-                {c.reason && <span className="basis-full pl-5 text-muted">{c.reason}</span>}
-                {c.action === "create-alt" && (
-                  <button onClick={() => createAlt(d.devWalletId)} disabled={busy !== null} className="btn ml-5 h-7 px-2.5 text-[12px]">
-                    {busy === "alt" ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Table2 className="size-3.5" aria-hidden />}
-                    Crear la tabla ahora
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {error && <p className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-2.5 text-[12.5px] text-sell">{error}</p>}
-      {view?.status === "FAILED" && view.error && failed.length === 0 && <p className="mt-3 rounded-[var(--radius-sm)] border border-sell/30 bg-[var(--sell-soft)] p-2.5 text-[12.5px] text-sell">El último intento falló: {view.error} Corrige si hace falta y vuelve a pulsar Lanzar.</p>}
+      <LaunchFailure />
 
       {view?.schedule ? (
         <ScheduledCard />

@@ -11,40 +11,11 @@ import { toast } from "@/lib/toast";
 import { uiZoom } from "@/lib/ui-zoom";
 import { TokenMark } from "@/components/token-avatar";
 import { fieldErrors, useDraft, type Draft } from "@/lib/draft";
+import type { CloneResult } from "@/lib/relaunch";
+import { IMG_TYPES, pickMedia, retryUpload, VID_TYPES } from "@/lib/token-media";
 import { FieldCard, GroupLabel } from "./ui";
 import { LaunchpadIsle } from "./step-chain";
 import { VanityMint } from "./vanity-mint";
-
-const IMG_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
-const VID_TYPES = ["video/mp4", "video/webm"];
-/** Último archivo elegido por borrador: «Volver a subir» funciona aunque se haya cambiado de paso (el componente se desmonta). */
-const lastPicked = new Map<string, File>();
-
-/** REQ-LAUNCH-002/003: el archivo va a la API local con progreso real; sin subida terminada no se puede lanzar. */
-function uploadFile(file: File, onProgress: (p: number) => void): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onerror = () => reject(new Error("No se pudo leer el archivo."));
-    r.onload = () => {
-      const b64 = String(r.result).split(",")[1] ?? "";
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/launches/media");
-      xhr.setRequestHeader("content-type", "application/json");
-      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress((e.loaded / e.total) * 100);
-      xhr.onload = () => {
-        let body: { cid?: string; message?: string } = {};
-        try {
-          body = JSON.parse(xhr.responseText);
-        } catch {}
-        if (xhr.status >= 200 && xhr.status < 300 && body.cid) resolve(body.cid);
-        else reject(new Error(body.message ?? `Error ${xhr.status} al subir`));
-      };
-      xhr.onerror = () => reject(new Error("No hay conexión con el servidor."));
-      xhr.send(JSON.stringify({ fileB64: b64, contentType: file.type }));
-    };
-    r.readAsDataURL(file);
-  });
-}
 
 export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
   const d = useDraft((s) => s.draft);
@@ -54,35 +25,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
   const [fileError, setFileError] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
 
-  async function upload(f: File) {
-    set({ upload: { status: "uploading", progress: 0 } });
-    try {
-      const cid = await uploadFile(f, (p) => set({ upload: { status: "uploading", progress: p } }));
-      set({ upload: { status: "done", progress: 100, cid } });
-    } catch (e) {
-      set({ upload: { status: "error", progress: 0, error: (e as Error).message } });
-    }
-  }
-
-  function onFile(f: File | undefined) {
-    setFileError(null);
-    if (!f) return;
-    const isImg = IMG_TYPES.includes(f.type);
-    const isVid = VID_TYPES.includes(f.type);
-    if (!isImg && !isVid) return setFileError("Formato no admitido. Usa JPG, PNG, GIF, WebP, MP4 o WebM.");
-    if (isImg && f.size > 2 * 1024 * 1024) return setFileError("La imagen supera 2 MB.");
-    if (isVid && f.size > 10 * 1024 * 1024) return setFileError("El vídeo supera 10 MB.");
-    lastPicked.set(d.draftId, f);
-    const finish = (url: string) => {
-      set({ image: { name: f.name, size: f.size, type: f.type, url } });
-      void upload(f);
-    };
-    if (isImg) {
-      const r = new FileReader();
-      r.onload = () => finish(String(r.result));
-      r.readAsDataURL(f);
-    } else finish(URL.createObjectURL(f));
-  }
+  const onFile = (f: File | undefined) => setFileError(pickMedia(f));
 
   const up = d.upload;
   const video = d.image?.type.startsWith("video");
@@ -202,9 +145,7 @@ export function StepToken({ clone }: { clone: ReturnType<typeof useClone> }) {
                   {(up.status === "error" || (up.status !== "done" && up.status !== "uploading")) && (
                     <button
                       onClick={() => {
-                        const f = lastPicked.get(d.draftId);
-                        if (f) void upload(f);
-                        else fileRef.current?.click();
+                        if (!retryUpload()) fileRef.current?.click();
                       }}
                       className="btn h-7 gap-1.5 px-2 text-[11.5px]"
                     >
@@ -270,7 +211,6 @@ function VanityIsle({ draftId }: { draftId: string }) {
   );
 }
 
-type CloneResult = { mint: string; source: "nebula" | "chain"; name: string; symbol: string; description: string; links: { x: string; telegram: string; web: string }; image: { cid: string; contentType: string; size: number; preview: string | null } | null; warnings: string[] };
 type ClonePreview = { mint: string; name: string; symbol: string; hasImage: boolean };
 
 /** El texto sin validar no sale de esta función ni pasa por el estado del formulario. */

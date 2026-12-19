@@ -122,5 +122,5 @@ test("en Wallets se configura delay en ms y venta programada en números para De
   await expect(page.getByRole("checkbox", { name: `Venta programada de ${snipe.label}` })).not.toBeChecked();
 
   // Pie de la barra lateral identifica v0.8.0
-  await expect(page.getByRole("complementary", { name: "Navegación principal" })).toContainText("v0.8.0");
+  await expect(page.getByRole("complementary", { name: "Navegación principal" })).toContainText("v0.9.0");
 });

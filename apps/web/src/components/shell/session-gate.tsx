@@ -83,7 +83,7 @@ function PausedDialog({ status }: { status: SessionStatus }) {
   };
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="paused-title" className="fixed inset-0 z-[95] grid place-items-center bg-black/55 backdrop-blur-sm">
-      <div className="glass rise w-[480px] rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]">
+      <div className="glass rise w-[480px] max-w-[calc(100vw-16px)] rounded-[var(--radius-lg)] p-5 shadow-[var(--shadow-float)]">
         <h3 id="paused-title" className="flex items-center gap-2 text-[16px] font-semibold">
           <PauseCircle className="size-5 text-warn" aria-hidden /> Esto quedó en pausa
         </h3>

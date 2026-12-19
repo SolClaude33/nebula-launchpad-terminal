@@ -692,7 +692,7 @@
     opacity var(--dur-2) var(--ease);
 }
 .cta:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--primary) 82%, var(--primary-hi));
+  background: color-mix(in oklab, var(--primary) 90%, var(--primary-hi));
   box-shadow:
     0 1px 0 rgba(255, 255, 255, 0.26) inset,
     0 12px 36px -8px color-mix(in oklab, var(--primary-hi) 95%, transparent);
@@ -831,7 +831,7 @@
   color: #fff;
 }
 .btn-primary:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--primary) 80%, var(--primary-hi));
+  background: color-mix(in oklab, var(--primary) 90%, var(--primary-hi));
 }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
 .btn-ghost:hover:not(:disabled) { color: var(--text); background: var(--fill); }
