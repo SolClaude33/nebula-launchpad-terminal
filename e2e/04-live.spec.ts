@@ -411,6 +411,85 @@ test("E2E-11b · Instant Trade: «25 %» de Dev solo vende la dev; «Nuke all» 
   await expect.poll(async () => Object.values(await tokens()).every((v) => v === 0n), { timeout: 90_000 }).toBe(true);
 });
 
+test("Modo degen · «Nuke all» vende al primer clic; se recuerda al recargar y apagado vuelve a pedir confirmación", async ({ page }) => {
+  const { liveMint, liveHolders } = shared.get();
+  const a = await loginApi();
+  const held = async () => ((await json(a, "GET", `/live/${liveMint}/position`)).items as { tokens: string }[]).reduce((n, i) => n + BigInt(i.tokens), 0n);
+  const id = crypto.randomUUID();
+  await json(a, "POST", "/trade", { id, mint: liveMint, side: "buy", walletIds: liveHolders, lamportsEach: "50000000", slippagePct: 50, mode: "parallel" });
+  await expect.poll(async () => (await json(a, "GET", `/trade/${id}`)).status, { timeout: 90_000 }).toBe("COMPLETED");
+  await expect.poll(held, { timeout: 30_000 }).toBeGreaterThan(0n);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await loginUi(page, `/t/${liveMint}`);
+  const panel = page.getByRole("region", { name: "Instant Trade" });
+  await expect(panel).toBeVisible({ timeout: 60_000 });
+  await panel.getByRole("button", { name: "Expandir panel" }).click();
+  const degen = panel.getByRole("checkbox", { name: /Modo degen/ });
+  await expect(degen).not.toBeChecked();
+  await degen.check();
+  await page.reload();
+  await expect(degen).toBeChecked();
+  await page.screenshot({ path: test.info().outputPath("degen-1280.png") });
+
+  // apagado: el primer clic solo arma
+  const orders: string[] = [];
+  page.on("request", (r) => r.method() === "POST" && r.url().endsWith("/api/trade") && orders.push(r.url()));
+  await degen.uncheck();
+  await panel.getByRole("button", { name: "Nuke all" }).click();
+  await expect(panel.getByRole("button", { name: /Seguro/ })).toBeVisible();
+  expect(orders).toHaveLength(0);
+  // encenderlo desarma lo pendiente sin vender; entonces basta un clic
+  await degen.check();
+  await expect(panel.getByRole("button", { name: /Seguro/ })).toHaveCount(0);
+  expect(orders).toHaveLength(0);
+  await panel.getByRole("button", { name: "Nuke all" }).click();
+  await expect.poll(held, { timeout: 90_000 }).toBe(0n);
+  expect(orders).toHaveLength(1);
+  await degen.uncheck();
+  await a.dispose();
+});
+
+test("Wallets del proyecto · el Live solo muestra las del token; se añaden y se quitan desde «Mis wallets»", async ({ page }) => {
+  const { liveMint } = shared.get();
+  const a = await loginApi();
+  const [extra] = await makeWallets(a, "Suelta", 1);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await loginUi(page, `/t/${liveMint}`);
+  const table = page.getByRole("table", { name: "Mis wallets en este token" });
+  const boxes = table.getByRole("checkbox", { name: /^Marcar (?!todas)/ });
+  await expect(boxes).toHaveCount(3, { timeout: 60_000 }); // dev + 2 del lanzamiento; las demás de la suite no salen
+  await expect(table).not.toContainText(extra.label);
+
+  const open = page.getByRole("button", { name: "Añadir wallets" });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Wallets del proyecto" });
+  await expect(dialog.getByRole("checkbox", { name: /DevLive/ })).toBeDisabled();
+  await dialog.getByRole("searchbox", { name: "Buscar wallets" }).fill("Suelta");
+  await expect(dialog.getByRole("listitem")).toHaveCount(1);
+  await dialog.getByRole("checkbox", { name: new RegExp(extra.label) }).check();
+  await dialog.getByRole("searchbox", { name: "Buscar wallets" }).fill("");
+  await page.screenshot({ path: test.info().outputPath("proyecto-1280.png") });
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(table.getByRole("checkbox", { name: `Marcar ${extra.label}` })).toBeChecked();
+  await expect(boxes).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1);
+
+  // queda guardada en el servidor; al quitarla deja de salir también en el Instant Trade
+  await page.reload();
+  await expect(boxes).toHaveCount(4, { timeout: 60_000 });
+  await page.screenshot({ path: test.info().outputPath("mis-wallets-1280.png") });
+  await open.click();
+  await dialog.getByRole("checkbox", { name: new RegExp(extra.label) }).uncheck();
+  await dialog.getByRole("button", { name: "Guardar" }).click();
+  await expect(boxes).toHaveCount(3);
+  const panel = page.getByRole("region", { name: "Instant Trade" });
+  await panel.getByRole("button", { name: "Expandir panel" }).click();
+  await expect(panel.getByRole("list", { name: "Wallets del Instant Trade" }).getByRole("listitem")).toHaveCount(3);
+  await a.dispose();
+});
+
 test("Instant Trade · resize libre con persistencia/aislamiento, plegado sin mutar selección y ajustes de trading reales", async ({ page }) => {
   const { liveMint } = shared.get();
   const a = await loginApi();

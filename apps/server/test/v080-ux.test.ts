@@ -714,7 +714,10 @@ describe("v0.8.0 · gráfico Live (encuadre deliberado tipo Axiom/GMGN) e Instan
 
   it("Instant Trade prefs: compatibilidad con formato antiguo (desecha opacity/blur), clamp con uiZoom 1.14 y resize por bordes", () => {
     const migrated = parseInstantPrefs({ x: 180, y: 120, opacity: 0.65, blur: 24, min: false });
-    expect(migrated).toEqual({ x: 180, y: 120, w: INSTANT_DEFAULT_W, h: INSTANT_DEFAULT_H, min: false, walletsOpen: true });
+    expect(migrated).toEqual({ x: 180, y: 120, w: INSTANT_DEFAULT_W, h: INSTANT_DEFAULT_H, min: false, walletsOpen: true, degen: false });
+    // el modo degen solo lo enciende el usuario, y se conserva
+    expect(parseInstantPrefs({ degen: "sí" }).degen).toBe(false);
+    expect(parseInstantPrefs(JSON.parse(serializeInstantPrefs({ ...migrated, degen: true }))).degen).toBe(true);
     const rawJson = serializeInstantPrefs(migrated);
     expect(rawJson).not.toContain("opacity");
     expect(rawJson).not.toContain("blur");

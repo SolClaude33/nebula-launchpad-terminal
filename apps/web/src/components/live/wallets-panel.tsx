@@ -5,10 +5,11 @@
 // (10–100 %, o el que se escriba). Las casillas forman la selección «marcadas» que usan la venta y la compra
 // rápidas, el ticket y el Instant Trade. Todo sale de /live/:mint/position (sin llamadas nuevas al RPC); las
 // órdenes van por runOrder (id idempotente).
+// Solo salen las wallets del proyecto (con un papel en el token, con tokens o añadidas con «Añadir wallets»).
 // Con el panel a menos de 840 px (pantallas de ~1024 o la barra lateral abierta) los botones bajan juntos a una
 // segunda línea de la fila en vez de forzar un scroll horizontal.
 import { useEffect, useState } from "react";
-import { Loader2, Pencil } from "lucide-react";
+import { Loader2, Pencil, Plus } from "lucide-react";
 import { Address } from "@/components/address";
 import { lamToSol, toTokens, useLive } from "@/lib/live";
 import { runOrder } from "@/lib/trade";
@@ -16,6 +17,7 @@ import { useJitoTip } from "@/lib/chain";
 import { fmtPct, fmtSol, fmtTokens } from "@/lib/format";
 import { useLiveSlippage, SELL_PCTS, presetLamports, useBuyPresets } from "@/lib/live-presets";
 import { useSession } from "@/lib/session";
+import { ProjectWalletsDialog } from "./project-wallets";
 
 const sol = (lamports: number | string, digits = 3) => lamToSol(lamports).toLocaleString("es-ES", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const roleOrder = (r: string | null) => (r === "dev" ? 0 : r ? 1 : 2);
@@ -38,11 +40,22 @@ export function WalletsPanel() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
   useEffect(() => {
     loadPresets(uid);
   }, [loadPresets, uid]);
   if (!position) return <div className="skeleton m-3 h-24" aria-busy="true" />;
-  if (position.items.length === 0) return <p className="p-8 text-center text-[13px] text-muted">No tienes wallets activas. Créalas en Wallets.</p>;
+  const dialog = adding && <ProjectWalletsDialog onClose={() => setAdding(false)} />;
+  if (position.items.length === 0)
+    return (
+      <div className="p-8 text-center text-[13px] text-muted">
+        <p>Este token todavía no tiene wallets. Añade las que quieras usar aquí.</p>
+        <button type="button" onClick={() => setAdding(true)} className="btn mt-3 inline-flex h-9 px-4 text-[13px]">
+          <Plus className="size-4" aria-hidden /> Añadir wallets
+        </button>
+        {dialog}
+      </div>
+    );
 
   const items = [...position.items].sort((a, b) => roleOrder(a.role) - roleOrder(b.role) || a.label.localeCompare(b.label, "es"));
   const sel = new Set(picked);
@@ -59,6 +72,7 @@ export function WalletsPanel() {
 
   return (
     <div className="@container">
+      {dialog}
       <div className="sticky top-0 z-20 flex h-[34px] items-center gap-x-3 overflow-hidden border-b border-line bg-surface-1 px-3 text-[12.5px] whitespace-nowrap text-muted">
         <span className="flex items-center gap-1.5">
           <span className={`size-1.5 rounded-full ${marked ? "bg-pick" : "bg-faint"}`} aria-hidden />
@@ -76,6 +90,11 @@ export function WalletsPanel() {
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {editing && presets.map((v, i) => <input key={i} autoFocus={i === 0} aria-label={`Monto de compra ${i + 1}, en SOL`} inputMode="decimal" value={v} onChange={(e) => setPreset(i, e.target.value)} aria-invalid={Number.isNaN(presetLamports(v))} className="field num h-[26px] w-[56px] rounded-[var(--radius-xs)] px-1 text-center text-[12.5px]" />)}
           {editing && <span className="text-faint">SOL</span>}
+          {!editing && (
+            <button type="button" onClick={() => setAdding(true)} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 text-accent hover:bg-surface-2" title="Elegir qué wallets salen en este token">
+              <Plus className="size-3.5" aria-hidden /> Añadir wallets
+            </button>
+          )}
           <button onClick={() => setEditing((e) => !e)} aria-expanded={editing} className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-2 hover:bg-surface-2 hover:text-fg" title="Cambiar los cuatro montos de los botones de compra">
             <Pencil className="size-3.5" aria-hidden /> {editing ? "Listo" : "Montos de los botones"}
           </button>

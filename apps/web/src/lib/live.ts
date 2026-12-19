@@ -2,7 +2,7 @@
 
 // Datos del Live Workspace (REQ-LIVE-001): la interfaz solo lee la API local, que indexa la cadena.
 // Trades con cursor cada segundo; holders y posición cada pocos segundos. Nunca se toca el RPC desde aquí.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import type { FolderDto, WalletDto } from "@nebula/shared";
 import { mergeSeconds, type Point, type Second } from "./live-candles";
@@ -30,7 +30,7 @@ export type Holder = { owner: string; amount: string; system: string | null; own
 export type PosItem = { walletId: string; label: string; address: string; role: string | null; lamports: string; tokens: string; costLamports: number; valueLamports: number; realizedLamports: number };
 type Snapshot = {
   info: TokenInfo;
-  token: { name: string | null; symbol: string | null; own: boolean; devAddress?: string | null; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
+  token: { name: string | null; symbol: string | null; own: boolean; devAddress?: string | null; feeMode: string | null; links: { x: string; telegram: string; web: string } | null; createdAt: number | null; launchWallets?: string[]; /** las que salen en el Live: con un papel en el token o añadidas a mano */ projectWallets?: string[]; /** de esas, las añadidas a mano (se pueden quitar) */ addedWallets?: string[]; /** lanzamiento propio que creó este mint */ launchId?: string | null };
   trades: Trade[];
   cursor: number;
   historyBefore: number | null;
@@ -192,8 +192,22 @@ export function useLiveFeed(mint: string, enabled = true, eager = false) {
 }
 
 /**
- * Selección inicial al abrir un mint (una vez por mint, si no hay nada marcado): las wallets del lanzamiento
- * propio (dev, bundle y snipe) o, si no es propio, todas menos la dev. El ticket y «Mis wallets» la comparten.
+ * Wallets del proyecto abierto: las que tienen un papel en el token (lanzamiento, tokens o trades) y las añadidas a
+ * mano. `useLive.wallets` sigue siendo la lista completa (para añadir y para elegir destinos).
+ */
+export function useProjectWallets() {
+  const wallets = useLive((s) => s.wallets);
+  const project = useLive((s) => s.token?.projectWallets);
+  const items = useLive((s) => s.position?.items);
+  return useMemo(() => {
+    const ids = new Set([...(project ?? []), ...(items ?? []).map((p) => p.walletId)]);
+    return wallets.filter((w) => ids.has(w.id));
+  }, [wallets, project, items]);
+}
+
+/**
+ * Selección inicial al abrir un mint (una vez por mint, si no hay nada marcado): las wallets del proyecto menos la
+ * dev. El ticket y «Mis wallets» la comparten.
  */
 export function useDefaultPicks(mint: string) {
   const token = useLive((s) => (s.mint === mint ? s.token : null));
@@ -205,10 +219,12 @@ export function useDefaultPicks(mint: string) {
     const st = useLive.getState();
     if (st.picked.length) return;
     // la dev solo entra a mano (regla del proyecto): una venta por defecto nunca sale de la dev
-    const own = (token.launchWallets ?? []).filter((id) => wallets.some((w) => w.id === id && w.role !== "dev"));
-    st.setPicked(own.length ? own : wallets.filter((w) => w.role !== "dev").map((w) => w.id));
+    st.setPicked((token.projectWallets ?? []).filter((id) => wallets.some((w) => w.id === id && !isDevWallet(w, token.devAddress))));
   }, [mint, token, wallets]);
 }
+
+/** La dev del proyecto, o cualquier wallet con papel dev: nunca entra sola en una selección. */
+export const isDevWallet = (w: { role?: string | null; address: string }, devAddress?: string | null) => w.role === "dev" || (!!devAddress && w.address === devAddress);
 
 /** Tras una orden propia: refresca ya todo (sin esperar al siguiente ciclo). */
 export async function refreshLive() {

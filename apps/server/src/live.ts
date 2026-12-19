@@ -7,6 +7,7 @@ import type { DB } from "./db";
 import type { ChainManager } from "./chain-manager";
 import type { Chain } from "./chain";
 import type { ChainEvent, RawTx, TokenInfo } from "./chain/types";
+import { ownedWallets } from "./owner";
 
 const POLL_MS = 2000;
 /** Con Yellowstone gRPC conectado como canal principal, el sondeo HTTP de respaldo pasa a cada 15 s. */
@@ -102,6 +103,51 @@ export class Live {
 
   private wallets(userId: string) {
     return this.db().prepare("SELECT id, label, address, role, kind FROM wallet WHERE user_id = ? AND archived = 0").all(userId) as { id: string; label: string; address: string; role: string | null; kind: string }[];
+  }
+
+  /** Wallets del lanzamiento propio de ese mint (dev, bundle y snipe). */
+  private launchOf(userId: string, mint: string) {
+    const launch = this.db().prepare("SELECT id, config, created_at FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId) as { id: string; config: string; created_at: number } | undefined;
+    const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
+    const wallets = cfg ? [...new Set([cfg.devWalletId, ...(cfg.bundle ?? []).map((b) => b.walletId), ...(cfg.holders ?? []).map((h) => h.walletId)].filter((x): x is string => !!x))] : [];
+    return { launch, cfg, wallets };
+  }
+
+  /**
+   * Wallets del proyecto (Nicol, 2026-12-19): las que salen en el Live. `fixed` tienen un papel (lanzamiento, creadora o
+   * ya operaron el token) y `added` las añadió el usuario y se pueden quitar. Las que solo tienen tokens (recibidos)
+   * las suma la posición, que es quien lee los saldos. Solo decide lo que se ve: ninguna orden se valida con esto.
+   */
+  private project(userId: string, mint: string, creator: string, launchWallets: string[]) {
+    const db = this.db();
+    const inLaunch = new Set(launchWallets);
+    const traded = new Set((db.prepare("SELECT DISTINCT user FROM live_trade WHERE mint = ? AND user IN (SELECT address FROM wallet WHERE user_id = ? AND archived = 0)").all(mint, userId) as { user: string }[]).map((r) => r.user));
+    const assigned = new Set((db.prepare("SELECT wallet_id FROM project_wallet WHERE user_id = ? AND mint = ?").all(userId, mint) as { wallet_id: string }[]).map((r) => r.wallet_id));
+    const fixed: string[] = [];
+    const added: string[] = [];
+    for (const w of this.wallets(userId)) {
+      if (w.kind !== "wallet") continue;
+      if (inLaunch.has(w.id) || traded.has(w.address) || w.address === creator) fixed.push(w.id);
+      else if (assigned.has(w.id)) added.push(w.id);
+    }
+    return { fixed, added };
+  }
+
+  /** Añade o quita wallets del proyecto. Las de `add` tienen que ser del usuario, activas y no funders. */
+  setProjectWallets(userId: string, mint: string, add: string[], remove: string[]) {
+    const db = this.db();
+    for (const w of ownedWallets(db, userId, add)) {
+      if (w.archived) throw Object.assign(new Error(`${w.label} está archivada.`), { statusCode: 400 });
+      if (w.kind !== "wallet") throw Object.assign(new Error(`${w.label} es un funder: no opera tokens.`), { statusCode: 400 });
+    }
+    db.transaction(() => {
+      const ins = db.prepare("INSERT OR IGNORE INTO project_wallet(user_id, mint, wallet_id, added_at) VALUES(?, ?, ?, ?)");
+      const del = db.prepare("DELETE FROM project_wallet WHERE user_id = ? AND mint = ? AND wallet_id = ?");
+      for (const id of add) ins.run(userId, mint, id, Date.now());
+      for (const id of remove) del.run(userId, mint, id);
+    })();
+    // la posición guardada ya no vale: la siguiente lectura la rehace con la lista nueva
+    this.watchers.get(mint)?.position.delete(userId);
   }
 
   /** Arranca (o mantiene vivo) el vigilante del mint. Si la cadena se recreó, lo rehace. */
@@ -365,10 +411,9 @@ export class Live {
       if (delta.first !== null) stats.first = Math.min(stats.first ?? delta.first, delta.first);
     }
     const own = new Map(this.wallets(userId).map((x) => [x.address, x]));
-    const launch = db.prepare("SELECT id, config, created_at FROM launch WHERE mint = ? AND user_id = ? LIMIT 1").get(mint, userId) as { id: string; config: string; created_at: number } | undefined;
-    const cfg = launch ? (JSON.parse(launch.config) as { name: string; symbol: string; mayhem: boolean; feeMode: string; links?: { x: string; telegram: string; web: string }; devWalletId?: string; holders?: { walletId: string }[]; bundle?: { walletId: string }[] }) : null;
     // Wallets del lanzamiento propio (dev, bundle y snipe): la interfaz las deja seleccionadas para operar ya
-    const launchWallets = cfg ? [...new Set([cfg.devWalletId, ...(cfg.bundle ?? []).map((b) => b.walletId), ...(cfg.holders ?? []).map((h) => h.walletId)].filter((x): x is string => !!x))] : [];
+    const { launch, cfg, wallets: launchWallets } = this.launchOf(userId, mint);
+    const project = this.project(userId, mint, info.creator, launchWallets);
     // La dev del lanzamiento propio. `info.creator` no sirve: con Holder Rewards o con reparto de comisiones el
     // creador de la curva es una cuenta del programa, no la dev
     const devAddress = cfg?.devWalletId ? ([...own.values()].find((x) => x.id === cfg.devWalletId)?.address ?? null) : null;
@@ -379,7 +424,7 @@ export class Live {
     return ser({
       info,
       // nombre: el del lanzamiento propio; si no, la extensión de metadatos en cadena
-      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, launchId: launch?.id ?? null, devAddress },
+      token: { name: cfg?.name ?? info.metadata?.name ?? null, symbol: cfg?.symbol ?? info.metadata?.symbol ?? null, own: !!cfg, feeMode: cfg?.feeMode ?? null, links: cfg?.links ?? null, createdAt: launch?.created_at ?? stats.first, launchWallets, projectWallets: [...project.fixed, ...project.added], addedWallets: project.added, launchId: launch?.id ?? null, devAddress },
       trades: rows.map((r) => ({ ...r, own: own.get(r.user) ? { id: own.get(r.user)!.id, label: own.get(r.user)!.label } : null })),
       cursor,
       historyBefore: after === 0 && summary.trades > rows.length ? rows[0].seq : null,
@@ -424,9 +469,16 @@ export class Live {
 
   private async loadPosition(userId: string, mint: string, w: Watcher) {
     const info = await this.info(mint, w);
-    const wallets = this.wallets(userId).filter((x) => x.kind === "wallet");
-    const addrs = wallets.map((x) => x.address);
-    const [tokens, sol] = await Promise.all([w.chain.reader.tokenBalances(mint, addrs), w.chain.reader.balances(addrs)]);
+    const active = this.wallets(userId).filter((x) => x.kind === "wallet");
+    const project = this.project(userId, mint, info.creator, this.launchOf(userId, mint).wallets);
+    const member = new Set([...project.fixed, ...project.added]);
+    // Los tokens se leen de TODAS las activas: una con saldo sale siempre, aunque no sea del proyecto. Si no, «Nuke all»
+    // y el total se la saltarían sin avisar. El SOL de las del proyecto se pide a la vez para no sumar un viaje.
+    const inProject = active.filter((x) => member.has(x.id)).map((x) => x.address);
+    const [tokens, sol] = await Promise.all([w.chain.reader.tokenBalances(mint, active.map((x) => x.address)), inProject.length ? w.chain.reader.balances(inProject) : new Map<string, bigint>()]);
+    const wallets = active.filter((x) => member.has(x.id) || (tokens.get(x.address) ?? 0n) > 0n);
+    const rest = wallets.filter((x) => !member.has(x.id)).map((x) => x.address);
+    if (rest.length) for (const [a, l] of await w.chain.reader.balances(rest)) sol.set(a, l);
     const unit = 10 ** info.decimals;
     // en migración no hay precio de mercado: se usa el market cap de graduación
     const price = info.priceLamports || (Number(info.marketCapLamports) / Number(info.supply)) * unit;

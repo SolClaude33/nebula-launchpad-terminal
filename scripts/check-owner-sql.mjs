@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..");
 const SRC = join(ROOT, "apps", "server", "src");
-const TABLES = ["wallet", "folder", "task", "mint_key", "operation", "address_book", "launch", "launch_draft", "preset", "tracked", "trade_order", "claim", "reclaim", "activity_log", "tx"];
+const TABLES = ["wallet", "folder", "task", "mint_key", "operation", "address_book", "launch", "launch_draft", "preset", "tracked", "trade_order", "claim", "reclaim", "activity_log", "tx", "project_wallet"];
 const STMT = new RegExp(`\\b(FROM|JOIN|INTO|UPDATE|DELETE\\s+FROM)\\s+(${TABLES.join("|")})\\b(?!_)`, "i");
 
 const files = [];

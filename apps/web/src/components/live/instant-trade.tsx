@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, GripHorizontal, Loader2, Minus, RotateCcw, Save, SlidersHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import type { SettingsDto } from "@nebula/shared";
 import { api, ApiError } from "@/lib/api";
-import { lamToSol, toTokens, useLive } from "@/lib/live";
+import { lamToSol, toTokens, useLive, useProjectWallets } from "@/lib/live";
 import { runOrder } from "@/lib/trade";
 import { fmtSol, fmtTokens } from "@/lib/format";
 import { LiveNumber } from "@/components/live-number";
@@ -98,7 +98,7 @@ export function InstantTrade() {
   const position = useLive((s) => s.position);
   const info = useLive((s) => s.info);
   const ready = !!info && !!position;
-  const wallets = useLive((s) => s.wallets);
+  const wallets = useProjectWallets();
   const creator = useLive((s) => s.token?.devAddress ?? s.info?.creator);
   const decimals = info?.decimals ?? 6;
   const posBy = new Map((position?.items ?? []).map((p) => [p.walletId, p]));
@@ -437,11 +437,11 @@ export function InstantTrade() {
     [pending, slip, blocked, savingSettings, settingsOpen, settingsPending, presets, selected, devHolding, allHolding],
   );
 
-  /** «Vender dev» y «Nuke all»: el primer clic arma, el segundo (en 3 s) envía. */
+  /** «Vender dev» y «Nuke all»: el primer clic arma y el segundo (en 3 s) envía. En modo degen, el primero ya envía. */
   const twoStep = (a: Action) => {
     if (Date.now() < suppressTradeUntil.current || savingSettings || settingsOpen || settingsPending) return;
     const k = keyOf(a);
-    if (confirm === k) return void fire(a);
+    if (prefs.degen || confirm === k) return void fire(a);
     setConfirm(k);
   };
   useEffect(() => {
@@ -936,6 +936,19 @@ export function InstantTrade() {
                 </button>
               ))}
             </div>
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px]" title="«Vender dev» y «Nuke all» venden al primer clic, sin pedir confirmación">
+              <input
+                type="checkbox"
+                checked={prefs.degen}
+                onChange={(e) => {
+                  setConfirm(null);
+                  save({ degen: e.target.checked });
+                }}
+                className="size-3.5 shrink-0 accent-[var(--sell)]"
+              />
+              <span className="shrink-0 font-medium">Modo degen</span>
+              <span className={`truncate text-[11px] ${prefs.degen ? "text-sell" : "text-faint"}`}>{prefs.degen ? "Un clic vende, sin confirmar" : "Vender sin confirmar"}</span>
+            </label>
             <div className="mt-1.5 grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -950,8 +963,8 @@ export function InstantTrade() {
                 type="button"
                 onClick={() => twoStep({ kind: "nuke" })}
                 disabled={busy || allHolding.length === 0}
-                title="Vende el 100 % de todas tus wallets con tokens, dev incluida"
-                className={`btn h-9 text-[13px] font-semibold ${confirm === "nuke" ? "btn-sell" : "text-sell"} ${pending === "nuke" ? "animate-pulse" : ""}`}
+                title={`Vende el 100 % de todas tus wallets con tokens, dev incluida${prefs.degen ? ". Modo degen: al primer clic" : ""}`}
+                className={`btn h-9 text-[13px] font-semibold ${confirm === "nuke" || prefs.degen ? "btn-sell" : "text-sell"} ${pending === "nuke" ? "animate-pulse" : ""}`}
               >
                 {confirm === "nuke" ? "¿Seguro? Otra vez" : "Nuke all"}
               </button>
@@ -1015,7 +1028,7 @@ export function InstantTrade() {
               aria-label="Wallets del Instant Trade"
               className="scroll-thin mt-1.5 min-h-[76px] flex-1 overflow-y-auto rounded-[var(--radius-sm)] border border-line bg-surface-2/40"
             >
-              {sortedWallets.length === 0 && <li className="px-2.5 py-3 text-center text-[11.5px] text-muted">No hay wallets activas.</li>}
+              {sortedWallets.length === 0 && <li className="px-2.5 py-3 text-center text-[11.5px] text-muted">Este token no tiene wallets. Añádelas en «Mis wallets».</li>}
               {sortedWallets.map((w) => {
                 const on = selIds.has(w.id);
                 const isDev = w.role === "dev" || addrById.get(w.id) === creator;

@@ -24,6 +24,8 @@ export type InstantPrefs = {
   h: number;
   min: boolean;
   walletsOpen: boolean;
+  /** Modo degen: «Vender dev» y «Nuke all» venden al primer clic, sin confirmar. */
+  degen: boolean;
 };
 
 export const DEFAULT_INSTANT_PREFS: InstantPrefs = {
@@ -33,6 +35,7 @@ export const DEFAULT_INSTANT_PREFS: InstantPrefs = {
   h: INSTANT_DEFAULT_H,
   min: true,
   walletsOpen: true,
+  degen: false,
 };
 
 const finite = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
@@ -54,6 +57,7 @@ export function parseInstantPrefs(raw: unknown): InstantPrefs {
     h,
     min: bool(o.min, DEFAULT_INSTANT_PREFS.min),
     walletsOpen: bool(o.walletsOpen, DEFAULT_INSTANT_PREFS.walletsOpen),
+    degen: bool(o.degen, DEFAULT_INSTANT_PREFS.degen),
   };
 }
 
@@ -66,6 +70,7 @@ export function serializeInstantPrefs(p: InstantPrefs): string {
     h: Math.round(p.h),
     min: p.min,
     walletsOpen: p.walletsOpen,
+    degen: p.degen,
   });
 }
 

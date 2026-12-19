@@ -227,6 +227,7 @@ matrix("Órdenes, comisiones y rent", async ({ a, b }) => {
   ["POST", "/trade", "id repetido con wallet propia", x => ({ body: { ...buy(x.mint, x.y.holder.id), id: x.order } })],
   ["POST", "/trade", "compra con walletIds mixtos", x => ({ body: { ...buy(x.mint, x.holder.id), walletIds: [x.y.holder.id, x.holder.id] } })],
   ["POST", "/trade", "venta con walletIds de A", x => ({ body: { id: randomUUID(), mint: x.mint, side: "sell", pct: 50, walletIds: [x.holder.id], slippagePct: 15 } })],
+  ["POST", "/live/:mint/wallets", "añadir una wallet de A", x => ({ param: x.mint, body: { add: [x.y.holder.id, x.holder.id] } })],
   ["POST", "/rewards/preview", "walletIds", x => ({ body: { walletIds: [x.dev.id], fund: true } })],
   ["GET", "/rewards/:id", "reclamo", x => ({ param: x.claim })],
   ["POST", "/rewards/:id/execute", "ejecutar", x => ({ param: x.claim })],

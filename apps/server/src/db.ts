@@ -424,6 +424,11 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX live_trade_time ON live_trade(mint, ts, slot, seq);
   CREATE TABLE live_missing(mint TEXT NOT NULL, signature TEXT NOT NULL, retry_at INTEGER NOT NULL, PRIMARY KEY(mint, signature));
   `,
+  // Wallets que el usuario añade a mano a un token: en el Live salen estas y las que ya tienen un papel en él.
+  `
+  CREATE TABLE project_wallet(user_id TEXT NOT NULL, mint TEXT NOT NULL, wallet_id TEXT NOT NULL REFERENCES wallet(id) ON DELETE CASCADE, added_at INTEGER NOT NULL, PRIMARY KEY(user_id, mint, wallet_id));
+  CREATE INDEX project_wallet_wallet ON project_wallet(wallet_id);
+  `,
 ];
 
 /** La migración que pasa a cuentas y a la clave maestra del servidor. */
@@ -475,7 +480,7 @@ export function migrate(db: DB) {
 }
 
 /** Tablas con dueño (columna user_id). Las hijas (wallet_folder, *_item, launch_buy/sell, task_run) heredan el de su madre. */
-export const OWNED_TABLES = ["wallet", "folder", "task", "mint_key", "operation", "address_book", "launch", "launch_draft", "preset", "tracked", "trade_order", "claim", "reclaim", "activity_log", "tx"] as const;
+export const OWNED_TABLES = ["wallet", "folder", "task", "mint_key", "operation", "address_book", "launch", "launch_draft", "preset", "tracked", "trade_order", "claim", "reclaim", "activity_log", "tx", "project_wallet"] as const;
 
 /** Filas de antes de las cuentas (user_id = ''): pasan al admin más antiguo. Idempotente. */
 export function assignOrphans(db: DB) {

@@ -3,14 +3,14 @@
 // Lista de wallets del ticket: cada una con su nombre, SOL y tokens, y una casilla para operar con ella.
 // La selección es la misma que «Mis wallets» (useLive.picked), así que marcar aquí o allí da igual.
 import { useMemo } from "react";
-import { lamToSol, toTokens, useLive } from "@/lib/live";
+import { lamToSol, toTokens, useLive, useProjectWallets } from "@/lib/live";
 import { fmtTokens } from "@/lib/format";
 
 export type PickedWallet = { id: string; label: string; role: string | null; lamports: bigint; tokens: bigint };
 
-/** Wallets marcadas con su saldo y tokens del mint (de /live/:mint/position; sin llamadas nuevas). */
+/** Wallets del proyecto con su saldo y tokens del mint, y las marcadas (de /live/:mint/position; sin llamadas nuevas). */
 export function usePickedWallets() {
-  const wallets = useLive((s) => s.wallets);
+  const wallets = useProjectWallets();
   const position = useLive((s) => s.position);
   const picked = useLive((s) => s.picked);
   return useMemo(() => {
@@ -29,7 +29,7 @@ export function WalletChecklist({ side }: { side: "buy" | "sell" }) {
   const setPicked = useLive((s) => s.setPicked);
   const launchWallets = useLive((s) => s.token?.launchWallets ?? []);
   const folders = useLive((s) => s.folders);
-  const wallets = useLive((s) => s.wallets);
+  const wallets = useProjectWallets();
   const decimals = useLive((s) => s.info?.decimals ?? 6);
   const sel = new Set(picked);
   const items = useMemo(() => [...all].sort((a, b) => Number(sel.has(b.id)) - Number(sel.has(a.id)) || roleOrder(a.role) - roleOrder(b.role) || a.label.localeCompare(b.label, "es")), [all]); // eslint-disable-line react-hooks/exhaustive-deps -- el orden se fija al cambiar las wallets, no al marcar
@@ -69,7 +69,7 @@ export function WalletChecklist({ side }: { side: "buy" | "sell" }) {
         )}
       </div>
       <ul aria-labelledby="ticket-wallets" className="scroll-thin max-h-[196px] overflow-y-auto rounded-[var(--radius-sm)] border border-line bg-surface-2/30">
-        {items.length === 0 && <li className="px-3 py-4 text-center text-[12px] text-muted">No hay wallets activas.</li>}
+        {items.length === 0 && <li className="px-3 py-4 text-center text-[12px] text-muted">Este token no tiene wallets. Añádelas en «Mis wallets».</li>}
         {items.map((w) => {
           const on = sel.has(w.id);
           const dim = side === "sell" && on && w.tokens === 0n;

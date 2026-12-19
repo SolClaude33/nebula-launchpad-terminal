@@ -150,6 +150,42 @@ describe.each(backends)("Live Workspace real · %s", (backend) => {
     expect(BigInt(p.total.tokens)).toBeGreaterThan(BigInt(dv.tokens));
   });
 
+  it("proyecto · solo salen las wallets con un papel en el token o añadidas; una con tokens no se puede esconder", async () => {
+    const shown = async () => (await call("GET", `/api/live/${mint}/position`)).json.items.map((i: { walletId: string }) => i.walletId).sort();
+    const token = async () => (await call("GET", `/api/live/${mint}`)).json.token as { projectWallets: string[]; addedWallets: string[] };
+    const set = (body: unknown) => call("POST", `/api/live/${mint}/wallets`, body);
+    const base = [dev, ...holders].map((w) => w.id).sort();
+    expect(await shown()).toEqual(base);
+    expect((await token()).projectWallets.sort()).toEqual(base);
+
+    // añadir se ve en la lectura siguiente, y repetirlo no cambia nada
+    for (let i = 0; i < 2; i++) expect((await set({ add: [poor.id] })).status).toBe(200);
+    expect(await shown()).toEqual([...base, poor.id].sort());
+    expect((await token()).addedWallets).toEqual([poor.id]);
+    // solo en este token
+    expect(ctx.db().prepare("SELECT mint, wallet_id FROM project_wallet").all()).toEqual([{ mint, wallet_id: poor.id }]);
+    // quitar una con papel no la esconde
+    await set({ remove: [poor.id, dev.id] });
+    expect(await shown()).toEqual(base);
+
+    // ni funders ni archivadas; si una falla no se añade ninguna
+    const [funder] = ((await call("POST", "/api/wallets", { count: 1, labelPrefix: "FunderP", kind: "funder" })).json.wallets as W[]).filter((w) => w.label.startsWith("FunderP"));
+    const [old] = await make("Vieja");
+    ctx.db().prepare("UPDATE wallet SET archived = 1 WHERE id = ?").run(old.id);
+    expect((await set({ add: [poor.id, funder.id] })).status).toBe(400);
+    expect((await set({ add: [poor.id, old.id] })).status).toBe(400);
+    expect((await set({ add: ["no-existe"] })).status).toBe(404);
+    expect(await shown()).toEqual(base);
+
+    // recibe tokens sin operar ni estar añadida: sale sola
+    const [gift] = await make("Regalo");
+    const sent = await call("POST", "/api/tokens/send", { id: randomUUID(), mint, walletIds: [holders[0].id], tokensEach: "1000000", to: gift.address });
+    expect(sent.json.items[0].status, JSON.stringify(sent.json)).toBe("OK");
+    await expect.poll(shown, { timeout: 15_000, interval: 500 }).toEqual([...base, gift.id].sort());
+    const item = (await call("GET", `/api/live/${mint}/position`)).json.items.find((i: { walletId: string }) => i.walletId === gift.id);
+    expect(item.tokens).toBe("1000000");
+  });
+
   it("REQ-COST-001/002 · la vista previa desglosa costes y comprar con MAX no falla por fees ni rent", async () => {
     const q = (await call("POST", "/api/trade/quote", { mint, side: "buy", walletIds: [maxer.id], lamportsEach: "1000000", slippagePct: 15 })).json;
     // primera compra: cuenta de token (y en la cadena real, también la cuenta de volumen del programa)

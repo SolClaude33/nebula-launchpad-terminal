@@ -27,6 +27,14 @@ export const liveRoutes =
     });
     app.get("/live/:mint/holders", async (req) => ctx.live.holders(uid(req), Mint.parse(req.params).mint));
     app.get("/live/:mint/position", async (req) => ctx.live.position(uid(req), Mint.parse(req.params).mint));
+    // Wallets del proyecto: las que el usuario suma a mano a las que ya tienen un papel en el token
+    app.post("/live/:mint/wallets", async (req) => {
+      const { mint } = Mint.parse(req.params);
+      const ids = z.array(z.string().min(1).max(100)).max(1000).default([]);
+      const b = z.object({ add: ids, remove: ids }).parse(req.body);
+      ctx.live.setProjectWallets(uid(req), mint, b.add, b.remove);
+      return { ok: true };
+    });
     // Informes detallados de ejecución: exclusivos de cuentas admin con sesión vigente (revalidado tras espera)
     app.get("/live/:mint/report", async (req) => {
       requireAdmin(req.user ?? null);
